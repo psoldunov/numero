@@ -39,8 +39,9 @@ app:
     cargo run -p numero-app
 
 # Evaluate a file (or stdin) line by line in the terminal.
+[positional-arguments]
 cli *args:
-    cargo run -q -p numero-cli -- {{ args }}
+    cargo run -q -p numero-cli -- "$@"
 
 # Render the app icon's SVG into its PNGs and icns (needs Chrome and ImageMagick).
 icon:
