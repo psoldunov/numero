@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
 
@@ -28,7 +28,6 @@ const MAX_LEGACY_ID: usize = 32;
 
 #[derive(Debug, Default, Deserialize)]
 struct LegacyIndex {
-    #[serde(default)]
     order: Vec<String>,
     #[serde(default)]
     last_open: Option<String>,
@@ -38,12 +37,13 @@ struct LegacyIndex {
 /// returns their new names in order (newest first) and the one open last.
 pub(crate) fn run(folder: &Path, state_dir: &Path) -> Option<state::Folder> {
     let legacy = legacy_ids(folder);
-    let index_path = folder.join(LEGACY_INDEX);
-    let index = read_index(&index_path);
-    if legacy.is_empty() && index.is_none() {
+    if legacy.is_empty() {
         return None;
     }
+    let index_path = folder.join(LEGACY_INDEX);
+    let index = read_index(&index_path);
     tracing::info!(count = legacy.len(), folder = %folder.display(), "moving calculations to named text files");
+    let has_legacy_index = index.is_some();
     let index = index.unwrap_or_default();
     let mut taken = Taken::new(files::names(folder).iter().map(String::as_str));
     let mut renamed: Vec<(String, CalculationId)> = Vec::new();
@@ -56,7 +56,7 @@ pub(crate) fn run(folder: &Path, state_dir: &Path) -> Option<state::Folder> {
         }
     }
     if renamed.len() == legacy.len()
-        && index_path.exists()
+        && has_legacy_index
         && let Err(error) = back_up(state_dir, &index_path)
     {
         tracing::error!(%error, "couldn't move the old index out of the folder");
@@ -74,7 +74,11 @@ pub(crate) fn run(folder: &Path, state_dir: &Path) -> Option<state::Folder> {
 }
 
 /// Writes the legacy calculation `hex` as a named `.txt`, then moves the
-/// legacy file to the backup; undoes the first if the second fails.
+/// legacy file to the backup. Uses `taken` to avoid occupied names in `folder`
+/// and puts the backup in `state_dir`. Returns the new calculation ID.
+///
+/// # Errors
+/// Returns an error if either step fails and attempts to undo a partial conversion.
 fn convert(
     folder: &Path,
     state_dir: &Path,
@@ -82,49 +86,49 @@ fn convert(
     taken: &mut Taken,
 ) -> io::Result<CalculationId> {
     let source = folder.join(format!("{hex}.{LEGACY_EXTENSION}"));
-    let text = fs::read_to_string(&source)?;
-    let id = naming::unique(&naming::stem_for(&text), taken, naming::numbered)?;
-    files::write_atomic(folder, &id, &text)?;
+    let (text, _) = files::read(&source)?;
+    let (id, stamp) = files::create(
+        folder,
+        &naming::stem_for(&text),
+        &text,
+        taken,
+        naming::numbered,
+    )?;
     if let Err(error) = back_up(state_dir, &source) {
-        if let Err(undo) = fs::remove_file(folder.join(id.as_str())) {
-            tracing::error!(error = %undo, id = %id, "couldn't undo a half-done conversion");
-        }
+        files::rollback_install(&folder.join(id.as_str()), stamp);
         return Err(error);
     }
-    taken.insert(&id);
     Ok(id)
 }
 
 /// Moves `file` into `<state dir>/legacy-backup/`, beside any earlier one
 /// of the same name rather than over it.
+///
+/// # Errors
+/// Returns an error if the backup folder or file cannot be created.
 fn back_up(state_dir: &Path, file: &Path) -> io::Result<()> {
     let backup = state_dir.join(BACKUP);
     fs::create_dir_all(&backup)?;
     let name = file
         .file_name()
         .ok_or_else(|| io::Error::other(format!("not a file: {}", file.display())))?;
-    let target = free_path(&backup.join(name))?;
-    files::move_file(file, &target)
-}
-
-fn free_path(wanted: &Path) -> io::Result<PathBuf> {
-    if !wanted.try_exists()? {
-        return Ok(wanted.to_owned());
-    }
-    for attempt in 1..1000 {
-        let mut name = wanted.as_os_str().to_owned();
-        name.push(format!(".{attempt}"));
-        let candidate = PathBuf::from(name);
-        if !candidate.try_exists()? {
-            return Ok(candidate);
+    for attempt in 0..1000 {
+        let mut candidate = name.to_owned();
+        if attempt != 0 {
+            candidate.push(format!(".{attempt}"));
+        }
+        match files::move_file(file, &backup.join(candidate)) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            result => return result,
         }
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        format!("no free backup name for {}", wanted.display()),
+        format!("no free backup name for {}", file.display()),
     ))
 }
 
+/// Lists the hexadecimal IDs of regular legacy files in `folder`.
 fn legacy_ids(folder: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(folder) else {
         return Vec::new();
@@ -142,6 +146,7 @@ fn legacy_ids(folder: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Returns whether `value` is a nonempty hexadecimal legacy ID within the byte limit.
 fn is_legacy_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_LEGACY_ID
@@ -171,6 +176,13 @@ fn legacy_order(legacy: &[String], index: &LegacyIndex) -> Vec<String> {
         .filter(|hex| !seen.contains(hex.as_str()))
         .cloned()
         .collect();
-    unlisted.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| b.cmp(a)));
+    unlisted.sort_by_cached_key(|hex| {
+        let significant = hex.trim_start_matches('0');
+        std::cmp::Reverse((
+            significant.len(),
+            significant.to_ascii_lowercase(),
+            hex.clone(),
+        ))
+    });
     listed.into_iter().chain(unlisted).collect()
 }

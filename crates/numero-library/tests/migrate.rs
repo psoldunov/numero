@@ -17,6 +17,7 @@ fn legacy(setup: &Setup) {
     fs::write(folder.join("index.json"), index).unwrap();
 }
 
+/// Checks that migration keeps the legacy order and selection and backs up the old files.
 #[test]
 fn a_legacy_folder_becomes_named_text_files_in_the_same_order() {
     let setup = Setup::new();
@@ -56,6 +57,7 @@ fn a_legacy_folder_becomes_named_text_files_in_the_same_order() {
     );
 }
 
+/// Checks that migration without an index orders files by descending hexadecimal ID.
 #[test]
 fn without_an_index_legacy_files_come_newest_id_first() {
     let setup = Setup::new();
@@ -70,6 +72,7 @@ fn without_an_index_legacy_files_come_newest_id_first() {
     assert_eq!(ids(&library), vec!["newest.txt", "older.txt", "oldest.txt"]);
 }
 
+/// Checks that reopening a migrated folder keeps its order and creates no further backups.
 #[test]
 fn migration_happens_once() {
     let setup = Setup::new();
@@ -89,6 +92,7 @@ fn migration_happens_once() {
     assert_eq!(setup.listing().len(), 4);
 }
 
+/// Checks that migration gives a new name to a legacy calculation whose title is already taken.
 #[test]
 fn files_already_in_the_folder_are_kept_beside_migrated_ones() {
     let setup = Setup::new();
@@ -100,4 +104,24 @@ fn files_already_in_the_folder_are_kept_beside_migrated_ones() {
     assert_eq!(setup.read("Groceries.txt"), "from Numi");
     assert_eq!(setup.read("Groceries 2.txt"), "Groceries\n$40");
     assert_eq!(library.entries().len(), 5);
+}
+
+/// Checks that opening a folder leaves an unrelated index in place.
+#[test]
+fn an_unrelated_index_stays_in_the_folder() {
+    let setup = Setup::new();
+    setup.write_external("index.json", r#"{"project":"Trip"}"#);
+
+    assert!(setup.open().is_empty());
+    assert_eq!(setup.read("index.json"), r#"{"project":"Trip"}"#);
+}
+
+/// Checks that unindexed legacy IDs sort by numeric value across letter case.
+#[test]
+fn unindexed_hex_ids_sort_numerically_regardless_of_case() {
+    let setup = Setup::new();
+    setup.write_external("FF.numi", "Newer");
+    setup.write_external("aa.numi", "Older");
+
+    assert_eq!(ids(&setup.open()), ["Newer.txt", "Older.txt"]);
 }

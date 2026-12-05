@@ -23,9 +23,9 @@ use numero_engine::{Config, Engine, EvalContext, LineKind, Rates};
 const FIXTURE: &str = include_str!("fixtures/numi-oracle.tsv");
 
 /// `source:doc:line` → why Numero's result differs from Numi's.
+/// Numero uses the UTC offset at the converted date and ships an offline city
+/// table for lookups the oracle service did not answer.
 const ALLOWED: &[(&str, &str)] = &[
-    // Deliberate: `fromunix` uses the UTC offset in effect at that date;
-    // Numi applies today's offset (docs/numi-spec.md, deliberate deviations).
     ("corpus:554:0", "fromunix: offset at that date, not today's"),
     ("corpus:555:0", "fromunix: offset at that date, not today's"),
     ("corpus:556:0", "unixtime: offset at that date, not today's"),
@@ -43,8 +43,6 @@ const ALLOWED: &[(&str, &str)] = &[
         "probes2:193:0",
         "unixtime: offset at that date, not today's",
     ),
-    // Deliberate: Numi looks city names up at s1.numi.app, which gave the
-    // oracle no answer; Numero ships an offline city table (spec §8.3).
     (
         "probes:174:0",
         "city time zone: offline table, Numi's lookup gave nothing",
@@ -73,6 +71,7 @@ struct Document {
     rows: Vec<Row>,
 }
 
+/// Decodes a TSV field's escaped tabs, newlines and backslashes.
 fn unescape(field: &str) -> String {
     let mut out = String::with_capacity(field.len());
     let mut chars = field.chars();
@@ -159,6 +158,7 @@ fn normalise(text: &str) -> String {
     text.replace('\u{202f}', " ")
 }
 
+/// Checks the recorded result lines and totals against current engine output.
 #[test]
 fn numero_matches_numi_on_the_oracle_corpora() {
     let (docs, clocks) = load();
@@ -249,6 +249,7 @@ fn numero_matches_numi_on_the_oracle_corpora() {
     );
 }
 
+/// Checks that rate comparisons ignore numbers while keeping surrounding text.
 #[test]
 fn shapes_hide_numbers_only() {
     assert_eq!(shape("€ 7.48"), "€ 9");

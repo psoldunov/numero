@@ -1,6 +1,7 @@
 //! On-disk cache: a small versioned JSON file, written atomically.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -19,12 +20,12 @@ struct CacheFile {
 }
 
 /// `<cache dir>/numero/rates.json`, if the platform has a cache dir.
-pub fn cache_path() -> Option<PathBuf> {
+pub(super) fn cache_path() -> Option<PathBuf> {
     dirs::cache_dir().map(|dir| dir.join("numero").join("rates.json"))
 }
 
 /// Read rates from `path`. `None` on a missing, unreadable or corrupt file.
-pub fn load_cached_from(path: &Path) -> Option<Rates> {
+pub(super) fn load_cached_from(path: &Path) -> Option<Rates> {
     let bytes = std::fs::read(path).ok()?;
     let file: CacheFile = serde_json::from_slice(&bytes).ok()?;
     if file.version != VERSION {
@@ -40,7 +41,11 @@ pub fn load_cached_from(path: &Path) -> Option<Rates> {
 
 /// Write rates to `path`, creating parent dirs. Writes a sibling temp file
 /// and renames it over the target so readers never see a partial file.
-pub fn save_cache_to(path: &Path, rates: &Rates) -> Result<(), Error> {
+///
+/// # Errors
+///
+/// Returns an I/O error if encoding `rates` or writing the cache fails.
+pub(super) fn save_cache_to(path: &Path, rates: &Rates) -> Result<(), Error> {
     let file = CacheFile {
         version: VERSION,
         fetched_at: rates.fetched_at.map(|t| t.timestamp()),
@@ -48,15 +53,29 @@ pub fn save_cache_to(path: &Path, rates: &Rates) -> Result<(), Error> {
     };
     let json = serde_json::to_vec(&file).map_err(|e| Error::Io(e.into()))?;
 
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    if let Err(error) = temporary.write_all(&json) {
+        close_failed_temporary(temporary);
+        return Err(error.into());
     }
-    let mut tmp_name = path.as_os_str().to_owned();
-    tmp_name.push(format!(".tmp{}", std::process::id()));
-    let tmp = PathBuf::from(tmp_name);
-    let written = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(error) = temporary.persist(path) {
+        close_failed_temporary(error.file);
+        return Err(error.error.into());
     }
-    Ok(written?)
+    Ok(())
+}
+
+/// Attempts to remove a failed cache write's `temporary` file and logs cleanup failures.
+fn close_failed_temporary(temporary: tempfile::NamedTempFile) {
+    let path = temporary.path().to_owned();
+    if let Err(error) = temporary.close()
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, path = %path.display(), "couldn't remove a temporary file");
+    }
 }

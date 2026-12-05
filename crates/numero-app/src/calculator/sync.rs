@@ -1,15 +1,17 @@
 //! The calculations folder as other devices change it: a watcher on the
 //! folder, a rescan a moment after it fires, the open calculation reloaded
-//! when it changed elsewhere and has no unsaved edits, and choosing another
-//! folder, or moving the calculations into it, from Preferences.
+//! when it changed elsewhere and has no unsaved edits, or left when it was
+//! deleted there, and choosing another folder, or moving the calculations
+//! into it, from Preferences.
 //!
 //! An edit is never lost to sync: when the open calculation changed on
 //! disk while it had unsaved edits, the library writes them to a
 //! `… (conflict).txt` copy, which becomes the open calculation
 //! (`calculations::write_now`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{fs, io};
 
 use gpui::{Context, Window};
 
@@ -22,11 +24,13 @@ const RESCAN_AFTER: Duration = Duration::from_millis(300);
 
 impl Calculator {
     /// Watches the library's folder, replacing any watch before.
+    ///
+    /// Does nothing in tests: GPUI's test scheduler panics when a task is
+    /// woken from another thread, as the watcher's would be, so tests call
+    /// `rescan` instead.
     pub(super) fn watch_library(&mut self, cx: &mut Context<'_, Self>) {
         self._watcher = None;
         self._watch_task = None;
-        // GPUI's test scheduler panics when a task is woken from another
-        // thread, as the watcher's would be; tests call `rescan` instead.
         if cfg!(test) {
             return;
         }
@@ -66,7 +70,8 @@ impl Calculator {
         }));
     }
 
-    /// Reads the folder again and follows what other devices changed.
+    /// Reads the folder again and follows what other devices changed, in
+    /// `window`.
     pub(crate) fn rescan(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(library) = self.library.as_mut() else {
             return;
@@ -76,12 +81,19 @@ impl Calculator {
             return;
         }
         tracing::info!(?changes, "the calculations folder changed");
+        let focused = window.focused(cx);
         self.follow_open_calculation(&changes, window, cx);
-        self.refresh_entries(cx);
+        if let Some(focused) = focused {
+            focused.focus(window, cx);
+        }
+        self.refresh_open_list(cx);
     }
 
-    /// Reloads the open calculation if it changed elsewhere and has no
-    /// unsaved edits; keeps it, to be written back, if it was deleted.
+    /// Follows what `changes` did to the open calculation, in `window`. With
+    /// no unsaved edits it is reloaded when it changed elsewhere, and left
+    /// for another when it was deleted there. Unsaved edits to a deleted one
+    /// are written back; those to a changed one go to a conflict copy when
+    /// they are saved.
     fn follow_open_calculation(
         &mut self,
         changes: &Changes,
@@ -100,15 +112,18 @@ impl Calculator {
                 }
             }
         } else if changes.removed.contains(&current) {
-            // Deleted elsewhere while open here: the text on screen is the
-            // user's, so it is written back.
-            self.revision += 1;
-            self.schedule_save(cx);
+            if unsaved {
+                self.schedule_save(cx);
+            } else {
+                self.current = None;
+                self.open_last(window, cx);
+                self.show_notice("Deleted in the calculations folder", cx);
+            }
         }
     }
 
-    /// Shows `text`, changed elsewhere, in place of the open calculation's,
-    /// keeping the caret where it was.
+    /// Shows `text`, changed elsewhere, in place of the open calculation's
+    /// in `window`, keeping the caret where it was.
     fn reload(&mut self, text: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.text(cx) == text {
             return;
@@ -132,6 +147,12 @@ impl Calculator {
     /// Keeps the calculations in `folder` from now on (the default one for
     /// `None`), and opens the one open last there. Nothing is moved; when
     /// the new folder is empty and the old one isn't, Preferences offers to.
+    ///
+    /// # Errors
+    ///
+    /// Says why, and keeps the folder in use, when there is no data folder,
+    /// the new one can't be made or takes no files, or the open calculation
+    /// can't be saved first.
     pub(crate) fn set_calculations_dir(
         &mut self,
         folder: Option<PathBuf>,
@@ -140,11 +161,12 @@ impl Calculator {
         let Some(paths) = self.library_paths.clone() else {
             return Err("This system has no data folder to keep calculations in.".into());
         };
-        if let Some(folder) = &folder {
-            std::fs::create_dir_all(folder)
-                .map_err(|error| format!("Couldn't use {}: {error}", folder.display()))?;
+        let target = paths.folder(folder.as_deref());
+        check_writable(&target)
+            .map_err(|error| format!("Couldn't use {}: {error}", target.display()))?;
+        if !self.save_now(cx) {
+            return Err("Couldn't save the open calculation, so the folder is unchanged.".into());
         }
-        self.save_now(cx);
         let old = self.library.take();
         self.update_settings(|settings| settings.calculations_dir = folder, cx);
         let library = paths.open(self.settings.calculations_dir.as_deref());
@@ -158,14 +180,21 @@ impl Calculator {
     /// Moves the calculations from the folder used before into the one in
     /// use now, as Preferences offers when the new one is empty. Returns
     /// how many moved.
+    ///
+    /// # Errors
+    ///
+    /// Says why when the open calculation can't be saved first, or when not
+    /// every calculation moved; the offer then stays, to try again.
     pub(crate) fn move_calculations_here(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) -> Result<usize, String> {
-        let (Some(old), Some(paths)) = (self.move_offer.take(), self.library_paths.clone()) else {
+        let (Some(old), Some(paths)) = (self.move_offer.clone(), self.library_paths.clone()) else {
             return Ok(0);
         };
-        self.save_now(cx);
+        if !self.save_now(cx) {
+            return Err("Couldn't save the open calculation, so nothing was moved.".into());
+        }
         let Some(target) = self.calculations_folder() else {
             return Ok(0);
         };
@@ -174,6 +203,7 @@ impl Calculator {
         self._watcher = None;
         match source.move_into(&target) {
             Ok(library) => {
+                self.move_offer = None;
                 self.switch_library(library, cx);
                 Ok(count)
             }
@@ -191,13 +221,15 @@ impl Calculator {
         self.library = Some(library);
         self.current = None;
         self.watch_library(cx);
-        self.in_window(cx, |this, window, cx| this.open_last(window, cx));
-        self.refresh_entries(cx);
+        self.in_window(cx, |this, window, cx| {
+            this.open_last(window, cx);
+            this.refresh_open_list(cx);
+        });
     }
 
-    /// Opens the calculation open last in the library. An empty library
-    /// shows an empty calculation, written once the user types, so a new
-    /// synced folder gets no file it didn't ask for.
+    /// Opens in `window` the calculation open last in the library. An empty
+    /// library shows an empty calculation, written once the user types, so a
+    /// new synced folder gets no file it didn't ask for.
     pub(super) fn open_last(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(library) = self.library.as_mut() else {
             return;
@@ -211,4 +243,17 @@ impl Calculator {
             Err(error) => tracing::error!(%error, "couldn't open a calculation"),
         }
     }
+}
+
+/// Makes `folder` if need be and checks that it takes a new file, by writing
+/// one and removing it again.
+///
+/// # Errors
+///
+/// The error of making the folder, or of writing or removing the file.
+fn check_writable(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let probe = folder.join(format!(".numero-probe-{}", std::process::id()));
+    fs::File::create(&probe)?;
+    fs::remove_file(probe)
 }

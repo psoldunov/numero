@@ -25,13 +25,14 @@ pub struct Big {
 }
 
 /// A 256-bit unsigned integer as two halves, for products and dividends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Wide {
     hi: u128,
     lo: u128,
 }
 
 impl Wide {
+    /// Widen a 128-bit mantissa without changing its value.
     fn from(value: u128) -> Self {
         Self { hi: 0, lo: value }
     }
@@ -65,7 +66,7 @@ impl Wide {
         (Self { hi, lo }, u64::try_from(rem).unwrap_or(0))
     }
 
-    /// Long division by a non-zero `u128`.
+    /// Return the integer quotient of this dividend divided by a non-zero `u128`.
     fn div_wide(self, divisor: u128) -> Self {
         let mut quotient = Self { hi: 0, lo: 0 };
         let mut rem = 0u128;
@@ -85,12 +86,30 @@ impl Wide {
         quotient
     }
 
-    fn add(self, other: Self) -> Self {
+    /// Add both wide integers, returning none when their sum does not fit.
+    fn checked_add(self, other: Self) -> Option<Self> {
         let (lo, carry) = self.lo.overflowing_add(other.lo);
+        let hi = self
+            .hi
+            .checked_add(other.hi)?
+            .checked_add(u128::from(carry))?;
+        Some(Self { hi, lo })
+    }
+
+    /// Subtract a wide integer whose magnitude is at most this one's.
+    fn sub(self, other: Self) -> Self {
+        let (lo, borrow) = self.lo.overflowing_sub(other.lo);
         Self {
-            hi: self.hi + other.hi + u128::from(carry),
+            hi: self.hi - other.hi - u128::from(borrow),
             lo,
         }
+    }
+
+    /// Multiply this integer by ten, returning none if the result overflows.
+    fn checked_times_ten(self) -> Option<Self> {
+        let product = Self::product(self.lo, 10);
+        let hi = self.hi.checked_mul(10)?.checked_add(product.hi)?;
+        Some(Self { hi, lo: product.lo })
     }
 }
 
@@ -151,6 +170,7 @@ impl Big {
         Self::from_wide(negative, Wide::from(mantissa), exponent)
     }
 
+    /// Widen the given small decimal without rounding.
     pub fn from_decimal(d: Decimal) -> Self {
         let scale = i32::try_from(d.scale()).unwrap_or(0);
         Self::new(d.is_sign_negative(), d.mantissa().unsigned_abs(), -scale).unwrap_or(Self::ZERO)
@@ -197,10 +217,11 @@ impl Big {
         };
         let dropped = i32::try_from(digits.len() - keep).ok()?;
         let round_up = digits.as_bytes().get(keep).is_some_and(|b| *b >= b'5');
-        let mantissa = Wide::from(mantissa).add(Wide::from(u128::from(round_up)));
+        let mantissa = Wide::from(mantissa).checked_add(Wide::from(u128::from(round_up)))?;
         Self::from_wide(false, mantissa, exponent + dropped)
     }
 
+    /// Round this decimal to its nearest binary floating-point value.
     pub fn to_f64(self) -> f64 {
         let sign = if self.negative { "-" } else { "" };
         format!("{sign}{}e{}", self.mantissa, self.exponent)
@@ -208,18 +229,22 @@ impl Big {
             .unwrap_or(f64::NAN)
     }
 
+    /// Return whether this decimal has a zero mantissa.
     pub fn is_zero(self) -> bool {
         self.mantissa == 0
     }
 
+    /// Return whether this decimal is strictly negative.
     pub fn is_negative(self) -> bool {
         self.negative && self.mantissa != 0
     }
 
+    /// Return whether this decimal has no fractional part.
     pub fn is_integer(self) -> bool {
         self.exponent >= 0 || self.mantissa == 0
     }
 
+    /// Return this decimal with its sign reversed, keeping zero unsigned.
     pub fn neg(self) -> Self {
         Self {
             negative: !self.negative && self.mantissa != 0,
@@ -227,6 +252,7 @@ impl Big {
         }
     }
 
+    /// Return the unsigned magnitude of this decimal.
     pub fn abs(self) -> Self {
         Self {
             negative: false,
@@ -234,6 +260,10 @@ impl Big {
         }
     }
 
+    /// Add two decimals, aligning their mantissas in a wide integer so
+    /// cancellation retains low digits before the result is rounded.
+    /// Reserve room for a carry from adding the smaller aligned mantissa.
+    /// Returns none if the sum's exponent is too large.
     pub fn add(self, other: Self) -> Option<Self> {
         if self.is_zero() {
             return Some(other);
@@ -241,37 +271,47 @@ impl Big {
         if other.is_zero() {
             return Some(self);
         }
-        // Bring both to the smaller exponent where that stays exact;
-        // otherwise round the smaller-exponent operand off first.
-        let (mut a, mut b) = (self, other);
-        if a.exponent < b.exponent {
-            std::mem::swap(&mut a, &mut b);
-        }
-        let mut a_m = a.mantissa;
-        let mut a_e = a.exponent;
-        while a_e > b.exponent && a_m <= u128::MAX / 10 {
-            a_m *= 10;
+        let (a, b) = if self.exponent >= other.exponent {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let shift = (a.exponent - b.exponent).unsigned_abs().min(DIGITS);
+        let mut a_m = Wide::product(a.mantissa, 10u128.pow(shift));
+        let mut a_e = a.exponent - i32::try_from(shift).unwrap_or(0);
+        while a_e > b.exponent {
+            let Some(scaled) = a_m.checked_times_ten().filter(|m| m.hi < u128::MAX) else {
+                break;
+            };
+            a_m = scaled;
             a_e -= 1;
         }
-        let mut b_m = b.mantissa;
-        let mut b_e = b.exponent;
-        while b_e < a_e {
-            let rest = b_m % 10;
-            b_m = b_m / 10 + u128::from(rest >= 5);
-            b_e += 1;
-        }
+        let shift = (a_e - b.exponent).unsigned_abs();
+        let b_m = if shift == 0 {
+            b.mantissa
+        } else if shift <= DIGITS {
+            let divisor = 10u128.pow(shift);
+            b.mantissa / divisor + u128::from(b.mantissa % divisor >= divisor / 2)
+        } else {
+            0
+        };
+        let b_m = Wide::from(b_m);
         let (negative, mantissa) = match (a.negative, b.negative) {
-            (x, y) if x == y => (x, Wide::from(a_m).add(Wide::from(b_m))),
-            _ if a_m >= b_m => (a.negative, Wide::from(a_m - b_m)),
-            _ => (b.negative, Wide::from(b_m - a_m)),
+            (x, y) if x == y => (x, a_m.checked_add(b_m)?),
+            _ if a_m >= b_m => (a.negative, a_m.sub(b_m)),
+            _ => (b.negative, b_m.sub(a_m)),
         };
         Self::from_wide(negative, mantissa, a_e)
     }
 
+    /// Subtract the other decimal with wide alignment before rounding.
+    /// Returns none if the result exceeds the exponent range.
     pub fn sub(self, other: Self) -> Option<Self> {
         self.add(other.neg())
     }
 
+    /// Multiply the two decimal mantissas in a wide integer and round the product.
+    /// Returns none if the result exceeds the exponent range.
     pub fn mul(self, other: Self) -> Option<Self> {
         Self::from_wide(
             self.negative != other.negative,
@@ -280,8 +320,9 @@ impl Big {
         )
     }
 
-    /// Division to at least 38 significant digits; `None` for a zero
-    /// divisor.
+    /// Divide by the other decimal, widening the dividend before long division.
+    /// The quotient has at least 37 significant digits before exponent rounding.
+    /// Returns none for a zero divisor or an out-of-range exponent.
     pub fn div(self, other: Self) -> Option<Self> {
         if other.is_zero() {
             return None;
@@ -289,8 +330,6 @@ impl Big {
         if self.is_zero() {
             return Some(Self::ZERO);
         }
-        // Widen the dividend to 38 digits, then by 10^38 more, so the
-        // quotient keeps at least 37 significant digits.
         let mut dividend = self.mantissa;
         let mut shift = 0i32;
         while dividend <= u128::MAX / 10 {
@@ -335,6 +374,7 @@ impl Big {
         Self::normal(self.negative, self.mantissa / 10u128.pow(drop), 0).unwrap_or(Self::ZERO)
     }
 
+    /// Return the nearest integer at or below this decimal.
     pub fn floor(self) -> Self {
         let t = self.trunc();
         if self.is_negative() && t != self {
@@ -345,6 +385,7 @@ impl Big {
         }
     }
 
+    /// Return the nearest integer at or above this decimal.
     pub fn ceil(self) -> Self {
         let t = self.trunc();
         if !self.is_negative() && t != self {
@@ -365,6 +406,21 @@ impl Big {
             value = value.checked_mul(10)?;
         }
         Some(if self.negative { -value } else { value })
+    }
+
+    /// Split this value into a mantissa with one integer digit and its power of ten.
+    pub fn scientific_parts(self) -> (Self, i32) {
+        if self.is_zero() {
+            return (self, 0);
+        }
+        let places = i32::try_from(self.mantissa.ilog10()).unwrap_or(0);
+        (
+            Self {
+                exponent: -places,
+                ..self
+            },
+            self.exponent + places,
+        )
     }
 
     /// Plain digits with a point, no sign and no exponent: `1000`,
@@ -388,6 +444,10 @@ impl Big {
 mod tests {
     use super::*;
 
+    /// Parse a test decimal from plain digits and an optional decimal point.
+    ///
+    /// # Panics
+    /// Panics if the fixture is invalid.
     fn big(text: &str) -> Big {
         Big::parse(text).expect("literal")
     }

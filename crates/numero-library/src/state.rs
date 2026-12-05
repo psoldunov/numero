@@ -63,6 +63,7 @@ pub(crate) fn key(folder: &Path) -> String {
         .into_owned()
 }
 
+/// Returns the saved metadata for the folder key in the state directory, or empty metadata if absent.
 pub(crate) fn load(state_dir: &Path, key: &str) -> Folder {
     let Some(stored) = read(state_dir).folders.remove(key) else {
         return Folder::default();
@@ -79,6 +80,7 @@ pub(crate) fn load(state_dir: &Path, key: &str) -> Folder {
     }
 }
 
+/// Saves the folder metadata under its key in the state directory.
 pub(crate) fn store(state_dir: &Path, key: &str, folder: &Folder) {
     let stored = FolderState {
         order: folder
@@ -100,6 +102,7 @@ pub(crate) fn forget(state_dir: &Path, key: &str) {
     });
 }
 
+/// Applies the change to the metadata in the state directory and logs save errors.
 fn update(state_dir: &Path, change: impl FnOnce(&mut StateFile)) {
     let mut file = read(state_dir);
     change(&mut file);
@@ -109,10 +112,12 @@ fn update(state_dir: &Path, change: impl FnOnce(&mut StateFile)) {
     }
 }
 
+/// Returns the metadata file path within the state directory.
 fn path(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE)
 }
 
+/// Reads the metadata in the state directory and returns defaults after a read or parse failure.
 fn read(state_dir: &Path) -> StateFile {
     let path = path(state_dir);
     match fs::read(&path) {
@@ -128,6 +133,10 @@ fn read(state_dir: &Path) -> StateFile {
     }
 }
 
+/// Serializes the supplied metadata and atomically installs it in the state directory.
+///
+/// # Errors
+/// Returns an error if serialization, writing or renaming fails.
 fn write(state_dir: &Path, file: &StateFile) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(file).map_err(io::Error::other)?;
     fs::create_dir_all(state_dir)?;

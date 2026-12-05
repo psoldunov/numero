@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use numero_engine::Engine;
 use numero_extensions::{DEFAULT_FILE, DEFAULT_SOURCE, LoadLog, load};
 
+/// Creates a temporary folder with the given relative paths and script sources.
 fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temp dir");
     for (name, source) in files {
@@ -18,6 +19,7 @@ fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
+/// Loads the supplied scripts into a fresh engine and returns it with the log and folder.
 fn loaded(files: &[(&str, &str)]) -> (Engine, LoadLog, tempfile::TempDir) {
     let dir = folder(files);
     let mut engine = Engine::default();
@@ -25,10 +27,12 @@ fn loaded(files: &[(&str, &str)]) -> (Engine, LoadLog, tempfile::TempDir) {
     (engine, log, dir)
 }
 
+/// Evaluates one line in the given engine and returns its displayed result, if any.
 fn result(engine: &Engine, line: &str) -> Option<String> {
     engine.evaluate(line).pop().and_then(|r| r.display)
 }
 
+/// Extracts the script names from the given startup log in load order.
 fn loading_lines(log: &LoadLog) -> Vec<&str> {
     log.lines
         .iter()
@@ -36,6 +40,7 @@ fn loading_lines(log: &LoadLog) -> Vec<&str> {
         .collect()
 }
 
+/// Checks that seeding creates a script whose examples are comments and define no functions.
 #[test]
 fn seeds_default_js_into_a_missing_folder() {
     let root = tempfile::tempdir().expect("temp dir");
@@ -47,11 +52,10 @@ fn seeds_default_js_into_a_missing_folder() {
     assert!(seeded.contains("restart Numero"));
     assert_eq!(loading_lines(&log), ["Default.js"]);
     assert_eq!(log.errors().count(), 0, "{log:?}");
-    // The examples are commented out, so nothing is defined: `zum` is free
-    // text and, as in Numi, only the first value of `(2;3)` is kept.
     assert_ne!(result(&engine, "zum(2;3)").as_deref(), Some("5"));
 }
 
+/// Checks that seeding preserves a user-edited default script.
 #[test]
 fn keeps_an_existing_default_js() {
     let (_, _, dir) = loaded(&[("Default.js", "log('mine')")]);
@@ -59,6 +63,7 @@ fn keeps_an_existing_default_js() {
     assert_eq!(kept, "log('mine')");
 }
 
+/// Checks that nested scripts share state in sorted path order.
 #[test]
 fn loads_every_js_file_recursively_in_sorted_order_in_one_context() {
     let (engine, log, _dir) = loaded(&[
@@ -82,6 +87,7 @@ fn loads_every_js_file_recursively_in_sorted_order_in_one_context() {
     drop(engine);
 }
 
+/// Checks that script logging joins values with spaces and permits an empty message.
 #[test]
 fn log_joins_its_arguments() {
     let (_, log, _dir) = loaded(&[("a.js", "log('x', 1, true); log();")]);
@@ -94,6 +100,7 @@ fn log_joins_its_arguments() {
     assert_eq!(after, ["x 1 true", ""]);
 }
 
+/// Checks that global numbers and value dictionaries are usable in calculations.
 #[test]
 fn set_variable_with_numbers_and_value_dicts() {
     let (engine, log, _dir) = loaded(&[(
@@ -110,6 +117,7 @@ fn set_variable_with_numbers_and_value_dicts() {
     assert_eq!(result(&engine, "len in m").as_deref(), Some("2,000 m"));
 }
 
+/// Checks that engine validation errors appear in the startup log.
 #[test]
 fn engine_rejections_are_logged() {
     let (_, log, _dir) = loaded(&[(
@@ -125,6 +133,7 @@ fn engine_rejections_are_logged() {
     assert!(errors[1].contains("blob"), "{errors:?}");
 }
 
+/// Checks that a registered unit works in both directions of conversion.
 #[test]
 fn add_unit_converts() {
     let (engine, log, _dir) = loaded(&[(
@@ -148,6 +157,7 @@ fn add_unit_converts() {
     );
 }
 
+/// Checks argument and return value conversion during document evaluation.
 #[test]
 fn add_function_is_callable_from_a_document() {
     let (engine, log, _dir) = loaded(&[(
@@ -183,6 +193,7 @@ fn add_function_is_callable_from_a_document() {
     );
 }
 
+/// Checks that thrown errors and invalid return values yield no result.
 #[test]
 fn exceptions_in_functions_give_no_result() {
     let (engine, _, _dir) = loaded(&[(
@@ -196,6 +207,7 @@ fn exceptions_in_functions_give_no_result() {
     assert_eq!(result(&engine, "junk(1)"), None);
 }
 
+/// Checks that load errors include line numbers and leave later scripts runnable.
 #[test]
 fn exceptions_are_logged_with_line_numbers_and_later_files_still_load() {
     let (engine, log, _dir) = loaded(&[
@@ -214,6 +226,7 @@ fn exceptions_are_logged_with_line_numbers_and_later_files_still_load() {
     assert_eq!(result(&engine, "later").as_deref(), Some("7"));
 }
 
+/// Checks that the startup deadline preserves the following script.
 #[test]
 fn a_runaway_load_is_stopped() {
     let (engine, log, _dir) = loaded(&[
@@ -226,6 +239,7 @@ fn a_runaway_load_is_stopped() {
     assert_eq!(result(&engine, "after").as_deref(), Some("1"));
 }
 
+/// Checks that one timeout triggers cooldown and leaves other functions callable.
 #[test]
 fn a_timed_out_function_yields_no_result_rather_than_hanging() {
     let (engine, _, _dir) = loaded(&[(
@@ -238,16 +252,15 @@ fn a_timed_out_function_yields_no_result_rather_than_hanging() {
     let started = Instant::now();
     let lines = engine.evaluate(&"spin(1)\n".repeat(20));
     assert!(lines.iter().all(|r| r.display.is_none()));
-    // One timeout, then the cooldown answers the rest at once.
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "{:?}",
         started.elapsed()
     );
-    // The thread survived the interrupt.
     assert_eq!(result(&engine, "zum(2;3)").as_deref(), Some("5"));
 }
 
+/// Checks startup and evaluation time after warming the engine as the editor does.
 #[test]
 fn performance_budgets() {
     let source = r#"
@@ -271,7 +284,6 @@ fn performance_budgets() {
         .map(|i| format!("zum({i}; 3)"))
         .collect::<Vec<_>>()
         .join("\n");
-    // Warm up once, as the editor does on its first keystroke.
     let _ = engine.evaluate(&document);
     let started = Instant::now();
     let lines = engine.evaluate(&document);
@@ -288,6 +300,7 @@ fn performance_budgets() {
     }
 }
 
+/// Checks that an engine clone retains a registered function after the original is dropped.
 #[test]
 fn engine_clones_share_the_functions() {
     let (engine, _, dir) = loaded(&[(
@@ -298,4 +311,151 @@ fn engine_clones_share_the_functions() {
     drop(engine);
     assert_eq!(result(&clone, "add2(1;1)").as_deref(), Some("2"));
     assert!(Path::new(&dir.path().join(DEFAULT_FILE)).exists());
+}
+
+#[test]
+fn script_logs_starting_with_error_are_plain_output() {
+    let (_, log, _) = loaded(&[("a.js", "log('Errors: none');")]);
+    assert!(log.lines.iter().any(|line| line == "Errors: none"));
+    assert_eq!(log.errors().count(), 0);
+}
+
+#[test]
+fn original_diagnostics_survive_display_log_edits() {
+    let (_, mut log, _) = loaded(&[("a.js", "throw new Error('original');")]);
+    let original = log.errors().next().expect("error").to_owned();
+    log.lines.clear();
+    log.lines.push("Error: unrelated display line".into());
+    assert_eq!(log.errors().collect::<Vec<_>>(), [original.as_str()]);
+}
+
+#[test]
+fn preferred_value_fields_take_precedence() {
+    let (engine, log, _) = loaded(&[(
+        "vars.js",
+        "numi.setVariable('distance', {double: 3, decimal: 'ignore', unitId: 'km', unit: 5});",
+    )]);
+    assert_eq!(log.errors().count(), 0, "{log:?}");
+    assert_eq!(result(&engine, "distance in m").as_deref(), Some("3,000 m"));
+}
+
+#[cfg(unix)]
+#[test]
+fn seeding_leaves_a_dangling_default_link_alone() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = root.path().join("extensions");
+    std::fs::create_dir(&dir).expect("extensions folder");
+    let target = root.path().join("missing.js");
+    std::os::unix::fs::symlink(&target, dir.join(DEFAULT_FILE)).expect("link");
+    let mut engine = Engine::default();
+    let log = load(&dir, &mut engine);
+    assert_eq!(log.errors().count(), 0, "{log:?}");
+    assert!(!target.exists());
+}
+
+#[test]
+fn repeated_short_calls_share_a_burst_budget() {
+    let (engine, _, _) = loaded(&[(
+        "timing.js",
+        "numi.addFunction({id:'waitabit'}, () => { const end = Date.now() + 120; while (Date.now() < end) {} return 7; });",
+    )]);
+    let started = Instant::now();
+    let lines = engine.evaluate(&"waitabit(1)\n".repeat(12));
+    assert_eq!(lines[0].display.as_deref(), Some("7"));
+    assert!(lines.iter().filter(|line| line.display.is_some()).count() <= 3);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(result(&engine, "waitabit(1)").as_deref(), Some("7"));
+}
+
+#[test]
+fn startup_log_has_a_byte_limit() {
+    let (engine, log, _) = loaded(&[(
+        "messages.js",
+        "for (let i = 0; i < 128; i++) log('ü'.repeat(4096)); numi.setVariable('after', 1);",
+    )]);
+    assert!(log.lines.iter().map(String::len).sum::<usize>() < 256 * 1024);
+    assert_eq!(
+        log.lines
+            .iter()
+            .filter(|line| line.contains("truncated"))
+            .count(),
+        1
+    );
+    assert_eq!(result(&engine, "after").as_deref(), Some("1"));
+}
+
+#[test]
+fn phrase_arrays_accept_aliases_and_report_the_limit() {
+    let (engine, log, _) = loaded(&[(
+        "aliases.js",
+        r#"
+        numi.addFunction({id: 'sumtwo', phrases: ['sumtwo', 'addtwo']}, v => v[0].double + v[1].double);
+        numi.addFunction({id: 'many', phrases: Array(4097).fill('alias')}, () => 1);
+        "#,
+    )]);
+    assert!(
+        log.errors()
+            .any(|error| error.contains("at most 4096 phrases"))
+    );
+    assert_eq!(result(&engine, "addtwo(1;2)").as_deref(), Some("3"));
+}
+
+#[test]
+fn function_registration_is_closed_after_startup() {
+    let (engine, log, _) = loaded(&[(
+        "startup.js",
+        r#"
+        numi.addFunction({id: 'outer'}, () => {
+            numi.addFunction({}, () => 1);
+            return 7;
+        });
+        "#,
+    )]);
+    assert_eq!(log.errors().count(), 0, "{log:?}");
+    assert_eq!(result(&engine, "outer(1)").as_deref(), Some("7"));
+}
+
+#[test]
+fn large_startup_errors_leave_a_bounded_diagnostic() {
+    let (engine, log, _) = loaded(&[
+        ("a.js", "throw new Error('x'.repeat(256 * 1024));"),
+        ("b.js", "numi.setVariable('after', 1);"),
+    ]);
+    assert_eq!(
+        log.errors().collect::<Vec<_>>(),
+        ["Error: startup diagnostic truncated"]
+    );
+    assert_eq!(result(&engine, "after").as_deref(), Some("1"));
+}
+
+#[test]
+fn startup_deadline_includes_exception_text_conversion() {
+    let (engine, log, _) = loaded(&[
+        (
+            "slow-error.js",
+            r#"
+            throw {toString() {
+                const end = Date.now() + 1250;
+                while (Date.now() < end) {}
+                return 'slow diagnostic';
+            }};
+            "#,
+        ),
+        ("z.js", "numi.setVariable('after', 1);"),
+    ]);
+    assert!(log.errors().any(|error| error.contains("ran longer than")));
+    assert_eq!(result(&engine, "after").as_deref(), Some("1"));
+}
+
+#[test]
+fn large_engine_rejections_are_bounded_in_both_log_views() {
+    let (_, log, _) = loaded(&[(
+        "unit.js",
+        "numi.setVariable('x', {double: 1, unitId: 'z'.repeat(256 * 1024)});",
+    )]);
+    let diagnostic = "Error: startup diagnostics truncated";
+    assert_eq!(log.errors().collect::<Vec<_>>(), [diagnostic]);
+    assert!(log.lines.iter().any(|line| line == diagnostic));
+    assert!(log.lines.iter().map(String::len).sum::<usize>() < 1024);
 }

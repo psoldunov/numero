@@ -8,6 +8,7 @@ mod common;
 use common::{check, ctx, engine, shown};
 use numero_engine::{Config, Engine, LineKind, TokenClass};
 
+/// Checks arithmetic operators, decimal precision and mathematical domain errors.
 #[test]
 fn arithmetic() {
     check(&[
@@ -46,8 +47,6 @@ fn precedence() {
         ("2 * -3", "-6"),
         ("2 * 3 ^ 2", "18"),
         ("6 / 2 * 3", "9"),
-        // §2.3 writes this as `5 & 4`, but its own priorities (& 200 > + 100)
-        // bind `&` first.
         ("5 & 3 + 1", "2"),
         ("1 + 5 & 3", "2"),
         ("1 << 4 + 1", "17"),
@@ -61,6 +60,7 @@ fn precedence() {
     ]);
 }
 
+/// Checks calculator operations written as English phrases.
 #[test]
 fn word_operators() {
     check(&[
@@ -80,6 +80,7 @@ fn word_operators() {
     ]);
 }
 
+/// Checks bitwise operations and shifts.
 #[test]
 fn bitwise() {
     check(&[
@@ -289,6 +290,7 @@ fn length_area_volume() {
     ]);
 }
 
+/// Checks conversions among mass, time, angle and temperature units.
 #[test]
 fn mass_time_angle_temperature() {
     check(&[
@@ -382,6 +384,7 @@ fn currencies() {
         ("€10 + $10", "$21.11"),
         ("$10 + €9", "€ 18"),
         ("100 JPY in USD", "$0.67"),
+        ("10 EUR in JPY", "¥ 1,666.67"),
         ("¥150 in dollars", "$1"),
         ("1 BTC in USD", "$100,000"),
         ("1 bitcoin in dollars", "$100,000"),
@@ -408,6 +411,7 @@ fn currencies() {
     ]);
 }
 
+/// Checks that currency conversion fails when no rate is available.
 #[test]
 fn currencies_without_rates_have_no_result() {
     let engine = Engine::new(Config::default());
@@ -508,6 +512,7 @@ fn dates_and_times() {
     ]);
 }
 
+/// Checks that the results preserve the original document line boundaries.
 #[test]
 fn every_line_gets_a_result() {
     let doc = "1\n\n# h\n// c\nfoo\n2 +\n$1 in XYZ";
@@ -526,6 +531,7 @@ fn every_line_gets_a_result() {
     );
 }
 
+/// Checks that highlighting uses ordered, non-overlapping byte ranges.
 #[test]
 fn spans_are_ordered_disjoint_and_in_bounds() {
     let doc = "Label: $9 for coffee + 20% of 5 km in miles // note\nv = sqrt(16) + 0xFF\n# Head\n\"q\" 2:30 pm HKT in Berlin\nκόσμε 5 €\n1 000 + GMT+3";
@@ -546,6 +552,7 @@ fn spans_are_ordered_disjoint_and_in_bounds() {
     }
 }
 
+/// Checks highlighting for arithmetic, units and document syntax.
 #[test]
 fn highlight_classes() {
     let line = "Label: v = $9 in EUR + sqrt(4) // hi";
@@ -573,6 +580,7 @@ fn highlight_classes() {
     assert_eq!(classes, expect);
 }
 
+/// Checks highlighting of headings and recognized units.
 #[test]
 fn header_and_unit_spans() {
     let results = engine().evaluate_with("# Sample\n5 inches in cm", &ctx());
@@ -589,6 +597,7 @@ fn header_and_unit_spans() {
     );
 }
 
+/// Checks that calculated quantities carry their numeric value alongside the display.
 #[test]
 fn numbers_are_exposed() {
     let results = engine().evaluate_with("5 inches in cm\ntoday", &ctx());
@@ -596,6 +605,7 @@ fn numbers_are_exposed() {
     assert_eq!(results[1].number, None);
 }
 
+/// Checks the displayed results from a document combining several calculator features.
 #[test]
 fn sample_document() {
     let results = engine().evaluate_with(
@@ -629,14 +639,13 @@ fn precision_and_separators_follow_config() {
     );
 }
 
-/// §5: the bottom-bar grand total.
+/// §5: the bottom-bar grand total takes the bottom result’s unit and is
+/// cleared by an incompatible addition.
 #[test]
 fn grand_total() {
     let engine = engine();
     let evaluation = engine.evaluate_document("10\n20\nhello\n\n$5", &ctx());
     assert_eq!(evaluation.grand_total.as_deref(), Some("$35"));
-    // `+` keeps the right operand's unit, so the bottom line's unit wins;
-    // one result that cannot be added empties the total (§5 [oracle]).
     let evaluation = engine.evaluate_document("1 km\n500 m", &ctx());
     assert_eq!(evaluation.grand_total.as_deref(), Some("1,500 m"));
     assert_eq!(evaluation.grand_total_number, Some(1500.0));
@@ -675,9 +684,9 @@ fn hints() {
     assert!(engine().hints("", 5).is_empty());
 }
 
+/// Checks throughput for 1,000 mixed lines, with a larger budget for debug builds.
 #[test]
 fn thousand_lines_evaluate_quickly() {
-    Engine::warm_up();
     let lines = [
         "price = $1,250",
         "price * 3 + 15% // markup",
@@ -699,7 +708,107 @@ fn thousand_lines_evaluate_quickly() {
     let elapsed = started.elapsed();
     assert_eq!(results.len(), 1000);
     eprintln!("1,000 lines evaluated in {elapsed:?}");
-    // Release builds take about a millisecond; debug builds are far slower.
     let budget = if cfg!(debug_assertions) { 400 } else { 10 };
     assert!(elapsed.as_millis() < budget, "1,000 lines took {elapsed:?}");
+}
+
+#[test]
+fn audit_duration_beyond_chrono_limit_is_a_line_error() {
+    check(&[("today + 1e16", "ERR")]);
+}
+
+#[test]
+fn audit_local_date_beyond_chrono_limit_is_a_line_error() {
+    let tokyo = numero_engine::EvalContext {
+        local_tz: chrono_tz::Asia::Tokyo,
+        ..ctx()
+    };
+    let results = engine().evaluate_with("fromunix(8210266876799)", &tokyo);
+    assert_eq!(shown(&results[0]), "ERR");
+}
+
+#[test]
+fn audit_clock_moves_forward_through_dst_gap() {
+    let berlin = numero_engine::EvalContext {
+        now: "2026-03-29T12:00:00Z".parse().expect("valid instant"),
+        ..ctx()
+    };
+    let results = engine().evaluate_with("2:30 am\n2:30 am CET", &berlin);
+    assert_eq!(shown(&results[0]), "3:30 AM");
+    assert_eq!(shown(&results[1]), "3:30 AM");
+}
+
+#[test]
+fn audit_clock_uses_actual_dst_gap_length() {
+    let lord_howe = numero_engine::EvalContext {
+        now: "2026-10-04T03:00:00Z".parse().expect("valid instant"),
+        local_tz: chrono_tz::Australia::Lord_Howe,
+    };
+    let results = engine().evaluate_with("2:15 am", &lord_howe);
+    assert_eq!(shown(&results[0]), "2:45 AM");
+}
+
+#[test]
+fn audit_minimum_i64_exponent_is_evaluated() {
+    check(&[("2 ^ (-9223372036854775808)", "0")]);
+}
+
+#[test]
+fn audit_wide_decimal_arithmetic() {
+    check(&[
+        ("1e-20 * 1e-20", "1E-40"),
+        ("1e-20 / 1e20", "1E-40"),
+        ("(1e-20)^2", "1E-40"),
+        ("1.25e-14 * 1e-14", "1.25E-28"),
+        (
+            "1 m³ in ym³",
+            concat!(
+                "1,000,000,000,000,000,000,000,000,000,000,000,000",
+                ",000,000,000,000,000,000,000,000,000,000,000,000 ym³",
+            ),
+        ),
+        (
+            "400000000000000000000000000000000000000 - 339999999999999999999999999999999999999",
+            "60,000,000,000,000,000,000,000,000,000,000,000,001",
+        ),
+        ("10^40 mod 3", "1"),
+    ]);
+}
+
+#[test]
+fn audit_nonfinite_results_are_line_errors() {
+    check(&[("1e200 * 1e200", "ERR"), ("1e308 km in mm", "ERR")]);
+    let result = engine().evaluate_document("1e308\n1e308", &ctx());
+    assert_eq!(result.grand_total, None);
+}
+
+#[test]
+fn audit_factorial_rejects_negative_integer_poles() {
+    check(&[("fact(-2)", "ERR"), ("fact(-0.5)", "1.77")]);
+}
+
+#[test]
+fn audit_scientific_rounding_is_half_up() {
+    check(&[
+        ("1125 in sci", "1.13E3"),
+        ("-1125 in sci", "-1.13E3"),
+        ("9995 in sci", "1E4"),
+        ("-0.004", "-0"),
+    ]);
+}
+
+#[test]
+fn overflowing_radix_literals_have_no_result() {
+    let binary = format!("0b1{} in decimal", "0".repeat(127));
+    let octal = format!("0o2{} in decimal", "0".repeat(42));
+    check(&[
+        (&binary, ""),
+        (&octal, ""),
+        ("0x80000000000000000000000000000000 in decimal", ""),
+        ("999 0x80000000000000000000000000000000", ""),
+        (
+            "0x7fffffffffffffffffffffffffffffff in decimal",
+            "170,141,183,460,469,231,731,687,303,715,884,105,727",
+        ),
+    ]);
 }

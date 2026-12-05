@@ -135,6 +135,8 @@ mod tests {
 
     use super::*;
 
+    /// Evaluates `text` with fixed USD and EUR rates. Returns the index and text
+    /// of each line that is an error.
     fn errors(text: &str) -> Vec<(usize, &str)> {
         let mut engine = Engine::new(Config::default());
         let per_usd = [("USD", 1.), ("EUR", 0.92)]

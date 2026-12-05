@@ -3,21 +3,22 @@
 
 use std::time::Duration;
 
-use gpui::{App, Context, Entity, Window};
+use gpui::{Context, Entity, Window};
 use gpui_component::input::{InputEvent, InputState};
 
 use super::Calculator;
-use crate::library::{CalculationId, Entry, Saved};
+use crate::library::{CalculationId, Entry, Library, Saved};
 
 /// How long after the last edit the calculation is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 
 impl Calculator {
+    /// Saves the open calculation a moment from now. Replacing the pending
+    /// task drops, and so cancels, the one before.
     pub(super) fn schedule_save(&mut self, cx: &mut Context<'_, Self>) {
         if self.library.is_none() {
             return;
         }
-        // Replacing the task drops, and so cancels, the one before.
         self._save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = this.update(cx, |this, cx| this.write_now(cx));
@@ -26,55 +27,70 @@ impl Calculator {
 
     /// Saves the open calculation at once, if it changed since its last
     /// save: before quitting, switching to another, or `system` closing the
-    /// window to hide it.
-    pub(crate) fn save_now(&mut self, cx: &mut Context<'_, Self>) {
+    /// window to hide it. Returns `false` when it couldn't be written: the
+    /// caller then keeps it on screen.
+    pub(crate) fn save_now(&mut self, cx: &mut Context<'_, Self>) -> bool {
         self._save = None;
-        self.write_now(cx);
+        self.write_now(cx)
     }
 
     /// Writes the open calculation if it has unsaved edits. A calculation
     /// shown before it had a file gets one now. When the file changed on
     /// disk meanwhile, the library keeps that version and writes the edits
-    /// to a conflict copy, which becomes the open calculation.
-    fn write_now(&mut self, cx: &mut Context<'_, Self>) {
+    /// to a conflict copy, which becomes the open calculation. Returns
+    /// `false`, and says so in the footer, when the write failed. With
+    /// nothing kept on disk there is nothing to fail.
+    fn write_now(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if self.revision == self.saved_revision {
-            return;
+            return true;
         }
         let text = self.text(cx);
+        let current = self.current.clone();
         let Some(library) = self.library.as_mut() else {
-            return;
+            return true;
         };
-        let Some(id) = self.current.clone() else {
-            match library.create(&text) {
-                Ok(id) => {
-                    self.current = Some(id);
-                    self.saved_revision = self.revision;
-                }
-                Err(error) => tracing::error!(%error, "couldn't keep the new calculation"),
-            }
-            return;
+        let written = match &current {
+            Some(id) => library.save(id, &text),
+            None => library.create(&text).map(|id| {
+                self.current = Some(id);
+                Saved::Written
+            }),
         };
-        match library.save(&id, &text) {
-            Ok(Saved::Written) => self.saved_revision = self.revision,
-            Ok(Saved::Conflict { copy }) => {
-                tracing::warn!(
-                    ?id,
-                    ?copy,
-                    "the calculation changed elsewhere; kept the edits in a copy"
-                );
+        match written {
+            Ok(saved) => {
                 self.saved_revision = self.revision;
-                self.show_notice(
-                    format!("Changed elsewhere: your edits are in “{}”", copy.stem()),
-                    cx,
-                );
-                self.current = Some(copy);
-                self.refresh_entries(cx);
+                if let Saved::Conflict { copy } = saved {
+                    self.follow_conflict_copy(copy, cx);
+                }
+                true
             }
-            Err(error) => tracing::error!(%error, "couldn't save the calculation"),
+            Err(error) => {
+                tracing::error!(%error, id = ?current, "couldn't save the calculation");
+                self.show_notice("Couldn't save: your edits are still here", cx);
+                false
+            }
         }
     }
 
-    /// Shows `text` as the open calculation.
+    /// Makes `copy`, where the library put edits that clashed with a change
+    /// made elsewhere, the open calculation, and says so.
+    fn follow_conflict_copy(&mut self, copy: CalculationId, cx: &mut Context<'_, Self>) {
+        tracing::warn!(
+            id = ?self.current,
+            ?copy,
+            "the calculation changed elsewhere; kept the edits in a copy"
+        );
+        self.show_notice(
+            format!("Changed elsewhere: your edits are in “{}”", copy.stem()),
+            cx,
+        );
+        self.current = Some(copy);
+        self.refresh_open_list(cx);
+    }
+
+    /// Shows `text` as the open calculation, kept in the file `id`, in
+    /// `window`. The edits of the one shown before are forgotten: save them
+    /// first.
     pub(super) fn show(
         &mut self,
         id: Option<CalculationId>,
@@ -86,8 +102,6 @@ impl Calculator {
         self.current = id;
         self.revision = 0;
         self.saved_revision = 0;
-        self.copied = None;
-        // `set_value` reports no change, so this evaluates by hand.
         self.editor.update(cx, |editor, cx| {
             editor.set_value(text.to_owned(), window, cx);
             editor.focus(window, cx);
@@ -95,20 +109,23 @@ impl Calculator {
         self.evaluate(cx);
     }
 
-    /// Adds an empty calculation and opens it.
+    /// Adds an empty calculation and opens it in `window`.
     pub(crate) fn new_calculation(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.open_new_with("", window, cx);
     }
 
-    /// Adds a calculation holding `text` and opens it: New, Import, the
-    /// samples and the syntax guide.
+    /// Adds a calculation holding `text` and opens it in `window`: New,
+    /// Import, the samples and the syntax guide. Does nothing when the open
+    /// one can't be saved.
     pub(crate) fn open_new_with(
         &mut self,
         text: &str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.save_now(cx);
+        if !self.save_now(cx) {
+            return;
+        }
         let Some(library) = self.library.as_mut() else {
             self.show(None, text, window, cx);
             return;
@@ -122,17 +139,17 @@ impl Calculator {
         }
     }
 
-    /// Opens the calculation `id`, after saving the one open now.
+    /// Opens the calculation `id` in `window`, after saving the one open
+    /// now, which stays open when that fails.
     pub(crate) fn open_calculation(
         &mut self,
         id: &CalculationId,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.current.as_ref() == Some(id) {
+        if self.current.as_ref() == Some(id) || !self.save_now(cx) {
             return;
         }
-        self.save_now(cx);
         let Some(library) = self.library.as_mut() else {
             return;
         };
@@ -146,7 +163,7 @@ impl Calculator {
     }
 
     /// Asks before deleting `id`: the first press arms the delete, the
-    /// second one carries it out.
+    /// second one carries it out in `window`.
     pub(crate) fn delete_pressed(
         &mut self,
         id: &CalculationId,
@@ -162,8 +179,9 @@ impl Calculator {
         }
     }
 
-    /// Deletes `id`. Deleting the open calculation opens the newest one
-    /// left, or a new empty one.
+    /// Deletes `id`. Deleting the open calculation drops its unsaved edits
+    /// with it and opens in `window` the newest one left, or a new empty
+    /// one.
     fn delete_calculation(
         &mut self,
         id: &CalculationId,
@@ -178,8 +196,8 @@ impl Calculator {
             return;
         }
         if self.current.as_ref() == Some(id) {
-            // Nothing left to save of it.
             self._save = None;
+            self.saved_revision = self.revision;
             self.current = None;
             let next = library.entries().into_iter().next();
             match next {
@@ -190,12 +208,12 @@ impl Calculator {
                 None => self.new_calculation(window, cx),
             }
         }
-        self.refresh_entries(cx);
+        self.refresh_open_list(cx);
     }
 
-    /// Opens or closes the list of calculations. Opening reads them afresh
-    /// and gives the search field the keyboard; closing gives it back to the
-    /// editor.
+    /// Opens or closes the list of calculations, as `open` says. Opening
+    /// reads them afresh and gives the search field in `window` the
+    /// keyboard; closing gives it back to the editor.
     pub(crate) fn set_list_open(
         &mut self,
         open: bool,
@@ -205,11 +223,11 @@ impl Calculator {
         self.list_open = open;
         self.pending_delete = None;
         if open {
-            self.refresh_entries(cx);
             self.search.update(cx, |search, cx| {
                 search.set_value("", window, cx);
                 search.focus(window, cx);
             });
+            self.refresh_entries(cx);
         } else {
             self.editor
                 .update(cx, |editor, cx| editor.focus(window, cx));
@@ -217,16 +235,21 @@ impl Calculator {
         cx.notify();
     }
 
+    /// Reads the list again if it is open; a closed one is read when it
+    /// opens.
+    pub(super) fn refresh_open_list(&mut self, cx: &mut Context<'_, Self>) {
+        if self.list_open {
+            self.refresh_entries(cx);
+        }
+    }
+
     /// Reads the list of calculations, with the open one as it stands in
     /// the editor rather than as last saved.
     pub(crate) fn refresh_entries(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(library) = &self.library else {
-            self.entries = Vec::new();
-            return;
-        };
         let live = self.text(cx);
-        self.entries = library
-            .entries()
+        let entries = self.library.as_ref().map(Library::entries);
+        self.entries = entries
+            .unwrap_or_default()
             .into_iter()
             .map(|entry| {
                 if self.current.as_ref() == Some(&entry.id) {
@@ -240,19 +263,35 @@ impl Calculator {
                 }
             })
             .collect();
+        self.filter_entries(cx);
+    }
+
+    /// Notes which calculations the search lets through, so drawing the
+    /// list searches nothing.
+    fn filter_entries(&mut self, cx: &mut Context<'_, Self>) {
+        let query = self.search.read(cx).value();
+        self.matches = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.matches(&query))
+            .map(|(index, _)| index)
+            .collect();
         cx.notify();
     }
 
-    /// The calculations the search lets through.
-    pub(crate) fn visible_entries(&self, cx: &App) -> Vec<Entry> {
-        let query = self.search.read(cx).value();
-        self.entries
-            .iter()
-            .filter(|entry| entry.matches(&query))
-            .cloned()
-            .collect()
+    /// How many calculations the search lets through.
+    pub(crate) fn visible_count(&self) -> usize {
+        self.matches.len()
     }
 
+    /// The calculation at `position` among those the search lets through.
+    pub(crate) fn visible_entry(&self, position: usize) -> Option<&Entry> {
+        self.entries.get(*self.matches.get(position)?)
+    }
+
+    /// Follows the search field's `event`: typing filters the list, and
+    /// Enter opens the first match in `window`.
     pub(super) fn on_search_event(
         &mut self,
         _: &Entity<InputState>,
@@ -263,11 +302,11 @@ impl Calculator {
         match event {
             InputEvent::Change => {
                 self.pending_delete = None;
-                cx.notify();
+                self.filter_entries(cx);
             }
             InputEvent::PressEnter { .. } => {
-                if let Some(first) = self.visible_entries(cx).into_iter().next() {
-                    self.open_calculation(&first.id, window, cx);
+                if let Some(first) = self.visible_entry(0).map(|entry| entry.id.clone()) {
+                    self.open_calculation(&first, window, cx);
                     self.set_list_open(false, window, cx);
                 }
             }

@@ -1,0 +1,113 @@
+//! What happens to the editor's text when it can't be saved, or when its
+//! calculation is deleted.
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::time::Duration;
+
+use gpui::{TestAppContext, VisualTestContext};
+
+use super::{kept_in, library_in, open, text, type_document, with_view};
+use crate::calculator::Calculator;
+use crate::menus::CloseWindow;
+
+/// Makes the folder at `path` refuse new files, or take them again as
+/// `writable` says.
+pub(super) fn set_writable(path: &Path, writable: bool) {
+    let mode = if writable { 0o755 } else { 0o555 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// What the footer of `view` says, or nothing.
+fn notice(view: &gpui::Entity<Calculator>, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |calculator, _| {
+        calculator
+            .notice
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    })
+}
+
+#[gpui::test]
+fn a_failed_save_keeps_the_edits_on_screen_and_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("calculations");
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let first = view.read_with(cx, |calculator, _| calculator.current.clone().unwrap());
+    with_view(&view, cx, Calculator::new_calculation);
+    let second = view.read_with(cx, |calculator, _| calculator.current.clone().unwrap());
+    type_document(&view, "mine", cx);
+    set_writable(&folder, false);
+
+    with_view(&view, cx, Calculator::new_calculation);
+    assert_eq!(text(&view, cx), "mine", "New keeps the edits");
+    assert!(notice(&view, cx).contains("Couldn't save"));
+
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.open_calculation(&first, window, cx);
+    });
+    assert_eq!(text(&view, cx), "mine", "opening another keeps the edits");
+
+    let switched = view.update(cx, |calculator, cx| {
+        calculator.set_calculations_dir(Some(dir.path().join("other")), cx)
+    });
+    cx.run_until_parked();
+    assert!(switched.is_err(), "the folder isn't changed");
+    assert_eq!(text(&view, cx), "mine");
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.current.as_ref(), Some(&second));
+        assert_eq!(calculator.calculations_folder(), Some(folder.clone()));
+    });
+
+    set_writable(&folder, true);
+    with_view(&view, cx, Calculator::new_calculation);
+    assert_eq!(library_in(dir.path()).load(&second).unwrap(), "mine");
+}
+
+#[gpui::test]
+fn a_window_stays_open_while_its_calculation_cannot_be_saved(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("calculations");
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    cx.update(|window, cx| {
+        crate::menus::init(cx);
+        window.activate_window();
+    });
+    type_document(&view, "mine", cx);
+    set_writable(&folder, false);
+
+    assert!(!cx.simulate_close(), "the platform's close is refused");
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert_eq!(cx.cx.update(|cx| cx.windows().len()), 1);
+
+    set_writable(&folder, true);
+    assert!(cx.simulate_close());
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert_eq!(cx.cx.update(|cx| cx.windows().len()), 0);
+}
+
+#[gpui::test]
+fn deleting_the_open_calculation_discards_its_unsaved_edits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let id = view.read_with(cx, |calculator, _| calculator.current.clone().unwrap());
+    type_document(&view, "secret", cx);
+
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.delete_pressed(&id, window, cx);
+        calculator.delete_pressed(&id, window, cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let texts: Vec<String> = library_in(dir.path())
+        .entries()
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert_eq!(texts, [String::new()]);
+    assert_eq!(text(&view, cx), "");
+}

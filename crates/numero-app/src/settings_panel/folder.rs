@@ -107,6 +107,8 @@ impl Preferences {
         .detach();
     }
 
+    /// Has the calculator keep calculations in `folder` (`None` for the default),
+    /// keeps its error to show, and redraws through `cx`.
     fn set_folder(&mut self, folder: Option<std::path::PathBuf>, cx: &mut Context<'_, Self>) {
         self.folder_status = None;
         let changed = self.calculator.update(cx, |calculator, cx| {
@@ -118,6 +120,8 @@ impl Preferences {
         cx.notify();
     }
 
+    /// Has the calculator move the calculations into the chosen folder, keeps the
+    /// count moved or the error to show, and redraws through `cx`.
     fn move_calculations(&mut self, cx: &mut Context<'_, Self>) {
         let moved = self
             .calculator

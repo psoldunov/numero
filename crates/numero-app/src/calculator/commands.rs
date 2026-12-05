@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use gpui::{App, ClipboardItem, Context, EntityInputHandler as _, Window};
+use gpui::{App, ClipboardItem, Context, EntityInputHandler as _, Focusable as _, Window};
 
 use super::{Calculator, surround};
 use crate::export;
@@ -36,10 +36,27 @@ impl Calculator {
         self.show_notice("Copied with results", cx);
     }
 
-    /// Empties the open calculation, as one edit that can be undone.
+    /// Empties the open calculation, as one edit that can be undone. Does
+    /// nothing unless the editor has the keyboard in `window`, the window in
+    /// front: the shortcut reaches the whole app.
     pub(crate) fn delete_all(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.is_editing(window, cx) {
+            return;
+        }
         let text = self.text(cx);
         self.replace_range(&text, 0..text.len(), "", window, cx);
+    }
+
+    /// Whether the editor has the keyboard in `window` and that window is
+    /// in front.
+    fn is_editing(&self, window: &Window, cx: &App) -> bool {
+        window.is_window_active() && self.editor.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Offers Delete All in the menu bar only while it would act, as
+    /// `window` stands.
+    pub(super) fn offer_delete_all(&self, window: &Window, cx: &mut App) {
+        crate::menus::offer_delete_all(self.is_editing(window, cx), cx);
     }
 
     /// Wraps the selection, or the caret line's expression, in parentheses.

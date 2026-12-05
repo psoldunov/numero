@@ -4,43 +4,59 @@
 //! network first. JavaScript extensions load from the extensions folder
 //! unless `--no-extensions` is given; their errors go to stderr.
 
-use std::io::Read;
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use numero_engine::{Config, Engine, EvalContext, LineKind};
+use numero_engine::{Config, Engine, EvalContext, LineKind, locale_for_language};
 
 const USAGE: &str = "usage: numero [--fetch] [--no-extensions] [FILE]\n\nEvaluates FILE (or stdin) line by line.\n  --fetch           refresh currency rates before evaluating\n  --no-extensions   skip the JavaScript extensions folder";
 
 struct Args {
     fetch: bool,
     extensions: bool,
-    path: Option<String>,
+    path: Option<PathBuf>,
 }
 
-fn parse_args() -> Result<Args, String> {
+/// Parses OS-native arguments after the program name. Returns `None` for help
+/// or the options and input path to evaluate.
+///
+/// # Errors
+///
+/// Returns usage text for invalid flags or an extra path.
+fn parse_args(args_os: impl IntoIterator<Item = OsString>) -> Result<Option<Args>, String> {
     let mut args = Args {
         fetch: false,
         extensions: true,
         path: None,
     };
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--fetch" => args.fetch = true,
-            "--no-extensions" => args.extensions = false,
-            "-h" | "--help" => return Err(USAGE.into()),
-            flag if flag.starts_with('-') && flag != "-" => {
-                return Err(format!("unknown option {flag}\n\n{USAGE}"));
+    for arg in args_os {
+        match arg.to_str() {
+            Some("--fetch") => args.fetch = true,
+            Some("--no-extensions") => args.extensions = false,
+            Some("-h" | "--help") => return Ok(None),
+            _ if arg.as_encoded_bytes().starts_with(b"-") && arg != "-" => {
+                return Err(format!(
+                    "unknown option {}\n\n{USAGE}",
+                    arg.to_string_lossy()
+                ));
             }
-            path if args.path.is_none() => args.path = Some(path.into()),
+            _ if args.path.is_none() => args.path = Some(arg.into()),
             _ => return Err(USAGE.into()),
         }
     }
-    Ok(args)
+    Ok(Some(args))
 }
 
-fn read_document(path: Option<&str>) -> std::io::Result<String> {
+/// Returns UTF-8 text from the given path, or stdin for `None` or `-`.
+///
+/// # Errors
+///
+/// Returns any read or UTF-8 decoding error.
+fn read_document(path: Option<&Path>) -> io::Result<String> {
     match path {
-        Some(path) if path != "-" => std::fs::read_to_string(path),
+        Some(path) if path != Path::new("-") => std::fs::read_to_string(path),
         _ => {
             let mut document = String::new();
             std::io::stdin().read_to_string(&mut document)?;
@@ -49,6 +65,7 @@ fn read_document(path: Option<&str>) -> std::io::Result<String> {
     }
 }
 
+/// Returns fresh rates when requested and available, or falls back to the cache.
 fn load_rates(fetch: bool) -> Option<numero_engine::Rates> {
     if fetch {
         match numero_rates::fetch() {
@@ -64,6 +81,7 @@ fn load_rates(fetch: bool) -> Option<numero_engine::Rates> {
     numero_rates::load_cached()
 }
 
+/// Loads scripts into the supplied engine and prints extension errors to stderr.
 fn load_extensions(engine: &mut Engine) {
     let Some(dir) = numero_extensions::extensions_dir() else {
         return;
@@ -74,9 +92,11 @@ fn load_extensions(engine: &mut Engine) {
     }
 }
 
+/// Evaluates the requested document and returns the CLI exit status.
 fn main() -> ExitCode {
-    let args = match parse_args() {
-        Ok(args) => args,
+    let args = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Some(args)) => args,
+        Ok(None) => return output_status(writeln!(io::stdout().lock(), "{USAGE}")),
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::from(2);
@@ -90,6 +110,16 @@ fn main() -> ExitCode {
         }
     };
     let mut engine = Engine::new(Config::default());
+    if let Some(tag) = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|tag| !tag.is_empty())
+        && let Some(locale) = tag.to_str().and_then(locale_for_language)
+        && let Err(error) = engine.set_locale(locale)
+    {
+        eprintln!("numero: {error}");
+        return ExitCode::FAILURE;
+    }
     if let Some(rates) = load_rates(args.fetch) {
         engine.set_rates(rates);
     }
@@ -98,21 +128,64 @@ fn main() -> ExitCode {
     }
     let document = document.strip_suffix('\n').unwrap_or(&document);
     let evaluation = engine.evaluate_document(document, &EvalContext::system());
-    let results = evaluation.lines;
-    let width = document
+    output_status(write_evaluation(
+        &mut io::stdout().lock(),
+        document,
+        evaluation,
+    ))
+}
+
+/// Writes each document line beside its result and appends the grand total.
+///
+/// # Errors
+///
+/// Returns errors from writing to or flushing the supplied output.
+fn write_evaluation(
+    output: &mut impl Write,
+    document: &str,
+    evaluation: numero_engine::Evaluation,
+) -> io::Result<()> {
+    let lines = document
         .split('\n')
-        .map(|l| l.chars().count())
-        .max()
-        .unwrap_or(0);
-    for (line, result) in document.split('\n').zip(results) {
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let width = lines.clone().map(|l| l.chars().count()).max().unwrap_or(0);
+    for (line, result) in lines.zip(evaluation.lines) {
         let shown = match result.kind {
             LineKind::Error => "⚠".to_string(),
             _ => result.display.unwrap_or_default(),
         };
-        println!("{line:<width$}  │ {shown}");
+        writeln!(output, "{line:<width$}  │ {shown}")?;
     }
     if let Some(total) = evaluation.grand_total {
-        println!("{:<width$}  │ {total}", "Total");
+        writeln!(output, "{:<width$}  │ {total}", "Total")?;
     }
-    ExitCode::SUCCESS
+    output.flush()
+}
+
+/// Reports output errors and returns success if the reader closed the pipe.
+fn output_status(result: io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("numero: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::ffi::OsStringExt;
+
+    use super::*;
+
+    #[test]
+    fn non_utf8_paths_keep_their_bytes() {
+        let path = OsString::from_vec(b"calculation-\xff.txt".to_vec());
+        let args = parse_args([path.clone()])
+            .expect("valid path")
+            .expect("evaluate");
+        assert_eq!(args.path, Some(PathBuf::from(path)));
+    }
 }

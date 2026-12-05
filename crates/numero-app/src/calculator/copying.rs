@@ -18,7 +18,6 @@ impl Calculator {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(row.display.clone()));
-        self.copied = Some(line);
         self.show_notice("Result copied", cx);
     }
 
@@ -41,7 +40,6 @@ impl Calculator {
         self._notice_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_FOR).await;
             let _ = this.update(cx, |this, cx| {
-                this.copied = None;
                 this.notice = None;
                 cx.notify();
             });

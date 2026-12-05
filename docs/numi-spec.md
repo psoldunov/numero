@@ -251,7 +251,7 @@ Numi has no postfix `!` [obs: no `!` operator or literal]. Factorial is the func
 
 - The evaluator repeatedly takes the operator with the highest priority, picking the leftmost one on ties (it compares with a strict `>` while scanning left to right), applies it to its neighbours, and repeats.
   - Every binary operator is therefore left-associative, `^` included: `2^3^2 = (2^3)^2 = 64` [obs logic; verify on a real install].
-  - `a * b ^ c` = `a * (b^c)` (300 > 200); `a + b * c` = `a + (b*c)`; `5 & 3 + 1` = `5 & 4` (200 > 100). Unlike C, the bitwise operators bind tighter than `+` and `-`.
+  - `a * b ^ c` = `a * (b^c)` (300 > 200); `a + b * c` = `a + (b*c)`; `5 & 3 + 1` = `(5 & 3) + 1` (200 > 100). Unlike C, the bitwise operators bind tighter than `+` and `-`.
   - `in`/`to` has priority 300, the same as `^`. By the leftmost rule, `1 + 2 m in cm` converts `2 m` first and then adds. Whether Numi converts the whole line first is [unk]; `ExplicitUnitConversionMatcher` probably treats a trailing `in <unit>` separately.
 - Unary minus [obs: `FUN_00090e90` gives a `-` operator with no left operand the attribute `opPriority = 1000`]: it binds tighter than everything else, so `-2^2 = 4` and `2 * -3 = -6`. A `-` written directly before digits is already part of the number token (§2.1).
 - Parentheses are grouped and evaluated as sub-expressions [inf: `ParenthesesExtractor` plus an `opPriority` attribute that overrides operator priority when present]. [oracle] A missing `)` leaves the line without a result (`(1 + 2`, `sqrt(16`), and so does `foo()`. A group with `;` keeps its first value (`(2; 3)` → `2`).
@@ -367,7 +367,7 @@ Unit rules [oracle] (the earlier reading, "left unit wins", was wrong):
 - [oracle] A conversion word followed by an unknown word fails the line (`5 m in foo`, `pi in deg`, `1 sq ft in sq in`), and so does a month (`255 in oct`). Followed by a known phrase that is not a target, or by nothing, it is ignored (`5 m in K` → `5 m`, `5 m in` → `5 m`, `1 sq in in cm2` → `1 cm²`). A bare number takes the target unit (`5 in km` → `5 km`, `pi in rad` → `3.14 rad`).
 - `ConversionOperation` only converts within one base unit. Currency goes through USD (§1.2).
 - Mixed-unit arithmetic takes the right operand's unit (§2.4) [oracle].
-- Mixed currencies: `$5 + 3 EUR` gives a USD result at the latest rates. With no rates (offline before the first fetch) the converters return NaN and the line has no result [obs: converters return `notANumber`].
+- Mixed currencies: `$5 + 3 EUR` gives a result in EUR at the latest rates. With no rates (offline before the first fetch) the converters return NaN and the line has no result [obs: converters return `notANumber`].
 - A failed conversion between incompatible categories leaves the line without a result; Numi shows nothing rather than an error message [inf].
 
 ---

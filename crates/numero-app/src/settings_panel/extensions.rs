@@ -35,6 +35,8 @@ const CALLS: [(&str, &str); 3] = [
 ];
 
 impl Preferences {
+    /// The Extensions tab, with the folder and load log read from the calculator
+    /// through `cx`; both are empty if it is gone. Returns the tab's element.
     pub(super) fn extensions(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
         let (dir, log) = self
             .calculator

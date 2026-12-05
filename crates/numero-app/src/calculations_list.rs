@@ -3,10 +3,13 @@
 //! its first line. Typing filters them; a click or Enter opens one. The
 //! trash on a row asks once, then deletes.
 
+use std::ops::Range;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, App, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    Anchor, App, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ListSizingBehavior, MouseButton, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, div, px, uniform_list,
 };
 use gpui_component::input::Input;
 use gpui_component::popover::Popover;
@@ -23,13 +26,15 @@ const WIDTH: f32 = 230.;
 const MARK_SIZE: f32 = 6.;
 const LIST_HEIGHT: f32 = 260.;
 
-/// The list button and its popover.
+/// The list button and its popover, as `calculator` stands. The popover
+/// gives the keyboard to the search field when it opens.
 pub(crate) fn popover(calculator: &Calculator, cx: &Context<'_, Calculator>) -> impl IntoElement {
     let this = cx.entity();
     let toggled = this.clone();
     Popover::new("calculations")
         .anchor(Anchor::TopRight)
         .open(calculator.list_open)
+        .track_focus(&calculator.search.focus_handle(cx))
         .on_open_change(move |open, window, cx| {
             toggled.update(cx, |calculator, cx| {
                 calculator.set_list_open(*open, window, cx)
@@ -44,24 +49,34 @@ pub(crate) fn popover(calculator: &Calculator, cx: &Context<'_, Calculator>) -> 
         .content(move |_, _, cx| content(&this, cx))
 }
 
+/// What the popover of `this` calculator holds: the search field and the
+/// calculations it lets through, of which only those in view are built.
 fn content(this: &Entity<Calculator>, cx: &mut App) -> Div {
     let calculator = this.read(cx);
-    let entries = calculator.visible_entries(cx);
+    let count = calculator.visible_count();
     let none_at_all = calculator.entries.is_empty();
-    let mark = calculator.palette.selected_mark;
     let search = calculator.search.clone();
-    let current = calculator.current.clone();
-    let pending = calculator.pending_delete.clone();
-    let rows: Vec<_> = entries
-        .into_iter()
-        .enumerate()
-        .map(|(ix, entry)| {
-            let selected = current.as_ref() == Some(&entry.id);
-            let arming = pending.as_ref() == Some(&entry.id);
-            row(this, ix, entry, selected.then_some(mark), arming, cx).into_any_element()
+    let list = if count == 0 {
+        div()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(if none_at_all {
+                "All your calculations will appear here"
+            } else {
+                "No calculations match"
+            })
+            .into_any_element()
+    } else {
+        let this = this.clone();
+        uniform_list("calculations-list", count, move |positions, _, cx| {
+            rows(&this, positions, cx)
         })
-        .collect();
-    let empty = rows.is_empty();
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .max_h(px(LIST_HEIGHT))
+        .into_any_element()
+    };
     v_flex()
         .w(px(WIDTH))
         .gap_2()
@@ -72,36 +87,40 @@ fn content(this: &Entity<Calculator>, cx: &mut App) -> Div {
                     .text_color(cx.theme().muted_foreground),
             ),
         )
-        .child(
-            div()
-                .id("calculations-list")
-                .max_h(px(LIST_HEIGHT))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .children(rows)
-                .when(empty, |list| {
-                    list.child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if none_at_all {
-                                "All your calculations will appear here"
-                            } else {
-                                "No calculations match"
-                            }),
-                    )
-                }),
-        )
+        .child(list)
 }
 
+/// The rows of `this` calculator's list at `positions` among the
+/// calculations the search lets through.
+fn rows(this: &Entity<Calculator>, positions: Range<usize>, cx: &App) -> Vec<Div> {
+    let calculator = this.read(cx);
+    let mark = calculator.palette.selected_mark;
+    positions
+        .filter_map(|position| {
+            let entry = calculator.visible_entry(position)?;
+            let selected = calculator.current.as_ref() == Some(&entry.id);
+            let arming = calculator.pending_delete.as_ref() == Some(&entry.id);
+            let row = row(this, position, entry, selected.then_some(mark), arming, cx);
+            Some(
+                div()
+                    .w_full()
+                    .pb_0p5()
+                    .debug_selector(move || format!("calculation-row-{position}"))
+                    .child(row),
+            )
+        })
+        .collect()
+}
+
+/// The row of `entry`, the `ix`th shown: its first line, `mark` when it is
+/// the open one, and the trash, which asks once while `arming` is false and
+/// deletes on the next press. A click opens it. The mark's space stays for
+/// the others, so every label starts in one place, and a press on the trash
+/// stays with the trash.
 fn row(
     this: &Entity<Calculator>,
     ix: usize,
-    entry: Entry,
+    entry: &Entry,
     mark: Option<gpui::Hsla>,
     arming: bool,
     cx: &App,
@@ -111,7 +130,7 @@ fn row(
     let (hover, muted, danger) = (theme.secondary_hover, theme.muted_foreground, theme.danger);
     let opening = this.clone();
     let deleting = this.clone();
-    let (open_id, delete_id) = (entry.id.clone(), entry.id);
+    let (open_id, delete_id) = (entry.id.clone(), entry.id.clone());
     let label = entry.title.clone().unwrap_or_else(|| "Empty".to_owned());
     h_flex()
         .id(("calculation", ix))
@@ -129,8 +148,6 @@ fn row(
                 calculator.set_list_open(false, window, cx);
             });
         })
-        // The open calculation's mark; the space stays for the others, so
-        // every label starts in one place.
         .child(
             div()
                 .flex_none()
@@ -163,7 +180,6 @@ fn row(
                         .group_hover(group, |style| style.opacity(1.))
                 })
                 .hover(move |style| style.text_color(danger))
-                // The press belongs to the trash, not to the row.
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();

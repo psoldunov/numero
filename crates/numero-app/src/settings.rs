@@ -115,6 +115,15 @@ pub(crate) struct Settings {
     pub calculations_dir: Option<PathBuf>,
 }
 
+/// A ppi or em size stays below this.
+const SIZE_LIMIT: f64 = 10_000.;
+
+/// Whether `value` is a ppi or em size the settings keep: positive and below
+/// [`SIZE_LIMIT`].
+pub(crate) fn is_size(value: f64) -> bool {
+    value > 0. && value < SIZE_LIMIT
+}
+
 impl Default for Settings {
     /// The engine's default number formatting and units, with the app's own
     /// defaults for the rest.
@@ -144,13 +153,7 @@ impl Settings {
     /// dropped, since `1.234` would read two ways.
     pub(crate) fn checked(self) -> Self {
         let default = Self::default();
-        let positive = |value: f64, fallback: f64| {
-            if value.is_finite() && value > 0. && value < 10_000. {
-                value
-            } else {
-                fallback
-            }
-        };
+        let sized = |value: f64, fallback: f64| if is_size(value) { value } else { fallback };
         let decimal_separator = if matches!(self.decimal_separator, '.' | ',') {
             self.decimal_separator
         } else {
@@ -164,8 +167,8 @@ impl Settings {
             precision: self.precision.min(MAX_PRECISION),
             decimal_separator,
             grouping_separator,
-            ppi: positive(self.ppi, default.ppi),
-            em_px: positive(self.em_px, default.em_px),
+            ppi: sized(self.ppi, default.ppi),
+            em_px: sized(self.em_px, default.em_px),
             text_size: self.text_size,
             zoom: clamp_or(self.zoom, MIN_ZOOM, MAX_ZOOM, default.zoom),
             appearance: self.appearance,

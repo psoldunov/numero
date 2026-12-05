@@ -13,6 +13,8 @@ use super::look::Look;
 use crate::settings::{Appearance, FontSize, Settings};
 
 impl Preferences {
+    /// The General tab: its sections from the current settings, built for
+    /// `window` with `cx`. Returns the tab's element.
     pub(super) fn general(
         &self,
         window: &mut Window,

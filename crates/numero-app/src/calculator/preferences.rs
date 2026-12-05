@@ -34,14 +34,18 @@ impl Zoom {
 }
 
 impl Calculator {
+    /// Applies `zoom` to the text size and saves the settings through `cx`.
     pub(crate) fn zoom(&mut self, zoom: Zoom, cx: &mut Context<'_, Self>) {
         self.update_settings(|settings| settings.zoom = zoom.apply(settings.zoom), cx);
     }
 
-    /// Changes the settings with `change`, keeps them in range, applies them
-    /// and saves them, then tells the rest of the app, once this change is
-    /// over so the system's side may reach the window it came from. Does
-    /// nothing when the settings come out the same; a failed save is logged.
+    /// Changes the settings, keeps them in range, applies them and saves
+    /// them, then tells the rest of the app. `change` edits a copy of the
+    /// settings; `cx` is the calculator's context. A change that leaves them
+    /// equal does nothing, and a failed save is only logged.
+    ///
+    /// The rest of the app is told after the change is over, so the system's
+    /// side may reach the window this change came from.
     pub(crate) fn update_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
@@ -68,14 +72,15 @@ impl Calculator {
         self.evaluate(cx);
     }
 
-    /// Puts the theme in the chosen mode, or the desktop's.
+    /// Puts the theme of `window` in the chosen mode, or the desktop's, then
+    /// has the calculator follow it through `cx`. Every window is refreshed,
+    /// since the Preferences window draws with the theme too.
     pub(super) fn apply_appearance(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.settings.appearance {
             Appearance::System => Theme::sync_system_appearance(Some(window), cx),
             Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
             Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
         }
-        // The Preferences window draws with the theme too.
         cx.refresh_windows();
         self.follow_theme(cx);
     }

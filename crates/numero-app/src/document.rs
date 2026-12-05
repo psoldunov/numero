@@ -82,6 +82,7 @@ mod tests {
 
     use super::*;
 
+    /// Returns a value line's result showing `display`, with `spans`.
     fn value(display: &str, spans: Vec<Span>) -> LineResult {
         LineResult {
             kind: LineKind::Value,
@@ -91,6 +92,7 @@ mod tests {
         }
     }
 
+    /// Returns an empty line's result.
     fn empty() -> LineResult {
         LineResult {
             kind: LineKind::Empty,
@@ -100,6 +102,7 @@ mod tests {
         }
     }
 
+    /// Returns a span of `class` over the bytes `range` of a line.
     fn span(range: Range<usize>, class: TokenClass) -> Span {
         Span { range, class }
     }
@@ -160,6 +163,8 @@ mod tests {
         }
     }
 
+    /// The first span falls inside the three bytes of `€`; the third runs
+    /// into the next line.
     #[test]
     fn spans_past_their_line_or_inside_a_character_are_dropped() {
         let text = "€5\n1";
@@ -167,10 +172,8 @@ mod tests {
             value(
                 "5",
                 vec![
-                    // Inside the three bytes of `€`.
                     span(1..2, TokenClass::Currency),
                     span(3..4, TokenClass::Number),
-                    // Runs into the next line.
                     span(3..6, TokenClass::Number),
                     span(2..2, TokenClass::Number),
                 ],

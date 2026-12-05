@@ -104,12 +104,22 @@ pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     bindings
 }
 
-/// Puts the menus in the macOS menu bar.
+/// Puts the menus in the macOS menu bar, through `cx`.
 pub(crate) fn set(cx: &mut App) {
-    cx.set_menus(menus());
+    cx.set_menus(menus(true));
 }
 
-fn menus() -> Vec<Menu> {
+/// Rebuilds the macOS menu bar with Delete All enabled or not, as `enabled`
+/// says. Linux has no menu bar.
+pub(crate) fn offer_delete_all(enabled: bool, cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        cx.set_menus(menus(enabled));
+    }
+}
+
+/// The menu bar's menus, in Numi's order, with Delete All enabled as
+/// `delete_all` says. Returns them left to right.
+fn menus(delete_all: bool) -> Vec<Menu> {
     vec![
         Menu::new("Numero").items([
             MenuItem::action("Preferences…", OpenPreferences),
@@ -139,7 +149,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Copy All", CopyAll),
             MenuItem::action("Paste", Paste),
             MenuItem::action("Select All", SelectAll),
-            MenuItem::action("Delete All", DeleteAll),
+            MenuItem::action("Delete All", DeleteAll).disabled(!delete_all),
             MenuItem::action("Surround with Parentheses", SurroundWithParentheses),
             MenuItem::separator(),
             MenuItem::action("Find…", Search),
@@ -162,6 +172,7 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
+/// Help → Samples: returns one item per sample.
 fn sample_items() -> Vec<MenuItem> {
     samples::SAMPLES
         .iter()
@@ -181,8 +192,21 @@ mod tests {
 
     #[test]
     fn the_menu_bar_follows_numis_order() {
-        let names: Vec<_> = menus().into_iter().map(|menu| menu.name).collect();
+        let names: Vec<_> = menus(true).into_iter().map(|menu| menu.name).collect();
         assert_eq!(names, ["Numero", "File", "Edit", "View", "Window", "Help"]);
+    }
+
+    #[test]
+    fn delete_all_is_disabled_when_it_would_do_nothing() {
+        let delete_all_disabled = |enabled| {
+            let edit = menus(enabled).swap_remove(2);
+            edit.items
+                .iter()
+                .find(|item| matches!(item, MenuItem::Action { name, .. } if name == "Delete All"))
+                .map(MenuItem::is_disabled)
+        };
+        assert_eq!(delete_all_disabled(true), Some(false));
+        assert_eq!(delete_all_disabled(false), Some(true));
     }
 
     #[test]
