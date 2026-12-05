@@ -356,7 +356,7 @@ mod tests {
             assert_eq!(exchange_error(error).kind(), io::ErrorKind::Unsupported);
         }
         assert_eq!(
-            exchange_error(Errno::ACCES).kind(),
+            exchange_error(Errno::ACCESS).kind(),
             io::ErrorKind::PermissionDenied
         );
     }
