@@ -11,10 +11,15 @@ const FIAT_OK: &str = include_str!("../tests/fixtures/fiat_ok.json");
 const CRYPTO_OK: &str = include_str!("../tests/fixtures/crypto_ok.json");
 
 /// Converts a fixture timestamp in Unix seconds to UTC.
+///
+/// # Panics
+///
+/// Panics if `secs` is outside Chrono's supported range.
 fn ts(secs: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(secs, 0).unwrap()
 }
 
+/// Checks that a USD response normalizes ticker case and drops non-positive rates.
 #[test]
 fn fiat_parses_and_uppercases_and_drops_bad_rates() {
     let fiat = parse_fiat(FIAT_OK).unwrap();
@@ -25,23 +30,27 @@ fn fiat_parses_and_uppercases_and_drops_bad_rates() {
     assert!(!fiat.contains_key("NEG"));
 }
 
+/// Checks that a provider error response returns a parse error.
 #[test]
 fn fiat_error_result_is_parse_error() {
     let body = r#"{"result":"error","error-type":"unsupported-code"}"#;
     assert!(matches!(parse_fiat(body), Err(Error::Parse(_))));
 }
 
+/// Checks that a successful response without a rate table returns a parse error.
 #[test]
 fn fiat_missing_rates_is_parse_error() {
     let body = r#"{"result":"success","base_code":"USD"}"#;
     assert!(matches!(parse_fiat(body), Err(Error::Parse(_))));
 }
 
+/// Checks that a non-JSON fiat response returns a parse error.
 #[test]
 fn fiat_malformed_json_is_parse_error() {
     assert!(matches!(parse_fiat("<html>oops"), Err(Error::Parse(_))));
 }
 
+/// Checks that crypto prices become units per USD and invalid or missing quotes are skipped.
 #[test]
 fn crypto_inverts_prices_and_skips_missing_and_zero() {
     let crypto = parse_crypto(CRYPTO_OK);
@@ -53,11 +62,13 @@ fn crypto_inverts_prices_and_skips_missing_and_zero() {
     assert_eq!(crypto.len(), 2);
 }
 
+/// Checks that malformed crypto JSON yields no usable quotes.
 #[test]
 fn crypto_malformed_json_is_empty() {
     assert!(parse_crypto("not json").is_empty());
 }
 
+/// Checks that the configured coin IDs and tickers are unique.
 #[test]
 fn crypto_table_has_unique_ids_and_tickers() {
     let mut ids: Vec<_> = CRYPTO_COINS.iter().map(|(id, _)| *id).collect();
@@ -70,6 +81,7 @@ fn crypto_table_has_unique_ids_and_tickers() {
     assert_eq!(tickers.len(), CRYPTO_COINS.len());
 }
 
+/// Checks that crypto takes precedence, USD is set to one and the fetch time is retained.
 #[test]
 fn merge_crypto_wins_and_usd_is_one() {
     let fiat = HashMap::from([("USD".to_owned(), 1.02), ("BTC".to_owned(), 9.0)]);
@@ -80,6 +92,7 @@ fn merge_crypto_wins_and_usd_is_one() {
     assert_eq!(rates.fetched_at, Some(ts(5)));
 }
 
+/// Checks that merging empty tables still provides the USD base rate.
 #[test]
 fn merge_adds_usd_when_absent() {
     let rates = merge(HashMap::new(), HashMap::new(), None);
@@ -108,6 +121,7 @@ fn cache_round_trip() {
     assert_eq!(leftovers, 1);
 }
 
+/// Checks the stored cache version, Unix timestamp and quote fields.
 #[test]
 fn cache_file_format() {
     let dir = tempfile::tempdir().unwrap();
@@ -124,12 +138,14 @@ fn cache_file_format() {
     assert_eq!(value["per_usd"]["USD"], 1.0);
 }
 
+/// Checks that an absent cache file yields no rates.
 #[test]
 fn load_missing_file_is_none() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(load_cached_from(&dir.path().join("rates.json")), None);
 }
 
+/// Checks that malformed and unsupported cache files yield no rates.
 #[test]
 fn load_corrupt_or_wrong_version_is_none() {
     let dir = tempfile::tempdir().unwrap();
@@ -140,6 +156,7 @@ fn load_corrupt_or_wrong_version_is_none() {
     assert_eq!(load_cached_from(&path), None);
 }
 
+/// Checks the cache age cutoff and the handling of missing and future timestamps.
 #[test]
 fn staleness() {
     let now = ts(1_760_400_000);
@@ -157,12 +174,14 @@ fn staleness() {
     assert!(!is_stale(&at(-Duration::hours(1)), now), "future timestamp");
 }
 
+/// Checks that a non-USD fiat table returns a parse error.
 #[test]
 fn rejects_a_fiat_table_in_a_different_base() {
     let foreign = FIAT_OK.replace("\"base_code\":\"USD\"", "\"base_code\":\"EUR\"");
     assert!(matches!(parse_fiat(&foreign), Err(Error::Parse(_))));
 }
 
+/// Checks that an unusable inverted crypto quote cannot corrupt an otherwise valid cache.
 #[test]
 fn overflowing_crypto_reciprocal_leaves_a_readable_fiat_cache() {
     let dir = tempfile::tempdir().unwrap();
@@ -175,6 +194,7 @@ fn overflowing_crypto_reciprocal_leaves_a_readable_fiat_cache() {
     assert!(!cached.per_usd.contains_key("BTC"));
 }
 
+/// Checks that a fresh fiat download updates the timestamp and preserves cached crypto on failure.
 #[test]
 fn refresh_uses_download_time_and_keeps_crypto_during_an_outage() {
     let cached = Rates {
@@ -199,6 +219,7 @@ fn refresh_uses_download_time_and_keeps_crypto_during_an_outage() {
     assert_eq!(rates.per_usd["BTC"], 0.00002);
 }
 
+/// Checks that valid fresh quotes replace old values and omitted coins keep their cached quotes.
 #[test]
 fn crypto_refresh_keeps_omitted_coins_and_replaces_new_quotes() {
     let cached = Rates {
@@ -214,6 +235,7 @@ fn crypto_refresh_keeps_omitted_coins_and_replaces_new_quotes() {
     assert_eq!(rates.per_usd["LTC"], 0.2);
 }
 
+/// Checks that concurrent writes leave one complete cache version and no temporary files.
 #[test]
 fn concurrent_cache_writers_leave_one_complete_version() {
     let dir = tempfile::tempdir().unwrap();

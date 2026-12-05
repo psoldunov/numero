@@ -7,6 +7,7 @@ use std::time::Duration;
 use common::{Setup, id, ids};
 use numero_library::{Changes, Saved, watch};
 
+/// Checks that saves, creates and deletes made by the library leave the next scan empty.
 #[test]
 fn the_librarys_own_writes_are_never_reported() {
     let setup = Setup::new();
@@ -20,6 +21,7 @@ fn the_librarys_own_writes_are_never_reported() {
     assert!(library.rescan().is_empty());
 }
 
+/// Checks that a scan reports external additions, edits and removals and persists the new order.
 #[test]
 fn rescan_picks_up_external_adds_modifications_and_deletions() {
     let setup = Setup::new();
@@ -39,6 +41,7 @@ fn rescan_picks_up_external_adds_modifications_and_deletions() {
     assert_eq!(ids(&setup.open()), vec!["From the Mac.txt", "Rent.txt"]);
 }
 
+/// Checks that each external edit is reported once and that loading accepts it.
 #[test]
 fn an_external_change_is_reported_once_until_it_changes_again() {
     let setup = Setup::new();
@@ -92,6 +95,7 @@ fn saving_after_an_external_change_writes_a_conflict_copy() {
     assert_eq!(setup.read("Rent.txt"), "Rent\nmerged");
 }
 
+/// Checks that saving text already on disk accepts it without creating a copy.
 #[test]
 fn saving_what_is_already_on_disk_is_harmless() {
     let setup = Setup::new();
@@ -104,6 +108,7 @@ fn saving_what_is_already_on_disk_is_harmless() {
     assert_eq!(setup.listing(), vec!["Rent.txt"]);
 }
 
+/// Checks that saving a deleted calculation restores its file and list entry.
 #[test]
 fn saving_a_file_deleted_on_disk_writes_it_back() {
     let setup = Setup::new();
@@ -119,6 +124,7 @@ fn saving_a_file_deleted_on_disk_writes_it_back() {
     assert!(library.rescan().is_empty());
 }
 
+/// Checks that saves and conflict copies leave only calculation files in the folder.
 #[test]
 fn nothing_but_calculations_is_ever_written_into_the_folder() {
     let setup = Setup::new();
@@ -133,6 +139,7 @@ fn nothing_but_calculations_is_ever_written_into_the_folder() {
     assert_eq!(setup.listing(), vec!["Rent (conflict).txt", "Rent.txt"]);
 }
 
+/// Checks that a filesystem write triggers the watcher callback.
 #[test]
 fn the_watcher_reports_an_external_write() {
     let setup = Setup::new();
@@ -150,6 +157,7 @@ fn the_watcher_reports_an_external_write() {
         .expect("no change reported within 5 s");
 }
 
+/// Checks that saving after removal and reappearance still compares against the editor baseline.
 #[test]
 fn reappearing_open_file_keeps_the_editor_baseline() {
     let setup = Setup::new();
@@ -168,6 +176,7 @@ fn reappearing_open_file_keeps_the_editor_baseline() {
     assert_eq!(setup.read(rent.as_str()), "Rent\nremote");
 }
 
+/// Checks that a failed directory listing preserves the previous list and selection.
 #[test]
 fn failed_listing_does_not_remove_known_calculations() {
     let setup = Setup::new();
@@ -184,6 +193,7 @@ fn failed_listing_does_not_remove_known_calculations() {
     assert_eq!(setup.open().open_last("").unwrap().0, rent);
 }
 
+/// Checks that a file becoming readable is reported once.
 #[test]
 fn a_file_becoming_readable_is_reported_once() {
     let setup = Setup::new();
@@ -196,6 +206,7 @@ fn a_file_becoming_readable_is_reported_once() {
     assert!(library.rescan().is_empty());
 }
 
+/// Checks that loading and listing reject a symlink substituted for a calculation.
 #[test]
 fn load_refuses_a_symbolic_link_that_replaced_a_calculation() {
     let setup = Setup::new();
@@ -211,6 +222,7 @@ fn load_refuses_a_symbolic_link_that_replaced_a_calculation() {
     assert!(library.entries().is_empty());
 }
 
+/// Checks that reading a watched file does not trigger the Linux watcher callback.
 #[cfg(target_os = "linux")]
 #[test]
 fn reading_a_watched_calculation_does_not_trigger_a_change() {
@@ -230,6 +242,7 @@ fn reading_a_watched_calculation_does_not_trigger_a_change() {
     );
 }
 
+/// Checks that saving leaves a pre-existing temporary symlink and its target untouched.
 #[test]
 fn saving_leaves_an_unowned_temporary_symlink_alone() {
     let setup = Setup::new();
@@ -245,6 +258,7 @@ fn saving_leaves_an_unowned_temporary_symlink_alone() {
     assert_eq!(fs::read_link(old_temp_name).unwrap(), secret);
 }
 
+/// Checks that loading a FIFO fails promptly without a writer.
 #[test]
 fn loading_a_calculation_rejects_a_pipe_without_waiting_for_a_writer() {
     let setup = Setup::new();

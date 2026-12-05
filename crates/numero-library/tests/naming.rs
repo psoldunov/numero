@@ -3,6 +3,7 @@ mod common;
 use common::{Setup, id};
 use numero_library::CalculationId;
 
+/// Checks that a calculation name comes from its first line after sanitizing it.
 #[test]
 fn a_new_calculation_is_named_after_its_first_line() {
     let setup = Setup::new();
@@ -27,6 +28,7 @@ fn a_new_calculation_is_named_after_its_first_line() {
     );
 }
 
+/// Checks that blank or unusable titles fall back to Untitled.
 #[test]
 fn a_calculation_without_a_usable_line_is_untitled() {
     let setup = Setup::new();
@@ -40,6 +42,7 @@ fn a_calculation_without_a_usable_line_is_untitled() {
     assert_eq!(library.create("+*/").unwrap().as_str(), "Untitled 3.txt");
 }
 
+/// Checks that a long title is shortened to fit the filename limits.
 #[test]
 fn long_first_lines_are_capped() {
     let setup = Setup::new();
@@ -50,6 +53,7 @@ fn long_first_lines_are_capped() {
     assert_eq!(created.stem().chars().count(), 60);
 }
 
+/// Checks that names that differ only by case get a numbered suffix.
 #[test]
 fn names_are_de_duplicated_ignoring_case() {
     let setup = Setup::new();
@@ -64,6 +68,7 @@ fn names_are_de_duplicated_ignoring_case() {
     assert_eq!(setup.read("rent.txt"), "rent\n1");
 }
 
+/// Checks that saving a new first line keeps the original filename.
 #[test]
 fn editing_never_renames() {
     let setup = Setup::new();
@@ -76,6 +81,7 @@ fn editing_never_renames() {
     assert_eq!(setup.read("Groceries.txt"), "Something else entirely");
 }
 
+/// Checks that an ID is a visible text filename without path components.
 #[test]
 fn ids_must_be_plain_visible_text_file_names() {
     for bad in [
@@ -104,6 +110,7 @@ fn ids_must_be_plain_visible_text_file_names() {
     );
 }
 
+/// Checks that a composed title never overwrites a file with a decomposed name.
 #[test]
 fn a_new_name_never_replaces_a_file_the_list_missed() {
     let setup = Setup::new();

@@ -27,6 +27,7 @@ fn move_into_carries_files_order_and_last_open_over() {
     assert_eq!(moved.save(&rent, "Rent\n2").unwrap(), Saved::Written);
 }
 
+/// Checks that name collisions are resolved with a suffix and moved files appear first.
 #[test]
 fn move_into_never_overwrites_and_lists_moved_files_first() {
     let setup = Setup::new();
@@ -53,6 +54,7 @@ fn move_into_never_overwrites_and_lists_moved_files_first() {
     );
 }
 
+/// Checks that a move into the current folder leaves the files and order intact.
 #[test]
 fn moving_into_the_same_folder_changes_nothing() {
     let setup = Setup::new();
@@ -65,6 +67,7 @@ fn moving_into_the_same_folder_changes_nothing() {
     assert_eq!(setup.listing(), vec!["Rent.txt"]);
 }
 
+/// Checks that moving a whitespace-only filename gives it the Untitled name.
 #[test]
 fn moving_a_whitespace_only_name_gives_it_a_title() {
     let setup = Setup::new();
@@ -80,6 +83,7 @@ fn moving_a_whitespace_only_name_gives_it_a_title() {
     );
 }
 
+/// Checks that a read-only destination leaves all calculations and their order at the source.
 #[test]
 fn move_into_stops_at_an_error_and_keeps_the_rest() {
     use std::os::unix::fs::PermissionsExt;

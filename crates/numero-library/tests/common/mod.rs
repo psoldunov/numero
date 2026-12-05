@@ -52,16 +52,19 @@ impl Setup {
         fs::read_to_string(self.folder().join(name)).unwrap()
     }
 
-    /// Every file name in the folder, sorted.
-    /// Returns all names in the supplied test folder, sorted.
+    /// Returns all names in this fixture's calculations folder, sorted.
     ///
     /// # Panics
-    /// Panics if the directory cannot be listed or a name is invalid UTF-8.
+    /// Panics if the calculations folder cannot be listed or contains a non-UTF-8 name.
     pub fn listing(&self) -> Vec<String> {
         listing(&self.folder())
     }
 }
 
+/// Returns all names in the supplied test folder, sorted.
+///
+/// # Panics
+/// Panics if the directory cannot be listed or a name is invalid UTF-8.
 pub fn listing(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder)
         .unwrap()
