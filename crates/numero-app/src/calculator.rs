@@ -31,7 +31,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Pixels,
-    ScrollWheelEvent, SharedString, Subscription, Task, Window, px,
+    ScrollEvent, SharedString, Subscription, Task, Window, px,
 };
 use gpui_component::input::{
     EditorState, InputEvent, InputState, TextDecoration, TextDecorationCollection,
@@ -315,7 +315,7 @@ impl Calculator {
     }
 
     /// Scrolls the editor by a wheel turned over the results column.
-    pub(crate) fn scroll_editor(&mut self, event: &ScrollWheelEvent, cx: &mut Context<'_, Self>) {
+    pub(crate) fn scroll_editor(&mut self, event: &ScrollEvent, cx: &mut Context<'_, Self>) {
         let line_height = self.line_height(cx);
         let delta = event.delta.pixel_delta(line_height);
         self.editor.update(cx, |editor, cx| {

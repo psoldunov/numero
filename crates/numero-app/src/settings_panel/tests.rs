@@ -103,7 +103,7 @@ fn choices_apply_to_the_calculator_and_are_kept(cx: &mut TestAppContext) {
 fn the_recorder_takes_a_combination_and_escape_gives_up(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, preferences, cx) = preferences(dir.path(), cx);
-    let press = |source: &str| Keystroke::parse(source).unwrap();
+    let press = |source: &'static str| Keystroke::parse(source).unwrap();
 
     cx.update(|window, cx| {
         preferences.update(cx, |preferences, cx| {

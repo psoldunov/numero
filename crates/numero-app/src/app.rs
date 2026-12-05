@@ -9,8 +9,8 @@
 //! Linux and ⌘ on macOS.
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, DisplayId, KeyBinding, QuitMode, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions,
+    Action, AnyWindowHandle, App, AppContext as _, DisplayId, KeyBinding, QuitMode,
+    TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions, actions,
 };
 use gpui_component::Theme;
 
@@ -45,15 +45,19 @@ pub(crate) fn run() {
     application.run(move |cx| start(launch, cx));
 }
 
+/// Sets up the starting app `cx`: gpui-component, the theme, the shortcuts
+/// and the menus. Then hands `launch` and the saved settings to `system`,
+/// which opens the window at its saved frame.
+///
+/// The frame's plugins go either side of gpui-component's own, which would
+/// otherwise wrap the window in its square border.
 fn start(launch: Launch, cx: &mut App) {
-    // The frame's plugins go either side of gpui-component's own, which
-    // would otherwise wrap the window in its square border.
     frame::register_capture(cx);
     gpui::init(cx);
     frame::register_frame(cx);
     Theme::sync_system_appearance(None, cx);
     crate::ui_font::apply(cx);
-    cx.bind_keys(key_bindings());
+    cx.bind_keys(key_bindings(cx));
     menus::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     if cfg!(target_os = "macos") {
@@ -63,19 +67,32 @@ fn start(launch: Launch, cx: &mut App) {
     let settings = SettingsFile::from_env()
         .map(|file| file.load())
         .unwrap_or_default();
-    // Opens the window, at its saved frame.
     system::start(launch, &settings, cx);
 }
 
-/// The app's own shortcuts. `secondary` is ⌘ on macOS and Ctrl elsewhere.
-pub(crate) fn key_bindings() -> Vec<KeyBinding> {
+/// An app-wide binding of the chord `keys` to `action`, with `secondary`
+/// resolved for the platform `cx` runs on.
+///
+/// `KeyBinding::new` takes no app, so it refuses `secondary`.
+///
+/// # Panics
+///
+/// On a chord GPUI can't parse.
+pub(crate) fn binding(keys: &str, action: impl Action, cx: &App) -> KeyBinding {
+    KeyBinding::load(keys, Box::new(action), None, false, None, cx)
+        .unwrap_or_else(|error| panic!("{keys}: {error}"))
+}
+
+/// The app's own shortcuts, for the platform `cx` runs on: `secondary` is ⌘
+/// on macOS and Ctrl elsewhere.
+pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("secondary-q", Quit, None),
-        KeyBinding::new("secondary-=", ZoomIn, None),
-        KeyBinding::new("secondary-+", ZoomIn, None),
-        KeyBinding::new("secondary-shift-=", ZoomIn, None),
-        KeyBinding::new("secondary--", ZoomOut, None),
-        KeyBinding::new("secondary-0", ResetZoom, None),
+        binding("secondary-q", Quit, cx),
+        binding("secondary-=", ZoomIn, cx),
+        binding("secondary-+", ZoomIn, cx),
+        binding("secondary-shift-=", ZoomIn, cx),
+        binding("secondary--", ZoomOut, cx),
+        binding("secondary-0", ResetZoom, cx),
     ]
 }
 
@@ -160,9 +177,8 @@ fn platform_window_options() -> WindowOptions {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_shortcut_parses() {
-        // `KeyBinding::new` panics on a keystroke it can't parse.
-        assert_eq!(key_bindings().len(), 6);
+    #[gpui::test]
+    fn every_shortcut_parses(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| assert_eq!(key_bindings(cx).len(), 6));
     }
 }

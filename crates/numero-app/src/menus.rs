@@ -15,7 +15,7 @@ pub(crate) mod samples;
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, Search, SelectAll, Undo};
 
-use crate::app::{Quit, ResetZoom, ZoomIn, ZoomOut};
+use crate::app::{Quit, ResetZoom, ZoomIn, ZoomOut, binding};
 
 actions!(
     numero,
@@ -67,27 +67,30 @@ pub(crate) struct OpenSample(pub usize);
 /// Binds the shortcuts and handles every action app-wide. Call it once at
 /// start, before the menus are set: they read their keys from the keymap.
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys(key_bindings());
+    cx.bind_keys(key_bindings(cx));
     handlers::register(cx);
 }
 
-/// The commands' shortcuts.
-pub(crate) fn key_bindings() -> Vec<KeyBinding> {
+/// The commands' shortcuts, for the platform `cx` runs on.
+///
+/// `secondary-)` is there because some keyboards report ⇧0 as the character
+/// it types. Delete All is not on Ctrl+Alt+Backspace outside macOS, which
+/// ends the session on some X11 setups.
+pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     let mut bindings = vec![
-        KeyBinding::new("secondary-n", NewCalculation, None),
-        KeyBinding::new("secondary-o", ImportFile, None),
-        KeyBinding::new("secondary-s", ExportFile, None),
-        KeyBinding::new("secondary-l", ShowList, None),
-        KeyBinding::new("secondary-w", CloseWindow, None),
-        KeyBinding::new("secondary-shift-c", CopyResult, None),
-        KeyBinding::new("secondary-alt-c", CopyAll, None),
-        KeyBinding::new("secondary-shift-0", SurroundWithParentheses, None),
-        // Some keyboards report ⇧0 as the character it types.
-        KeyBinding::new("secondary-)", SurroundWithParentheses, None),
-        KeyBinding::new("secondary-,", OpenPreferences, None),
-        KeyBinding::new("secondary-?", OpenDocs, None),
-        KeyBinding::new("secondary-shift-/", OpenDocs, None),
-        KeyBinding::new("secondary-m", Minimize, None),
+        binding("secondary-n", NewCalculation, cx),
+        binding("secondary-o", ImportFile, cx),
+        binding("secondary-s", ExportFile, cx),
+        binding("secondary-l", ShowList, cx),
+        binding("secondary-w", CloseWindow, cx),
+        binding("secondary-shift-c", CopyResult, cx),
+        binding("secondary-alt-c", CopyAll, cx),
+        binding("secondary-shift-0", SurroundWithParentheses, cx),
+        binding("secondary-)", SurroundWithParentheses, cx),
+        binding("secondary-,", OpenPreferences, cx),
+        binding("secondary-?", OpenDocs, cx),
+        binding("secondary-shift-/", OpenDocs, cx),
+        binding("secondary-m", Minimize, cx),
     ];
     if cfg!(target_os = "macos") {
         bindings.extend([
@@ -96,7 +99,6 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
             KeyBinding::new("cmd-alt-h", HideOthers, None),
         ]);
     } else {
-        // Ctrl+Alt+Backspace ends the session on some X11 setups.
         bindings.push(KeyBinding::new("ctrl-shift-backspace", DeleteAll, None));
     }
     bindings
@@ -183,10 +185,9 @@ fn sample_items() -> Vec<MenuItem> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_shortcut_parses() {
-        // `KeyBinding::new` panics on a keystroke it can't parse.
-        assert!(key_bindings().len() >= 14);
+    #[gpui::test]
+    fn every_shortcut_parses(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| assert!(key_bindings(cx).len() >= 14));
     }
 
     #[test]
