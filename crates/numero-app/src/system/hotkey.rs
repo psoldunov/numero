@@ -20,6 +20,17 @@ pub(super) use linux::Binding;
 #[cfg(target_os = "macos")]
 pub(super) use macos::Binding;
 
+use gpui::{App, Global};
+
+/// The shortcut bound last and what the desktop calls the keys that work it,
+/// which it may have chosen over those asked for.
+struct Assigned {
+    hotkey: Hotkey,
+    keys: String,
+}
+
+impl Global for Assigned {}
+
 /// The modifiers a shortcut holds. `platform` is ⌘ on macOS and the Super
 /// (logo) key on Linux.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -150,6 +161,24 @@ impl Hotkey {
             return Err(format!("{keystroke:?} needs Ctrl, Alt or the platform key"));
         }
         Ok(Self { modifiers, key })
+    }
+
+    /// Keeps `keys`, the desktop's description of what works this shortcut,
+    /// in the app `cx`, and redraws its windows.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn assigned(self, keys: String, cx: &mut App) {
+        cx.set_global(Assigned { hotkey: self, keys });
+        cx.refresh_windows();
+    }
+
+    /// What the desktop calls the keys that work the shortcut `keystroke`, in
+    /// the app `cx`. Returns `None` when the desktop has described none for
+    /// it.
+    pub(crate) fn assigned_keys(keystroke: &str, cx: &App) -> Option<String> {
+        let hotkey = Self::parse(keystroke).ok()?;
+        cx.try_global::<Assigned>()
+            .filter(|assigned| assigned.hotkey == hotkey && !assigned.keys.trim().is_empty())
+            .map(|assigned| assigned.keys.clone())
     }
 
     /// The shortcut in the XDG shortcuts notation the portal takes:

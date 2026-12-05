@@ -47,7 +47,8 @@ impl Binding {
     /// on every press. `previous`, the shortcut bound before, stays bound
     /// until the desktop has bound the new one, and for good if it won't.
     /// Returns the binding that holds both until then, and what the desktop
-    /// says: that it bound `hotkey`, or why not.
+    /// says: that it bound `hotkey`, or why not. The keys the desktop says
+    /// work it are kept for [`Hotkey::assigned_keys`].
     pub(in crate::system) fn bind(
         hotkey: Hotkey,
         previous: Option<Self>,
@@ -55,9 +56,16 @@ impl Binding {
         cx: &App,
     ) -> (Option<Self>, Task<Result<(), String>>) {
         let (report, answer) = async_channel::bounded(1);
+        let (describe, described) = async_channel::bounded(1);
+        cx.spawn(async move |cx| {
+            if let Ok(keys) = described.recv().await {
+                cx.update(|cx| hotkey.assigned(keys, cx));
+            }
+        })
+        .detach();
         let task = cx.background_spawn(async move {
             let mut previous = previous;
-            if let Err(reason) = hold(hotkey, &events, &mut previous, &report).await {
+            if let Err(reason) = hold(hotkey, &events, &mut previous, &report, describe).await {
                 tracing::warn!(%reason, keys = hotkey.xdg_trigger(), "couldn't bind the global shortcut");
                 let _answered = report.try_send(Err(reason));
             }
@@ -77,7 +85,8 @@ impl Binding {
 
 /// Binds `hotkey` and forwards its presses to `events` until the portal
 /// stops sending them or nobody listens. Once the desktop has bound it,
-/// `previous` is dropped, which unbinds the shortcut before, and `report` is
+/// `previous` is dropped, which unbinds the shortcut before, `describe` is
+/// sent the desktop's description of the keys that work it and `report` is
 /// told.
 ///
 /// It binds on a connection of its own rather than ashpd's shared one, so
@@ -97,6 +106,7 @@ async fn hold(
     events: &Sender<Event>,
     previous: &mut Option<Binding>,
     report: &Sender<Result<(), String>>,
+    describe: Sender<String>,
 ) -> Result<(), String> {
     let connection = zbus::Connection::session()
         .await
@@ -137,6 +147,7 @@ async fn hold(
         return Err("the desktop bound no shortcut".to_owned());
     };
     drop(previous.take());
+    let _described = describe.try_send(shortcut.trigger_description().to_owned());
     let _answered = report.try_send(Ok(()));
     tracing::info!(
         asked = %trigger,
