@@ -32,27 +32,33 @@ fn localize(tz: Tz, naive: NaiveDateTime) -> Option<DateTime<Tz>> {
     })
 }
 
-/// Today at 12:00 local time.
-fn noon(ctx: &EvalContext) -> DateTime<Tz> {
-    let now = ctx.now.with_timezone(&ctx.local_tz);
-    now.date_naive()
-        .and_hms_opt(12, 0, 0)
-        .and_then(|naive| localize(ctx.local_tz, naive))
-        .unwrap_or(now)
+/// Return noon on the context's local date, or no value if that date is out of range.
+fn noon(ctx: &EvalContext) -> Option<DateTime<Tz>> {
+    let now = Moment {
+        at: ctx.now.with_timezone(&ctx.local_tz),
+    };
+    let date = now.local()?.date();
+    Some(
+        date.and_hms_opt(12, 0, 0)
+            .and_then(|naive| localize(ctx.local_tz, naive))
+            .unwrap_or(now.at),
+    )
 }
 
-/// Resolve a relative date keyword using noon in the evaluation context.
-pub fn date_word(word: DateWord, ctx: &EvalContext) -> Value {
-    let today = noon(ctx);
+/// Return the relative date for the given keyword and evaluation context.
+///
+/// # Errors
+/// Returns a line error when the context's local date or shifted date is out of range.
+pub fn date_word(word: DateWord, ctx: &EvalContext) -> Eval<Value> {
+    let today = noon(ctx).map_or_else(fail, Ok)?;
     let days = match word {
         DateWord::Today => 0,
         DateWord::Tomorrow => 1,
         DateWord::Yesterday => -1,
     };
-    let at = today
+    today
         .checked_add_signed(Duration::seconds(days * SECONDS_PER_DAY))
-        .unwrap_or(today);
-    Value::Date(Moment { at })
+        .map_or_else(fail, |at| Ok(Value::Date(Moment { at })))
 }
 
 /// How far back `oct 5` may lie before it means next year's: inferred from
@@ -74,7 +80,7 @@ pub fn day_of_month(day: Value, month: u8, ctx: &EvalContext) -> Eval<Value> {
     else {
         return fail();
     };
-    let today = noon(ctx);
+    let today = noon(ctx).map_or_else(fail, Ok)?;
     let on = |year: i32| {
         chrono::NaiveDate::from_ymd_opt(year, u32::from(month), 1)
             .and_then(|first| first.checked_add_signed(Duration::days(day - 1)))
@@ -133,12 +139,10 @@ fn clock_parts(expr: &Expr) -> Option<(u32, u32, u32, bool)> {
     }
 }
 
-/// An hour written without am/pm reads as PM when its morning time has
-/// passed and its afternoon time falls in the current hour or later:
-/// at 9:41 PM, `9:00` and `11:59` are PM but `2:30` and `8:00` are AM
+/// Resolve the clock components to a 24-hour hour using the current local time.
+/// At 9:41 PM, `9:00` and `11:59` are PM while `2:30` and `8:00` are AM
 /// (§8.1 [oracle]).
-fn resolve_half_day(hour: u32, minute: u32, second: u32, ctx: &EvalContext) -> u32 {
-    let now = ctx.now.with_timezone(&ctx.local_tz).time();
+fn resolve_half_day(hour: u32, minute: u32, second: u32, now: NaiveTime) -> u32 {
     let morning = NaiveTime::from_hms_opt(hour, minute, second);
     if morning.is_some_and(|t| t < now) && hour + 12 >= now.hour() {
         hour + 12
@@ -156,14 +160,18 @@ pub fn clock(expr: &Expr, zone: Option<Tz>, ctx: &EvalContext) -> Eval<Value> {
     let Some((hour, minute, second, open)) = clock_parts(expr) else {
         return fail();
     };
+    let now = Moment {
+        at: ctx.now.with_timezone(&ctx.local_tz),
+    };
+    let local_now = now.local().map_or_else(fail, Ok)?;
     let hour = if open {
-        resolve_half_day(hour, minute, second, ctx)
+        resolve_half_day(hour, minute, second, local_now.time())
     } else {
         hour
     };
     let tz = zone.unwrap_or(ctx.local_tz);
-    let date = ctx.now.with_timezone(&ctx.local_tz).date_naive();
-    let at = date
+    let at = local_now
+        .date()
         .and_hms_opt(hour, minute, second)
         .and_then(|naive| localize(tz, naive))
         .map(|at| at.with_timezone(&ctx.local_tz));

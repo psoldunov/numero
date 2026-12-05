@@ -57,8 +57,8 @@ pub fn call(func: Func, args: &[Value], scope: &Scope<'_>) -> Eval<Value> {
         return ext::call(index, args, scope);
     }
     match func {
-        Func::Log => arity(args, 2, 2)?,
-        Func::Root | Func::Round => arity(args, 1, 2)?,
+        Func::Log | Func::Root => arity(args, 2, 2)?,
+        Func::Round => arity(args, 1, 2)?,
         _ => arity(args, 1, 1)?,
     }
     let first = args[0];

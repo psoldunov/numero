@@ -81,6 +81,7 @@ pub enum Expr {
     },
     Neg(Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
+    Add(Vec<Expr>),
     Pct(PctOp, Box<Expr>, Box<Expr>),
     Percent(Box<Expr>),
     Unit(Box<Expr>, UnitRef),
@@ -486,9 +487,14 @@ fn is_postfix(p: &P) -> bool {
     )
 }
 
-/// Maximum parser nesting and maximum depth of a constructed expression.
-/// These limits bound recursive parsing, evaluation, and destruction.
-const MAX_EXPRESSION_DEPTH: usize = 192;
+/// Maximum recursive nesting of the Pratt parser.
+const MAX_PARSER_NESTING: usize = 192;
+
+/// Maximum tree depth during recursive evaluation and destruction.
+const MAX_TREE_DEPTH: usize = 192;
+
+/// Maximum operands in a flat, left-associative sum.
+const MAX_ADDENDS: usize = 5_000;
 
 /// Return the expression for a line's resolved tokens, or `None` if
 /// parsing fails or exceeds the depth limit.
@@ -509,15 +515,30 @@ struct Parsed {
 impl Parsed {
     /// Keep a parsed expression of the supplied depth if it fits the tree limit.
     fn bounded(expr: Expr, depth: usize) -> Option<Self> {
-        (depth <= MAX_EXPRESSION_DEPTH).then_some(Self { expr, depth })
+        (depth <= MAX_TREE_DEPTH).then_some(Self { expr, depth })
     }
 
-    /// Build a binary expression from these operands and the given operator.
-    fn binary(self, op: BinOp, rhs: Self) -> Option<Self> {
-        Self::bounded(
-            Expr::Bin(op, Box::new(self.expr), Box::new(rhs.expr)),
-            self.depth.max(rhs.depth) + 1,
-        )
+    /// Combine the operands with the infix token within the tree and sum limits.
+    /// Consecutive additions keep their left-to-right order in a flat list.
+    fn infix(self, token: P, rhs: Self) -> Option<Self> {
+        let depth = self.depth.max(rhs.depth) + 1;
+        match (token, self.expr) {
+            (P::Op(BinOp::Add), Expr::Add(mut terms)) => {
+                if terms.len() >= MAX_ADDENDS {
+                    return None;
+                }
+                terms.push(rhs.expr);
+                Self::bounded(Expr::Add(terms), self.depth.max(rhs.depth + 1))
+            }
+            (P::Op(BinOp::Add), lhs) => Self::bounded(Expr::Add(vec![lhs, rhs.expr]), depth),
+            (P::Op(op), lhs) => {
+                Self::bounded(Expr::Bin(op, Box::new(lhs), Box::new(rhs.expr)), depth)
+            }
+            (P::Pct(op), lhs) => {
+                Self::bounded(Expr::Pct(op, Box::new(lhs), Box::new(rhs.expr)), depth)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -574,15 +595,15 @@ impl Parser {
                     break;
                 }
                 let rhs = self.expr(right, nesting + 1)?;
-                lhs = Parsed::bounded(infix(p, lhs.expr, rhs.expr), lhs.depth.max(rhs.depth) + 1)?;
+                lhs = lhs.infix(p, rhs)?;
             } else if BP_POSTFIX < min_bp {
                 break;
             } else if p == P::LParen {
                 let group = self.prefix(nesting + 1)?;
-                lhs = lhs.binary(BinOp::Mul, group)?;
+                lhs = lhs.infix(P::Op(BinOp::Mul), group)?;
             } else if self.implicit_addition_ahead() {
                 let rhs = self.expr(BP_POSTFIX, nesting + 1)?;
-                lhs = lhs.binary(BinOp::Add, rhs)?;
+                lhs = lhs.infix(P::Op(BinOp::Add), rhs)?;
             } else if p.starts_operand() {
                 self.expr(BP_POSTFIX, nesting + 1)?;
             } else {
@@ -609,7 +630,7 @@ impl Parser {
     /// A parenthesized sequence keeps its first value. A minus sign can precede
     /// a currency prefix (`-$5`), while a currency prefix before minus fails.
     fn prefix(&mut self, nesting: usize) -> Option<Parsed> {
-        if nesting > MAX_EXPRESSION_DEPTH {
+        if nesting > MAX_PARSER_NESTING {
             return None;
         }
         while matches!(self.peek(), Some(P::Op(op)) if !matches!(op, BinOp::Add | BinOp::Sub))
@@ -764,14 +785,5 @@ fn postfix(lhs: Expr, p: P) -> Expr {
         P::Zone(tz) => Expr::InZone(lhs, tz),
         P::MonthSuffix(month) => Expr::Day(lhs, month),
         _ => *lhs,
-    }
-}
-
-/// Build an expression from an infix token and its left and right operands.
-fn infix(p: P, lhs: Expr, rhs: Expr) -> Expr {
-    match p {
-        P::Op(op) => Expr::Bin(op, Box::new(lhs), Box::new(rhs)),
-        P::Pct(op) => Expr::Pct(op, Box::new(lhs), Box::new(rhs)),
-        _ => lhs,
     }
 }

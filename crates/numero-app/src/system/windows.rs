@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use super::Desktop;
-use super::saved_frame::{self, Frame, SavedFrame, Screen};
+use super::saved_frame::{self, Frame, FrameFile, SavedFrame, Screen};
 use super::window_level;
 use crate::calculator::main_window;
 
@@ -90,11 +90,8 @@ fn hide(cx: &mut App) {
 
 /// Opens the window where it was last, or centred at Numi's size.
 fn open(cx: &mut App) {
-    let saved = cx
-        .global::<Desktop>()
-        .frame_file
-        .as_ref()
-        .and_then(saved_frame::FrameFile::load);
+    let desktop = cx.global::<Desktop>();
+    let saved = last_frame(desktop.unsaved_frame, desktop.frame_file.as_ref());
     let main = cx.primary_display().map(|display| display.id());
     let mut displays = cx.displays();
     displays.sort_by_key(|display| Some(display.id()) != main);
@@ -130,6 +127,12 @@ fn open(cx: &mut App) {
     if let Ok(id) = placed {
         cx.global_mut::<Desktop>().main_window = Some(id);
     }
+}
+
+/// Where the window was last: `unsaved`, a frame still waiting to be
+/// written, before the one in `file`. Returns `None` when there is neither.
+fn last_frame(unsaved: Option<SavedFrame>, file: Option<&FrameFile>) -> Option<SavedFrame> {
+    unsaved.or_else(|| file.and_then(FrameFile::load))
 }
 
 /// Moves the window back to `origin` once the window manager has placed
@@ -213,5 +216,35 @@ fn unpack(bounds: WindowBounds) -> (Bounds<Pixels>, bool) {
     match bounds {
         WindowBounds::Windowed(bounds) | WindowBounds::Fullscreen(bounds) => (bounds, false),
         WindowBounds::Maximized(bounds) => (bounds, true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame `width` wide.
+    fn frame(width: f32) -> SavedFrame {
+        SavedFrame {
+            width,
+            height: 420.,
+            x: None,
+            y: None,
+            display: None,
+            maximized: false,
+        }
+    }
+
+    #[test]
+    fn a_frame_not_yet_written_wins_over_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FrameFile::in_dir(dir.path());
+        file.save(&frame(500.)).unwrap();
+
+        assert_eq!(
+            last_frame(Some(frame(700.)), Some(&file)),
+            Some(frame(700.))
+        );
+        assert_eq!(last_frame(None, Some(&file)), Some(frame(500.)));
     }
 }

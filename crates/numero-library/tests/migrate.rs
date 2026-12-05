@@ -125,3 +125,51 @@ fn unindexed_hex_ids_sort_numerically_regardless_of_case() {
 
     assert_eq!(ids(&setup.open()), ["Newer.txt", "Older.txt"]);
 }
+
+#[test]
+fn an_unrelated_ordered_index_stays_beside_migrated_calculations() {
+    let setup = Setup::new();
+    let index = r#"{"order":["Photos"]}"#;
+    setup.write_external("index.json", index);
+    setup.write_external("ab.numi", "Rent");
+
+    assert_eq!(ids(&setup.open()), ["Rent.txt"]);
+    assert_eq!(setup.read("index.json"), index);
+}
+
+#[test]
+fn migration_ignores_a_legacy_index_pipe_without_waiting() {
+    let setup = Setup::new();
+    setup.write_external("ab.numi", "Rent");
+    let index = setup.folder().join("index.json");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&index)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(ids(&setup.open()));
+    });
+
+    assert_eq!(
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap(),
+        ["Rent.txt"]
+    );
+}
+
+#[test]
+fn migration_leaves_an_oversized_legacy_index_in_place() {
+    let setup = Setup::new();
+    setup.write_external("ab.numi", "Rent");
+    let index = format!(r#"{{"order":["ab"]}}{}"#, " ".repeat(8 * 1024 * 1024));
+    setup.write_external("index.json", &index);
+
+    assert_eq!(ids(&setup.open()), ["Rent.txt"]);
+    assert!(setup.folder().join("index.json").is_file());
+    assert!(!setup.state().join("legacy-backup/index.json").exists());
+}

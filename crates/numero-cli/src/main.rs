@@ -7,9 +7,10 @@
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use numero_engine::{Config, Engine, EvalContext, LineKind, locale_for_language};
+use unicode_width::UnicodeWidthStr;
 
 const USAGE: &str = "usage: numero [--fetch] [--no-extensions] [FILE]\n\nEvaluates FILE (or stdin) line by line.\n  --fetch           refresh currency rates before evaluating\n  --no-extensions   skip the JavaScript extensions folder";
 
@@ -92,6 +93,81 @@ fn load_extensions(engine: &mut Engine) {
     }
 }
 
+/// Returns the first nonempty locale tag from LC_ALL, the named category,
+/// and LANG, in that order.
+fn effective_locale(category: &str) -> Option<OsString> {
+    ["LC_ALL", category, "LANG"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|tag| !tag.is_empty())
+}
+
+/// Returns the platform decimal and grouping characters for an installed locale.
+/// Returns no pair if the locale utility or a supported separator is unavailable.
+fn system_separators(tag: &str) -> Option<(char, char)> {
+    let output = Command::new("locale")
+        .args(["decimal_point", "thousands_sep"])
+        .env("LC_ALL", tag)
+        .output()
+        .ok()?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return None;
+    }
+    let mut lines = str::from_utf8(&output.stdout).ok()?.lines();
+    let decimal = lines.next()?.parse::<char>().ok()?;
+    let grouping = lines.next()?.parse::<char>().ok()?;
+    (decimal != grouping
+        && matches!(decimal, '.' | ',')
+        && matches!(
+            grouping,
+            '.' | ',' | ' ' | '\u{a0}' | '\u{202f}' | '\'' | '’'
+        ))
+    .then_some((decimal, grouping))
+}
+
+/// Configures number parsing and display using the effective numeric locale.
+/// Uses common separators when the operating system lacks the requested locale.
+fn numeric_config() -> Config {
+    let Some(tag) = effective_locale("LC_NUMERIC") else {
+        return Config::default();
+    };
+    let Some(tag) = tag.to_str() else {
+        return Config::default();
+    };
+    let (decimal_separator, grouping_separator) =
+        system_separators(tag).unwrap_or_else(|| fallback_separators(tag));
+    Config {
+        decimal_separator,
+        grouping_separator: Some(grouping_separator),
+        ..Config::default()
+    }
+}
+
+/// Returns the fallback number separators for a POSIX or BCP-47 locale tag.
+fn fallback_separators(tag: &str) -> (char, char) {
+    let Some(base) = tag.split(['.', '@']).next() else {
+        return ('.', ',');
+    };
+    let base = base.to_ascii_lowercase().replace('_', "-");
+    match (locale_for_language(tag), base.as_str()) {
+        (
+            _,
+            "es-419" | "es-cu" | "es-do" | "es-gt" | "es-hn" | "es-mx" | "es-ni" | "es-pa"
+            | "es-pe" | "es-pr" | "es-sv" | "es-us",
+        ) => ('.', ','),
+        (_, "es-cr" | "fr-ca") => (',', '\u{a0}'),
+        (Some("af" | "cs" | "de-AT" | "fi" | "no" | "pl" | "pt-PT" | "ru" | "sv" | "uk"), _) => {
+            (',', '\u{a0}')
+        }
+        (Some("fr"), _) => (',', '\u{202f}'),
+        (Some("bs-BA" | "da" | "de" | "es" | "it" | "nl" | "nl-BE" | "pt-BR" | "ro" | "tr"), _) => {
+            (',', '.')
+        }
+        (Some("de-CH"), _) => ('.', '’'),
+        _ => ('.', ','),
+    }
+}
+
 /// Evaluates the requested document and returns the CLI exit status.
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args_os().skip(1)) {
@@ -109,11 +185,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut engine = Engine::new(Config::default());
-    if let Some(tag) = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .find(|tag| !tag.is_empty())
+    let mut engine = Engine::new(numeric_config());
+    if let Some(tag) = effective_locale("LC_MESSAGES")
         && let Some(locale) = tag.to_str().and_then(locale_for_language)
         && let Err(error) = engine.set_locale(locale)
     {
@@ -148,16 +221,23 @@ fn write_evaluation(
     let lines = document
         .split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line));
-    let width = lines.clone().map(|l| l.chars().count()).max().unwrap_or(0);
+    const TOTAL_LABEL: &str = "Total";
+    let width = lines
+        .clone()
+        .map(UnicodeWidthStr::width)
+        .chain(evaluation.grand_total.as_ref().map(|_| TOTAL_LABEL.len()))
+        .max()
+        .unwrap_or(0);
     for (line, result) in lines.zip(evaluation.lines) {
         let shown = match result.kind {
             LineKind::Error => "⚠".to_string(),
             _ => result.display.unwrap_or_default(),
         };
-        writeln!(output, "{line:<width$}  │ {shown}")?;
+        let padding = width - line.width() + 2;
+        writeln!(output, "{line}{:padding$}│ {shown}", "")?;
     }
     if let Some(total) = evaluation.grand_total {
-        writeln!(output, "{:<width$}  │ {total}", "Total")?;
+        writeln!(output, "{TOTAL_LABEL:<width$}  │ {total}")?;
     }
     output.flush()
 }
@@ -180,6 +260,7 @@ mod tests {
 
     use super::*;
 
+    /// Preserves the original bytes of a Unix path that is not valid UTF-8.
     #[test]
     fn non_utf8_paths_keep_their_bytes() {
         let path = OsString::from_vec(b"calculation-\xff.txt".to_vec());

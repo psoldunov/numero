@@ -364,7 +364,7 @@ fn repeated_short_calls_share_a_burst_budget() {
     assert_eq!(lines[0].display.as_deref(), Some("7"));
     assert!(lines.iter().filter(|line| line.display.is_some()).count() <= 3);
     assert!(started.elapsed() < Duration::from_secs(1));
-    std::thread::sleep(Duration::from_millis(150));
+    numero_extensions::reset_evaluation_budget();
     assert_eq!(result(&engine, "waitabit(1)").as_deref(), Some("7"));
 }
 
@@ -458,4 +458,56 @@ fn large_engine_rejections_are_bounded_in_both_log_views() {
     assert_eq!(log.errors().collect::<Vec<_>>(), [diagnostic]);
     assert!(log.lines.iter().any(|line| line == diagnostic));
     assert!(log.lines.iter().map(String::len).sum::<usize>() < 1024);
+}
+
+#[test]
+fn consecutive_documents_have_separate_extension_budgets() {
+    let (engine, _, _) = loaded(&[(
+        "timing.js",
+        "numi.addFunction({id:'waitabit'}, () => { const end = Date.now() + 40; while (Date.now() < end) {} return 7; });",
+    )]);
+    let document = "waitabit(1)\n".repeat(5);
+    for _ in 0..2 {
+        numero_extensions::reset_evaluation_budget();
+        let evaluation =
+            engine.evaluate_document(document.trim_end(), &numero_engine::EvalContext::system());
+        assert_eq!(evaluation.lines.len(), 5);
+        assert!(
+            evaluation
+                .lines
+                .iter()
+                .all(|line| line.display.as_deref() == Some("7"))
+        );
+    }
+}
+
+#[test]
+fn registrations_share_a_startup_byte_budget() {
+    let (engine, log, _) = loaded(&[(
+        "registrations.js",
+        r#"
+        const id = 'a'.repeat(16 * 1024);
+        for (let i = 0; i < 80; i++) numi.setVariable(id, 1);
+        numi.setVariable('after', 1);
+        "#,
+    )]);
+    assert!(log.errors().any(|error| error.contains("byte limit")));
+    assert_eq!(result(&engine, "after"), None);
+}
+
+#[test]
+fn phrase_array_is_charged_for_each_utf8_alias() {
+    let (engine, log, _) = loaded(&[
+        (
+            "aliases.js",
+            r#"
+            const alias = 'ü'.repeat(1024);
+            numi.addFunction({id: 'tooLarge', phrases: Array(600).fill(alias)}, () => 73);
+            "#,
+        ),
+        ("later.js", "numi.setVariable('after', 1);"),
+    ]);
+    assert!(log.errors().any(|error| error.contains("byte limit")));
+    assert_eq!(result(&engine, "tooLarge(1)").as_deref(), Some("1"));
+    assert_eq!(result(&engine, "after").as_deref(), Some("1"));
 }

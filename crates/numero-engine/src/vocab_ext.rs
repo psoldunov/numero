@@ -1,5 +1,5 @@
 //! The runtime half of [`Vocab`]: Numi-style unit ids, extension units
-//! and functions, and completion hints.
+//! and functions.
 
 use crate::num::Num;
 use crate::units::{Dim, Factor, PREFIXES, Prefixes, UnitDef, UnitRef, UnitTable, unit_index};
@@ -92,28 +92,21 @@ impl Vocab {
         })
     }
 
-    /// Register an extension unit: `ratio` base units per one of it. Its
-    /// `symbol` (Numi's `internationalSymbol`) is one more phrase.
+    /// Register an extension unit with the given ID, phrases, symbol and display
+    /// format. The supplied factor is in the canonical unit of its dimension.
     pub fn add_unit(
         &mut self,
         id: &str,
         phrases: &str,
         symbol: Option<&str>,
-        base: UnitRef,
-        ratio: Num,
+        dim: Dim,
+        factor: Num,
         format: &str,
-    ) -> Option<UnitRef> {
-        let dim = self.dim(base);
-        let base_ratio = self.ratio(base, crate::doc::DEFAULT_ENV);
-        if matches!(self.unit_def(base).factor, Factor::Pixel | Factor::Em)
-            || dim == Dim::Temperature
-        {
-            return None;
-        }
+    ) {
         self.units.push(UnitDef {
             id: id.to_string(),
             dim,
-            factor: Factor::Ratio(base_ratio.mul(ratio)),
+            factor: Factor::Ratio(factor),
             offset: Num::ZERO,
             prefixes: Prefixes::None,
             powers: false,
@@ -130,7 +123,6 @@ impl Vocab {
         for phrase in split_variants(phrases).chain([id]).chain(symbol) {
             self.insert(phrase, Meaning::Unit(unit));
         }
-        Some(unit)
     }
 
     /// Register an extension function's phrases; returns its index.
@@ -141,27 +133,6 @@ impl Vocab {
             self.insert(phrase, Meaning::Func(Func::Custom(index)));
         }
         index
-    }
-
-    /// Known phrases starting with `prefix` (case-insensitive), shortest
-    /// first: the engine side of Numi's QuickType hints.
-    pub fn hints(&self, prefix: &str, limit: usize) -> Vec<String> {
-        let wanted = prefix.to_lowercase();
-        if wanted.is_empty() {
-            return Vec::new();
-        }
-        let mut found: Vec<&str> = self
-            .trie
-            .entries()
-            .iter()
-            .filter(|e| {
-                e.phrase.chars().count() > 2 && e.phrase.to_lowercase().starts_with(&wanted)
-            })
-            .map(|e| e.phrase.as_str())
-            .collect();
-        found.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-        found.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        found.into_iter().take(limit).map(String::from).collect()
     }
 }
 

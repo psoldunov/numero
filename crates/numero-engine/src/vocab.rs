@@ -211,11 +211,6 @@ pub fn english() -> Arc<Vocab> {
     Arc::clone(&ENGLISH)
 }
 
-/// Locale identifiers with phrase tables, English first.
-pub fn locales() -> impl Iterator<Item = &'static str> {
-    std::iter::once("en").chain(LOCALES.iter().map(|(name, _, _)| *name))
-}
-
 /// The tables for `locale` (`de`, `pt-BR`), English merged in; `None` for
 /// an unknown locale. Built once per locale and shared.
 pub fn for_locale(locale: &str) -> Option<Arc<Vocab>> {
@@ -756,6 +751,5 @@ mod tests {
         assert_eq!(m.meanings[0], Meaning::Today);
         assert!(de.trie.longest_match("today", 0).is_some());
         assert!(for_locale("xx").is_none());
-        assert_eq!(locales().count(), 28);
     }
 }

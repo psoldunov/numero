@@ -1,7 +1,8 @@
 //! The Preferences window: each change applies at once and is saved.
 
 use gpui::{
-    AppContext as _, Entity, EntityInputHandler as _, Keystroke, TestAppContext, VisualTestContext,
+    AppContext as _, Entity, EntityInputHandler as _, Keystroke, Task, TestAppContext,
+    VisualTestContext,
 };
 
 use super::Preferences;
@@ -120,6 +121,7 @@ fn the_recorder_takes_a_combination_and_escape_gives_up(cx: &mut TestAppContext)
     preferences.update(cx, |preferences, cx| {
         preferences.recorded(&press("ctrl-alt-space"), cx)
     });
+    cx.run_until_parked();
     assert_eq!(saved(dir.path()).hotkey.as_deref(), Some("ctrl-alt-space"));
 
     cx.update(|window, cx| {
@@ -132,6 +134,31 @@ fn the_recorder_takes_a_combination_and_escape_gives_up(cx: &mut TestAppContext)
     });
     assert!(!preferences.read_with(cx, |preferences, _| preferences.recorder.is_recording()));
     assert_eq!(saved(dir.path()).hotkey.as_deref(), Some("ctrl-alt-space"));
+}
+
+#[gpui::test]
+fn a_shortcut_the_desktop_refuses_is_neither_saved_nor_shown(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (calculator, preferences, cx) = preferences(dir.path(), cx);
+
+    preferences.update(cx, |preferences, cx| {
+        let refused = Task::ready(Err("another app holds the keys".to_owned()));
+        preferences.commit("ctrl-alt-space".into(), refused, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(saved(dir.path()).hotkey, None);
+    assert_eq!(
+        calculator.read_with(cx, |calculator, _| calculator.settings.hotkey.clone()),
+        None
+    );
+    preferences.read_with(cx, |preferences, _| {
+        assert!(
+            preferences
+                .refusal()
+                .is_some_and(|text| text.ends_with("another app holds the keys"))
+        );
+    });
 }
 
 #[gpui::test]

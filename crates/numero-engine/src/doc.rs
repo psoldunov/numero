@@ -211,7 +211,6 @@ fn result(kind: LineKind, spans: Vec<Span>, effect: Effect) -> (LineResult, Effe
         LineResult {
             kind,
             display: None,
-            number: None,
             spans,
         },
         effect,
@@ -245,6 +244,7 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
     }
     let style = NumberStyle {
         decimal: inputs.config.decimal_separator,
+        grouping: inputs.config.grouping_separator,
     };
     let tokens = lex(line, start, inputs.vocab, style, &state.names);
     let assignment = split_assignment(line, &tokens);
@@ -286,7 +286,6 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
             let line_result = LineResult {
                 kind: LineKind::Value,
                 display: Some(value.display(inputs.vocab, inputs.config, inputs.ctx)),
-                number: value.number(),
                 spans,
             };
             (line_result, Effect::Value(value))

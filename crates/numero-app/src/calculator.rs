@@ -285,6 +285,7 @@ impl Calculator {
     /// Evaluates the whole calculation and shows the results and the total.
     pub(crate) fn evaluate(&mut self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
+        numero_extensions::reset_evaluation_budget();
         let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
         self.results = evaluation.lines;
         self.grand_total = evaluation

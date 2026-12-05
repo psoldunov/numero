@@ -133,6 +133,7 @@ mod tests {
         number(Num::exact(text), &Config::default(), false)
     }
 
+    /// Checks rounding at the display precision, zero trimming, and grouped digits.
     #[test]
     fn rounds_trims_and_groups() {
         assert_eq!(show("1234567.891"), "1,234,567.89");
@@ -141,6 +142,7 @@ mod tests {
         assert_eq!(show("0.004"), "0");
     }
 
+    /// Checks that non-integer currency amounts display at least two decimal places.
     #[test]
     fn currency_gets_two_decimals_when_it_has_one() {
         let config = Config::default();
@@ -149,6 +151,7 @@ mod tests {
         assert_eq!(number(Num::exact("1"), &config, true), "1");
     }
 
+    /// Checks that formatted float results omit binary arithmetic artifacts.
     #[test]
     fn floats_lose_their_binary_noise() {
         let n = Num::Float(0.1 + 0.2);
@@ -165,6 +168,7 @@ mod tests {
         );
     }
 
+    /// Checks that large decimal results keep all their integer digits.
     #[test]
     fn huge_values_print_every_digit() {
         let shown = number(Num::Float(1.5e30), &Config::default(), false);
@@ -175,6 +179,7 @@ mod tests {
         );
     }
 
+    /// Checks radix prefixes, fractional truncation, and scientific formatting.
     #[test]
     fn radix_formats() {
         let config = Config::default();

@@ -103,11 +103,6 @@ impl Trie {
         self.nodes[node].entries.push(index);
     }
 
-    /// Every phrase, in insertion order.
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
-    }
-
     /// Whether a phrase (any meaning) is known, in exactly this case.
     pub fn contains(&self, phrase: &str) -> bool {
         self.find(phrase, 0, false, false)

@@ -1,7 +1,8 @@
 //! The global shortcut's recorder: a click starts it, the next key
 //! combination becomes the shortcut, Esc gives up and ✕ clears it. The
 //! shortcut is kept as a GPUI keystroke (`ctrl-alt-space`), which the
-//! system module registers with the desktop.
+//! system module registers with the desktop. A new one is saved and shown
+//! only once the desktop has taken it; a refusal is shown under the field.
 //!
 //! The recorder takes keystrokes before GPUI matches them to bindings
 //! (`App::intercept_keystrokes`), so recording Ctrl+Q doesn't quit, as in
@@ -10,8 +11,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, Keystroke, OperatingSystem,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    div, px,
 };
 use gpui_component::{Icon, IconName, Sizable as _, h_flex};
 
@@ -116,6 +117,12 @@ fn key_name(key: &str) -> String {
 #[derive(Default)]
 pub(super) struct Recorder {
     recording: Option<Recording>,
+    /// The wait for the desktop's answer on a new shortcut. Dropping it
+    /// leaves that shortcut unsaved.
+    // shortcut: closing Preferences while the desktop still asks leaves the new shortcut unsaved; move the wait to the app if users hit it
+    pending: Option<Task<()>>,
+    /// Why the desktop refused the last shortcut.
+    refusal: Option<String>,
 }
 
 struct Recording {
@@ -154,6 +161,7 @@ impl Preferences {
                 cx.stop_propagation();
             }
         });
+        self.recorder.refusal = None;
         self.recorder.recording = Some(Recording {
             refused: false,
             _intercept: intercept,
@@ -180,19 +188,59 @@ impl Preferences {
             }
             Outcome::Take(hotkey) => {
                 self.recorder.recording = None;
-                self.update(|settings| settings.hotkey = Some(hotkey), cx);
-                cx.notify();
+                let bound = crate::system::bind_hotkey(hotkey.clone(), cx);
+                self.commit(hotkey, bound, cx);
                 true
             }
         }
     }
 
-    /// What the shortcut does, or, while recording, what to press.
+    /// Saves `hotkey` once `bound`, the desktop's answer, says it took it,
+    /// or else keeps the shortcut as it was and shows why. A later call
+    /// replaces this wait.
+    pub(super) fn commit(
+        &mut self,
+        hotkey: String,
+        bound: Task<Result<(), String>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.recorder.refusal = None;
+        self.recorder.pending = Some(cx.spawn(async move |this, cx| {
+            let answer = bound.await;
+            let _closed = this.update(cx, |this, cx| {
+                this.recorder.pending = None;
+                match answer {
+                    Ok(()) => this.update(|settings| settings.hotkey = Some(hotkey), cx),
+                    Err(reason) => {
+                        this.recorder.refusal =
+                            Some(format!("Couldn't use {}: {reason}", describe(&hotkey)));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Why the desktop refused the last shortcut, if it did.
+    #[cfg(test)]
+    pub(super) fn refusal(&self) -> Option<&str> {
+        self.recorder.refusal.as_deref()
+    }
+
+    /// What the shortcut does, or, while recording, what to press, and
+    /// afterwards what the desktop said.
     pub(super) fn recorder_hint(&self, look: &Look) -> AnyElement {
         match &self.recorder.recording {
             Some(recording) if recording.refused => hint(REFUSED, look.danger),
             Some(_) => hint("Press the keys together. Esc cancels.", look.muted),
-            None => hint("Shows and hides Numero from any app", look.muted),
+            None if self.recorder.pending.is_some() => {
+                hint("Waiting for the desktop to confirm…", look.muted)
+            }
+            None => match &self.recorder.refusal {
+                Some(refusal) => hint(refusal.clone(), look.danger),
+                None => hint("Shows and hides Numero from any app", look.muted),
+            },
         }
     }
 
@@ -259,6 +307,8 @@ impl Preferences {
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.recorder.stop(cx);
+                            this.recorder.pending = None;
+                            this.recorder.refusal = None;
                             this.update(|settings| settings.hotkey = None, cx);
                         }))
                         .child(Icon::new(IconName::Close).xsmall()),

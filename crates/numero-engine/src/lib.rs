@@ -142,8 +142,6 @@ pub struct LineResult {
     pub kind: LineKind,
     /// Text for the result column, e.g. `12.7 cm`, `$ 9.00`, `14:05 CET`.
     pub display: Option<String>,
-    /// The bare number behind `display`, for copying, if the result has one.
-    pub number: Option<f64>,
     /// Highlight spans over the line's own bytes, in order, non-overlapping.
     pub spans: Vec<Span>,
 }

@@ -281,3 +281,75 @@ fn loading_a_calculation_rejects_a_pipe_without_waiting_for_a_writer() {
 
     assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn same_length_rewrite_with_restored_mtime_is_reported() {
+    let setup = Setup::new();
+    setup.write_external("Rent.txt", "Rent\n1200");
+    let path = setup.folder().join("Rent.txt");
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    let before = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+    file.set_modified(before).unwrap();
+    let mut library = setup.open();
+
+    fs::write(&path, "Rent\n1300").unwrap();
+    file.set_modified(before).unwrap();
+
+    assert_eq!(library.rescan().modified, [id("Rent.txt")]);
+    assert!(library.rescan().is_empty());
+}
+
+#[test]
+fn returning_to_the_baseline_is_reported_once() {
+    let setup = Setup::new();
+    setup.write_external("Rent.txt", "Rent");
+    let mut library = setup.open();
+    setup.write_external("Rent.txt", "External edit");
+    assert_eq!(library.rescan().modified, [id("Rent.txt")]);
+
+    setup.write_external("Rent.txt", "Rent");
+
+    assert_eq!(library.rescan().modified, [id("Rent.txt")]);
+    assert!(library.rescan().is_empty());
+}
+
+#[test]
+fn loading_rejects_calculations_over_eight_mebibytes() {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let setup = Setup::new();
+    setup.write_external("Rent.txt", &"x".repeat(LIMIT));
+    let mut library = setup.open();
+    let rent = id("Rent.txt");
+    assert_eq!(library.load(&rent).unwrap().len(), LIMIT);
+
+    let mut file = fs::File::options()
+        .append(true)
+        .open(setup.folder().join(rent.as_str()))
+        .unwrap();
+    std::io::Write::write_all(&mut file, b"x").unwrap();
+    assert!(setup.open().entries().is_empty());
+    let error = library.load(&rent).unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("8388608 bytes"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn closing_a_file_opened_for_writing_triggers_the_watcher() {
+    let setup = Setup::new();
+    setup.write_external("Rent.txt", "Rent");
+    let (sender, receiver) = mpsc::channel();
+    let _watcher = watch(&setup.folder(), move || {
+        let _ = sender.send(());
+    })
+    .unwrap();
+
+    let file = fs::File::options()
+        .write(true)
+        .open(setup.folder().join("Rent.txt"))
+        .unwrap();
+    drop(file);
+
+    receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+}

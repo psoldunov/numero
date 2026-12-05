@@ -69,15 +69,17 @@ pub struct Token {
     pub span: Range<usize>,
 }
 
-/// How numbers are written: which character is the decimal point.
+/// The decimal separator and any additional locale grouping character.
 #[derive(Debug, Clone, Copy)]
 pub struct NumberStyle {
     pub decimal: char,
+    pub grouping: Option<char>,
 }
 
 /// Tokenize the line from byte offset `start`, preserving spans into the
 /// original line. The vocabulary supplies known phrases, the number style
-/// sets the decimal separator, and `vars` contains normalized variable names.
+/// sets the decimal and grouping separators, and `vars` contains normalized
+/// variable names.
 ///
 /// # Panics
 ///
@@ -164,8 +166,8 @@ impl Lexer<'_> {
         prev_char.is_none_or(|p| !is_word_char(p) || p.is_ascii_digit())
     }
 
-    /// Consume a clock time or numeric literal, including an overflowing radix literal,
-    /// and return whether the cursor advanced.
+    /// Consume a clock time or numeric literal, retaining out-of-range literals
+    /// as invalid numbers, and return whether the cursor advanced.
     fn number(&mut self) -> bool {
         let rest = self.rest();
         let starts_number = rest.as_bytes().first().is_some_and(u8::is_ascii_digit)
@@ -180,7 +182,7 @@ impl Lexer<'_> {
         } else if let Some((tok, len)) = radix_literal(rest) {
             self.push(tok, self.i + len);
         } else {
-            let (text, len, scientific) = decimal_literal(rest, self.style.decimal, |suffix| {
+            let (text, len, scientific) = decimal_literal(rest, self.style, |suffix| {
                 self.vocab
                     .trie
                     .longest_match(suffix, 0)
@@ -198,7 +200,7 @@ impl Lexer<'_> {
             };
             match Num::parse(&text) {
                 Some(num) => self.push(Tok::Num(num, fmt), self.i + len),
-                None => self.push(Tok::Ident, self.i + len),
+                None => self.push(Tok::InvalidNumber, self.i + len),
             }
         }
         true
@@ -520,21 +522,24 @@ fn radix_literal(rest: &str) -> Option<(Tok, usize)> {
 /// A decimal literal: the longest run of digits and separators that ends
 /// in a digit, then an optional exponent. Returns the literal in
 /// `1234.5` form, its length in the line, and whether it had an exponent.
-/// `decimal` is the input separator, and `unit_suffix` recognizes an
+/// `style` supplies the input separators, and `unit_suffix` recognizes an
 /// attached unit or currency after a complete exponent. A radix literal
 /// after whitespace begins a new token.
 fn decimal_literal(
     rest: &str,
-    decimal: char,
+    style: NumberStyle,
     unit_suffix: impl FnOnce(&str) -> bool,
 ) -> (String, usize, bool) {
-    let is_separator = |c: char| c == ' ' || c == '_' || c == ',' || c == '.' || c == '\u{a0}';
+    let is_separator = |c: char| {
+        matches!(c, ' ' | '_' | ',' | '.' | '\u{a0}')
+            || (style.grouping == Some(c) && matches!(c, '\'' | '’' | '\u{202f}'))
+    };
     let mut end = 0;
     let mut points = 0;
     for (i, c) in rest.char_indices() {
         if c.is_ascii_digit() {
             if c == '0'
-                && rest[..i].ends_with([' ', '\u{a0}'])
+                && rest[..i].ends_with([' ', '\u{a0}', '\u{202f}'])
                 && radix_prefix(&rest[i..]).is_some_and(|(radix, _)| {
                     rest[i + 2..].starts_with(|digit: char| digit.is_digit(radix))
                 })
@@ -542,7 +547,7 @@ fn decimal_literal(
                 break;
             }
             end = i + 1;
-        } else if c == decimal {
+        } else if c == style.decimal {
             points += 1;
             if points > 1 {
                 break;
@@ -556,7 +561,7 @@ fn decimal_literal(
     for c in rest[..end].chars() {
         if c.is_ascii_digit() {
             text.push(c);
-        } else if c == decimal && !seen_point {
+        } else if c == style.decimal && !seen_point {
             text.push('.');
             seen_point = true;
         }
@@ -591,7 +596,10 @@ mod tests {
     use super::*;
     use crate::vocab::english;
 
-    const EN: NumberStyle = NumberStyle { decimal: '.' };
+    const EN: NumberStyle = NumberStyle {
+        decimal: '.',
+        grouping: Some(','),
+    };
 
     /// Return the English token values for a test input line.
     fn kinds(line: &str) -> Vec<Tok> {
@@ -606,6 +614,7 @@ mod tests {
         Tok::Num(Num::exact(text), NumFmt::Decimal)
     }
 
+    /// Checks that accepted digit separators produce the same number token.
     #[test]
     fn numbers_group_with_spaces_underscores_and_commas() {
         assert_eq!(kinds("1,000.5"), vec![num("1000.5")]);
@@ -614,6 +623,7 @@ mod tests {
         assert_eq!(kinds("5, "), vec![num("5"), Tok::Sep]);
     }
 
+    /// Checks that radix and scientific literals carry their output format.
     #[test]
     fn literals_keep_their_numeral_system() {
         assert_eq!(
@@ -623,6 +633,7 @@ mod tests {
         assert_eq!(kinds("0xFF"), vec![Tok::Num(Num::int(255), NumFmt::Hex)]);
     }
 
+    /// Checks that a glued `x` acts as multiplication between numbers.
     #[test]
     fn x_multiplies_between_numbers_only() {
         assert_eq!(kinds("3x4")[1], Tok::Sym(Sym::Times));
@@ -630,6 +641,7 @@ mod tests {
         assert_eq!(kinds("x 4")[0], Tok::Ident);
     }
 
+    /// Checks that a clock token can carry a separate AM or PM token.
     #[test]
     fn clock_times_and_meridiem() {
         assert_eq!(kinds("2:30 pm")[1], Tok::Meridiem(true));
@@ -641,11 +653,13 @@ mod tests {
         assert_eq!(kinds("UTC+3")[1], Tok::Sym(Sym::Plus));
     }
 
+    /// Checks that an additional decimal point terminates the current literal.
     #[test]
     fn a_second_decimal_point_ends_the_number() {
         assert_eq!(kinds("1.5.5"), vec![num("1.5"), num(".5")]);
     }
 
+    /// Checks case-insensitive variable matches that span multiple words.
     #[test]
     fn variables_ignore_case_and_may_hold_spaces() {
         let vars = ["total cost".to_string(), "in".to_string()];
@@ -660,12 +674,14 @@ mod tests {
         assert_eq!(toks("total costs")[0], Tok::Phrase(vec![Meaning::Sum]));
     }
 
+    /// Checks that a function name can end directly before its numeric operand.
     #[test]
     fn function_names_glue_to_digits() {
         assert!(matches!(&kinds("log2(8)")[0], Tok::Phrase(m) if matches!(m[0], Meaning::Func(_))));
         assert_eq!(kinds("log2(8)")[1], num("2"));
     }
 
+    /// Checks that token ranges appear in source order without overlap.
     #[test]
     fn spans_are_ordered_and_disjoint() {
         let line = "$9 for coffee + 5 km in miles // note";
