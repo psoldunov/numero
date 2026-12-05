@@ -237,3 +237,13 @@ fn a_dragged_result_pane_keeps_its_width(cx: &mut TestAppContext) {
         250.
     );
 }
+
+#[test]
+fn import_and_the_system_open_what_the_library_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = library_in(dir.path());
+    let limit = usize::try_from(FILE_LIMIT).unwrap();
+
+    assert!(library.create(&"1".repeat(limit)).is_ok());
+    assert!(library.create(&"1".repeat(limit + 1)).is_err());
+}
