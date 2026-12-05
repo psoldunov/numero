@@ -11,26 +11,10 @@
   desktop-file-utils,
   fontconfig,
   freetype,
-  libglvnd,
-  libx11,
-  libxcb,
-  libxkbcommon,
-  vulkan-loader,
-  wayland,
+  gpuiRuntimeLibraries,
 }:
 
 let
-  # GPUI opens these with dlopen at runtime, so linking alone does not put
-  # them on the app's rpath.
-  gpuiRuntimeLibraries = [
-    libglvnd
-    libx11
-    libxcb
-    libxkbcommon
-    vulkan-loader
-    wayland
-  ];
-
   assets = "crates/numero-app/assets/linux";
   # The Wayland app_id, which the GlobalShortcuts portal and the compositor
   # find the launcher entry by; the same id as the macOS bundle's.
@@ -72,9 +56,6 @@ rustPlatform.buildRustPackage {
     pkg-config
     patchelf
     desktop-file-utils
-    # QuickJS, behind the extensions, is C built by rquickjs's build script,
-    # which may generate bindings with bindgen.
-    rustPlatform.bindgenHook
   ];
 
   buildInputs = [
@@ -107,11 +88,12 @@ rustPlatform.buildRustPackage {
 
     test -x $out/bin/numero-app
     test -x $out/bin/numero
-    echo '1 + 1' | $out/bin/numero --no-extensions
+    result="$(echo '1 + 1' | "$out/bin/numero" --no-extensions)"
+    printf '%s\n' "$result" | grep -Fx '1 + 1  │ 2'
 
     entry=$out/share/applications/${appId}.desktop
     desktop-file-validate $entry
-    grep -qx "Exec=$out/bin/numero-app %U" $entry
+    grep -Fxq "Exec=\"$out/bin/numero-app\" %U" $entry
     grep -qx 'MimeType=x-scheme-handler/numero;' $entry
     grep -qx 'StartupWMClass=${appId}' $entry
     grep -qx 'Icon=numero' $entry

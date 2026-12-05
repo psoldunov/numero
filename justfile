@@ -1,7 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 mac_host := env("NUMERO_MAC_HOST", "bigmac")
-mac_dir := "/tmp/numero"
+mac_checkout := sha256(`hostname` + ":" + justfile_directory())
+mac_dir := "/tmp/numero-" + mac_checkout
 
 default:
     @just --list
@@ -53,14 +54,16 @@ mac-check:
 
 # --- Packaging ---------------------------------------------------------------
 
-mac_pkg_dir := "/tmp/numero-pkg"
+mac_pkg_dir := "/tmp/numero-pkg-" + mac_checkout
 
 # Linux only: build the release binaries and install them for this user
 # (~/.local/bin, $XDG_DATA_HOME); no Nix needed at runtime.
 [linux]
+[script("bash", "-euo", "pipefail")]
 install-linux:
-    cargo build --release --locked -p numero-app -p numero-cli
-    packaging/linux/install.sh install
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    cargo build --target-dir "$PWD/target" --target "$host" --release --locked -p numero-app -p numero-cli
+    packaging/linux/install.sh install "$PWD/target/$host/release"
 
 # Linux only: remove what `just install-linux` installed.
 [linux]
