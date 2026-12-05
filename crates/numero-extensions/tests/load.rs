@@ -495,14 +495,15 @@ fn registrations_share_a_startup_byte_budget() {
     assert_eq!(result(&engine, "after"), None);
 }
 
+/// Checks that an array's UTF-8 byte budget counts every alias.
 #[test]
 fn phrase_array_is_charged_for_each_utf8_alias() {
     let (engine, log, _) = loaded(&[
         (
             "aliases.js",
             r#"
-            const alias = 'ü'.repeat(1024);
-            numi.addFunction({id: 'tooLarge', phrases: Array(600).fill(alias)}, () => 73);
+            const alias = 'ü'.repeat(256);
+            numi.addFunction({id: 'tooLarge', phrases: Array(2300).fill(alias)}, () => 73);
             "#,
         ),
         ("later.js", "numi.setVariable('after', 1);"),
@@ -510,6 +511,33 @@ fn phrase_array_is_charged_for_each_utf8_alias() {
     assert!(log.errors().any(|error| error.contains("byte limit")));
     assert_eq!(result(&engine, "tooLarge(1)").as_deref(), Some("1"));
     assert_eq!(result(&engine, "after").as_deref(), Some("1"));
+}
+
+/// Checks that overlong IDs, phrases and symbols are rejected while a 512-byte phrase is accepted.
+#[test]
+fn each_extension_alias_is_bounded_before_registration() {
+    let (engine, log, _) = loaded(&[(
+        "aliases.js",
+        r#"
+        const long = 'alpha '.repeat(100) + 'omega';
+        const nearLimit = 'b'.repeat(512);
+        numi.addFunction({id: 'stringalias', phrases: 'normal, ' + long}, () => 42);
+        numi.addFunction({id: 'arrayalias', phrases: ['normal', long]}, () => 42);
+        numi.addFunction({id: long, phrases: 'normal'}, () => 42);
+        numi.addUnit({id: long, phrases: 'normal', baseUnitId: 'm', ratio: 1, format: 'n'});
+        numi.addUnit({id: 'symbolalias', internationalSymbol: long, baseUnitId: 'm', ratio: 1});
+        numi.addFunction({id: 'validalias', phrases: [nearLimit, 'shortalias']}, () => 42);
+        "#,
+    )]);
+    let errors: Vec<_> = log.errors().collect();
+    assert_eq!(errors.len(), 5, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.contains("alias exceeds the 512-byte limit")),
+        "{errors:?}"
+    );
+    assert_eq!(result(&engine, "shortalias(1)").as_deref(), Some("42"));
 }
 
 /// Checks that explicit and fallback formats are bounded while normal formats still render.
