@@ -50,7 +50,7 @@ pub(super) fn usable(rate: f64) -> bool {
 ///
 /// # Errors
 ///
-/// Rejects failed or malformed responses, non-USD bases and absent or unusable rates.
+/// Rejects failed or malformed responses, non-USD bases and tables without a usable non-USD rate.
 pub(super) fn parse_fiat(body: &str) -> Result<HashMap<String, f64>, Error> {
     let response: FiatResponse =
         serde_json::from_str(body).map_err(|e| Error::Parse(e.to_string()))?;
@@ -71,8 +71,8 @@ pub(super) fn parse_fiat(body: &str) -> Result<HashMap<String, f64>, Error> {
         .filter(|(_, rate)| usable(*rate))
         .map(|(code, rate)| (code.to_uppercase(), rate))
         .collect();
-    if per_usd.is_empty() {
-        return Err(Error::Parse("no usable rates".into()));
+    if !per_usd.keys().any(|code| code != "USD") {
+        return Err(Error::Parse("no usable non-USD rates".into()));
     }
     Ok(per_usd)
 }
