@@ -164,10 +164,9 @@ fn unreadable_library_metadata_survives_selection_changes() {
     let metadata = setup.state().join("library.json");
     let saved = fs::read(&metadata).unwrap();
     let permissions = fs::metadata(&metadata).unwrap().permissions();
-    fs::set_permissions(&metadata, fs::Permissions::from_mode(0)).unwrap();
-    let read = fs::read(&metadata);
-    if read.is_err() {
-        assert_eq!(read.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    fs::set_permissions(&metadata, fs::Permissions::from_mode(0o000)).unwrap();
+    if let Err(error) = fs::read(&metadata) {
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
         setup.open().set_last_open(&first);
     }
     fs::set_permissions(&metadata, permissions).unwrap();
