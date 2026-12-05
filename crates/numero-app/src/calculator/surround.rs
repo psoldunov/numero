@@ -46,18 +46,20 @@ fn expression(line: &str, spans: &[Span]) -> Option<Range<usize>> {
 }
 
 /// Where the expression starting at `start` of `line` ends: before the
-/// comments among `spans` that close the line. A comment between two
-/// operands stays inside.
+/// comments among `spans`, which are in line order, that close the line. A
+/// comment between two operands stays inside.
 fn before_trailing_comments(line: &str, spans: &[Span], start: usize) -> usize {
-    let mut end = line.trim_end().len();
-    while let Some(comment) = spans.iter().find(|span| {
-        span.class == TokenClass::Comment
-            && (start..end).contains(&span.range.start)
-            && span.range.end >= end
-    }) {
-        end = line[..comment.range.start].trim_end().len();
-    }
-    end
+    spans
+        .iter()
+        .rev()
+        .filter(|span| span.class == TokenClass::Comment)
+        .fold(line.trim_end().len(), |end, comment| {
+            if (start..end).contains(&comment.range.start) && comment.range.end >= end {
+                line[..comment.range.start].trim_end().len()
+            } else {
+                end
+            }
+        })
 }
 
 /// Where the expression of `line` starts: past a leading label and an
@@ -142,6 +144,23 @@ mod tests {
             wrap_at("2 + 3 \"fee\" // note", 0).as_deref(),
             Some("(2 + 3) \"fee\" // note")
         );
+    }
+
+    #[test]
+    fn many_trailing_comments_are_walked_once() {
+        let count = 100_000;
+        let line = format!("1{}", " \"\"".repeat(count));
+        let spans: Vec<Span> = (0..count)
+            .map(|index| Span {
+                range: 2 + 3 * index..4 + 3 * index,
+                class: TokenClass::Comment,
+            })
+            .collect();
+
+        let started = std::time::Instant::now();
+
+        assert_eq!(expression(&line, &spans), Some(0..1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]
