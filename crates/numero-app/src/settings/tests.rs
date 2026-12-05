@@ -112,8 +112,10 @@ fn values_out_of_range_take_their_defaults() {
 
     assert_eq!(settings.precision, MAX_PRECISION);
     assert_eq!(settings.decimal_separator, '.');
-    // Equal to the decimal separator, so dropped.
-    assert_eq!(settings.grouping_separator, None);
+    assert_eq!(
+        settings.grouping_separator, None,
+        "equal to the decimal separator, so dropped"
+    );
     assert_eq!(settings.ppi, Settings::default().ppi);
     assert_eq!(settings.em_px, Settings::default().em_px);
     assert_eq!(settings.zoom, MAX_ZOOM);

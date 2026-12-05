@@ -220,6 +220,12 @@ fn split_key(keystroke: &str) -> Option<(Vec<&str>, &str)> {
     Some((held, key))
 }
 
+/// The [`Key`] that GPUI's key name `key` stands for, ignoring ASCII
+/// case: a letter, a digit, a function key or a named key.
+///
+/// # Errors
+///
+/// A message naming `key` when it can't be a global shortcut's key.
 fn parse_key(key: &str) -> Result<Key, String> {
     let lower = key.to_ascii_lowercase();
     let mut characters = lower.chars();
@@ -292,6 +298,11 @@ impl Key {
 mod tests {
     use super::*;
 
+    /// `keystroke` parsed as a hotkey.
+    ///
+    /// # Panics
+    ///
+    /// When it doesn't parse.
     fn parsed(keystroke: &str) -> Hotkey {
         Hotkey::parse(keystroke).unwrap()
     }

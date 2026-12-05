@@ -46,6 +46,7 @@ mod ui_font;
 mod view;
 mod widgets;
 
+/// Starts logging to stderr at info level, then runs the app.
 fn main() {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)

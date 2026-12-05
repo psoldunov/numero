@@ -71,6 +71,10 @@ fn send(events: &Sender<Event>, event: TrayEvent) {
 /// left clear all round. Drawn here so the tray needs no icon theme and the
 /// menu bar gets a template image. The bars' 16-unit corner rounding is
 /// under a pixel at tray sizes, so their corners are sharp here.
+///
+/// Returns one alpha byte per pixel, row by row, `size` pixels square. Each
+/// pixel's coverage comes from how far its centre lies from the nearest
+/// bar's edge, in pixels.
 pub(crate) fn glyph(size: u32, margin: f64) -> Vec<u8> {
     /// The two uprights and the two crossbars, each a parallelogram leaning
     /// 11°, corners clockwise from the top left, in the icon's units.
@@ -88,14 +92,12 @@ pub(crate) fn glyph(size: u32, margin: f64) -> Vec<u8> {
     let mut alpha = Vec::with_capacity((size * size) as usize);
     for row in 0..size {
         for column in 0..size {
-            // The pixel's centre, in the icon's units.
             let x = (f64::from(column) + 0.5 - offset) / scale + VIEW.0;
             let y = (f64::from(row) + 0.5 - offset) / scale + VIEW.0;
             let outside = BARS
                 .iter()
                 .map(|bar| outside_of(bar, (x, y)))
                 .fold(f64::INFINITY, f64::min);
-            // In pixels, from the bar's edge: inside is coverage.
             let inside = 0.5 - outside * scale;
             #[expect(
                 clippy::cast_possible_truncation,
@@ -110,15 +112,14 @@ pub(crate) fn glyph(size: u32, margin: f64) -> Vec<u8> {
 
 /// How far `point` is outside the convex polygon `corners`, listed
 /// clockwise (y down): negative inside. Exact along the edges, which is
-/// what antialiasing reads.
+/// what antialiasing reads: the largest signed distance along any edge's
+/// outward normal.
 fn outside_of(corners: &[(f64, f64); 4], point: (f64, f64)) -> f64 {
     (0..corners.len())
         .map(|index| {
             let from = corners[index];
             let to = corners[(index + 1) % corners.len()];
             let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-            // The edge's outward normal, for a clockwise polygon with y
-            // pointing down.
             let (nx, ny) = (dy, -dx);
             let length = nx.hypot(ny);
             ((point.0 - from.0) * nx + (point.1 - from.1) * ny) / length
@@ -154,10 +155,12 @@ mod tests {
         assert_eq!(alpha.len(), 22 * 22);
         assert!(alpha.contains(&u8::MAX), "some pixels are solid");
         assert!(alpha.contains(&0), "some pixels are clear");
-        // The outermost row and column are clear.
         let edge =
             (0..size).flat_map(|i| [i, (size - 1) * size + i, i * size, i * size + size - 1]);
-        assert!(edge.into_iter().all(|index| alpha[index as usize] == 0));
+        assert!(
+            edge.into_iter().all(|index| alpha[index as usize] == 0),
+            "the outermost row and column are clear"
+        );
     }
 
     #[test]
@@ -172,9 +175,15 @@ mod tests {
         let size = 64;
         let alpha = glyph(size, 0.);
         let at = |x: u32, y: u32| alpha[(y * size + x) as usize];
-        // The middle of the # is the clear square between its bars.
-        assert_eq!(at(size / 2, size / 2), 0);
-        // The crossing of the left upright and the top crossbar is solid.
-        assert_eq!(at(22, 21), u8::MAX);
+        assert_eq!(
+            at(size / 2, size / 2),
+            0,
+            "the middle of the # is the clear square between its bars"
+        );
+        assert_eq!(
+            at(22, 21),
+            u8::MAX,
+            "the crossing of the left upright and the top crossbar is solid"
+        );
     }
 }

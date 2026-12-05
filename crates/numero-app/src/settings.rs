@@ -62,6 +62,7 @@ pub(crate) enum FontSize {
 impl FontSize {
     pub(crate) const ALL: [Self; 4] = [Self::Dynamic, Self::Small, Self::Medium, Self::Large];
 
+    /// The name of the size as the preferences show it.
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Dynamic => "Dynamic",
@@ -115,6 +116,8 @@ pub(crate) struct Settings {
 }
 
 impl Default for Settings {
+    /// The engine's default number formatting and units, with the app's own
+    /// defaults for the rest.
     fn default() -> Self {
         let config = Config::default();
         Self {
@@ -213,10 +216,13 @@ pub(crate) struct SettingsFile {
 }
 
 impl SettingsFile {
+    /// The settings file under the user's config directory, or `None` where
+    /// the system names none.
     pub(crate) fn from_env() -> Option<Self> {
         dirs::config_dir().map(|dir| Self::in_dir(&dir))
     }
 
+    /// The settings file inside `dir`.
     pub(crate) fn in_dir(dir: &Path) -> Self {
         Self {
             path: dir.join(FILE),

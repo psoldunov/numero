@@ -48,6 +48,11 @@ pub(in crate::system) struct Tray {
 }
 
 impl std::fmt::Debug for Tray {
+    /// Writes only the type's name to `formatter`.
+    ///
+    /// # Errors
+    ///
+    /// When the formatter fails.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Tray")
     }
@@ -93,6 +98,8 @@ impl Tray {
 }
 
 impl Drop for Tray {
+    /// Asks the service to take the item down, if it came up; the service does
+    /// so on its own executor.
     fn drop(&mut self) {
         let handle = self
             .handle
@@ -100,8 +107,6 @@ impl Drop for Tray {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(handle) = handle {
-            // Asks the service to take the item down; it does so on its own
-            // executor.
             drop(handle.shutdown());
             tracing::info!("took the tray item down");
         }
@@ -150,6 +155,7 @@ impl Glyph {
         Self::for_panel(scheme, &desktop, &look_and_feel)
     }
 
+    /// The colour as `[red, green, blue]`.
     const fn rgb(self) -> [u8; 3] {
         match self {
             Self::Light => [0xff, 0xff, 0xff],
@@ -164,14 +170,17 @@ struct NumeroTray {
 }
 
 impl ksni::Tray for NumeroTray {
+    /// The item's id: the app's.
     fn id(&self) -> String {
         crate::app::APP_ID.to_owned()
     }
 
+    /// The item's title.
     fn title(&self) -> String {
         TITLE.to_owned()
     }
 
+    /// A tooltip holding only the title.
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
             title: TITLE.to_owned(),
@@ -185,6 +194,7 @@ impl ksni::Tray for NumeroTray {
         ICON_NAME.to_owned()
     }
 
+    /// The glyph in this tray's colour, at each of [`ICON_SIZES`].
     fn icon_pixmap(&self) -> Vec<Icon> {
         ICON_SIZES
             .iter()
@@ -192,10 +202,12 @@ impl ksni::Tray for NumeroTray {
             .collect()
     }
 
+    /// Reports a toggle when the item is activated, wherever the click was.
     fn activate(&mut self, _x: i32, _y: i32) {
         send(&self.events, TrayEvent::Toggle);
     }
 
+    /// The menu built from [`MENU`]; choosing an entry reports its command.
     fn menu(&self) -> Vec<MenuItem<Self>> {
         MENU.iter()
             .map(|entry| match *entry {
@@ -212,8 +224,9 @@ impl ksni::Tray for NumeroTray {
             .collect()
     }
 
-    // The panel restarting takes the item away until it comes back; keep
-    // the service, and say so meanwhile.
+    /// Reports the tray unavailable when its host goes away for `reason`, and
+    /// returns `true` to keep the service: a restarting panel takes the item
+    /// away only until it comes back.
     fn watcher_offline(&self, reason: OfflineReason) -> bool {
         tracing::warn!(?reason, "the tray's host went away");
         send(
@@ -223,6 +236,7 @@ impl ksni::Tray for NumeroTray {
         true
     }
 
+    /// Reports the item shown again once its host is back.
     fn watcher_online(&self) {
         tracing::info!("the tray's host is back");
         send(&self.events, TrayEvent::Shown);

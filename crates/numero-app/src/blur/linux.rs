@@ -70,6 +70,8 @@ pub(crate) fn refresh(cx: &mut App) -> bool {
     effects.capabilities != before
 }
 
+/// The shared handle on the compositor's effects, or `None` before
+/// [`connect`] ran in `cx` or where there is none.
 fn effects(cx: &App) -> Option<&Effects> {
     cx.try_global::<Shared>()?.0.as_deref()
 }
@@ -94,7 +96,10 @@ struct Effects {
 }
 
 impl Effects {
-    /// Joins the display `window` is on and binds the effect manager.
+    /// Joins the display `window` is on and binds the effect manager, then
+    /// waits one roundtrip: the manager reports its capabilities as soon as
+    /// it is bound. `None` where the display isn't Wayland, a global is
+    /// missing or the roundtrip fails.
     fn join(window: &Window) -> Option<Self> {
         let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
             return None;
@@ -118,7 +123,6 @@ impl Effects {
         let compositor = globals
             .bind::<WlCompositor, _, _>(&handle, 1..=6, ())
             .ok()?;
-        // The manager reports its capabilities as soon as it is bound.
         let mut capabilities = Capabilities::default();
         if let Err(error) = queue.roundtrip(&mut capabilities) {
             tracing::warn!(%error, "couldn't hear what blur the compositor offers");
@@ -153,10 +157,14 @@ pub(crate) struct Blur {
 impl Blur {
     /// Attaches an effect to `window`'s surface. `None` where the window
     /// isn't a Wayland surface or the compositor has no background effects.
+    ///
+    /// # Remarks
+    ///
+    /// The surface comes from `HasWindowHandle`: GPUI's own `window_handle`
+    /// names the window, not its surface.
     pub(crate) fn attach(window: &Window, cx: &mut App) -> Option<Self> {
         connect(window, cx);
         let effects = effects(cx)?;
-        // GPUI's own `window_handle` names the window, not its surface.
         let RawWindowHandle::Wayland(surface) =
             HasWindowHandle::window_handle(window).ok()?.as_raw()
         else {
@@ -204,6 +212,7 @@ impl Blur {
         self.flush();
     }
 
+    /// Sends the requests queued on the connection, logging a failure.
     fn flush(&self) {
         if let Err(error) = self.connection.flush() {
             tracing::warn!(%error, "couldn't send the blur region");
@@ -212,6 +221,7 @@ impl Blur {
 }
 
 impl Drop for Blur {
+    /// Destroys the surface's effect and sends that to the compositor.
     fn drop(&mut self) {
         self.effect.destroy();
         self.flush();
@@ -219,6 +229,8 @@ impl Drop for Blur {
 }
 
 impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Capabilities {
+    /// Records in `state` whether the manager's capabilities `event` includes
+    /// blur. The other arguments are unused.
     fn event(
         state: &mut Self,
         _: &ExtBackgroundEffectManagerV1,
@@ -244,6 +256,8 @@ fn blurs(flags: WEnum<Capability>) -> bool {
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for Capabilities {
+    /// Ignores every registry event: the globals are bound once, from the
+    /// initial list.
     fn event(
         _: &mut Self,
         _: &WlRegistry,
@@ -287,12 +301,12 @@ fn rounded(bounds: Bounds<Pixels>, radii: Corners<Pixels>) -> Region {
 /// How far the `row`th row from a corner of `radius` stands in from its
 /// side, so the whole row stays inside the curve. A row that reached past
 /// it would blur a stair-step of the desktop outside the window's rounded,
-/// antialiased corner.
+/// antialiased corner. The row's outer edge is measured, as the narrowest
+/// part of the circle it spans.
 fn inset(radius: i32, row: i32) -> i32 {
     if row >= radius {
         return 0;
     }
-    // The row's outer edge is the narrowest part of the circle it spans.
     let from_centre = radius - row;
     radius - (radius * radius - from_centre * from_centre).isqrt()
 }

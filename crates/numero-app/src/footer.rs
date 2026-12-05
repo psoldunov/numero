@@ -24,6 +24,8 @@ use crate::widgets::corner_button;
 const HEIGHT: f32 = 34.;
 
 impl Calculator {
+    /// The bar under the editor: the settings button, the hint, the grand
+    /// total when there is one, and the export menu. `cx` is this view's.
     pub(crate) fn footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
         h_flex()
             .h(px(HEIGHT))
@@ -79,6 +81,8 @@ impl Calculator {
     }
 }
 
+/// The export button and its menu, whose actions go to the calculator in
+/// `cx`; off macOS the menu ends with the help items.
 fn export_menu(cx: &Context<'_, Calculator>) -> impl IntoElement + use<> {
     let this = cx.entity();
     corner_button("export", Glyph::ArrowRight, "Export", cx).dropdown_menu_with_anchor(

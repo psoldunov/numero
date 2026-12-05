@@ -1,5 +1,7 @@
 use super::*;
 
+/// A desktop font of `family` at `size_px`, wrapped as the parsers return
+/// it.
 fn font(family: &str, size_px: Option<f32>) -> Option<DesktopFont> {
     Some(DesktopFont {
         family: family.to_owned(),
@@ -92,18 +94,20 @@ fn labels_come_out_at_the_desktop_size() {
     };
     let rem = ten_points.rem_px().unwrap();
     assert!((rem * LABEL_REMS - 10. * PX_PER_PT).abs() < 0.001);
-    // No size: the theme keeps its own.
     let no_size = DesktopFont {
         size_px: None,
         ..ten_points.clone()
     };
-    assert_eq!(no_size.rem_px(), None);
-    // A broken size is clamped.
+    assert_eq!(no_size.rem_px(), None, "no size: the theme keeps its own");
     let huge = DesktopFont {
         size_px: Some(400.),
         ..ten_points
     };
-    assert_eq!(huge.rem_px(), Some(TEXT_PX.1 / LABEL_REMS));
+    assert_eq!(
+        huge.rem_px(),
+        Some(TEXT_PX.1 / LABEL_REMS),
+        "a broken size is clamped"
+    );
 }
 
 #[test]

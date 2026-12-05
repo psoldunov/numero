@@ -31,6 +31,8 @@ fn preferences<'a>(
     (calculator, preferences, cx)
 }
 
+/// Replaces all of `field`'s text with `text`, as typing would, and runs
+/// `cx` until parked.
 fn type_into(
     field: &Entity<gpui_component::input::InputState>,
     text: &str,
@@ -45,6 +47,7 @@ fn type_into(
     cx.run_until_parked();
 }
 
+/// The settings as loaded from the settings file in `dir`.
 fn saved(dir: &std::path::Path) -> crate::settings::Settings {
     SettingsFile::in_dir(dir).load()
 }

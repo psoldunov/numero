@@ -222,6 +222,11 @@ pub(crate) fn read_calculation(path: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    /// `url` parsed as a link.
+    ///
+    /// # Panics
+    ///
+    /// When it doesn't parse.
     fn link(url: &str) -> Link {
         parse_link(url).unwrap()
     }

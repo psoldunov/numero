@@ -35,6 +35,7 @@ fn from_bundle() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
+/// The app's own login item, `SMAppService.mainApp`.
 #[expect(
     unsafe_code,
     reason = "objc2 marks every SMAppService method unsafe; none of them is"

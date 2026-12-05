@@ -103,6 +103,7 @@ pub(crate) fn describe(hotkey: &str) -> String {
     }
 }
 
+/// `key` with its first character in upper case.
 fn key_name(key: &str) -> String {
     let mut chars = key.chars();
     match chars.next() {
@@ -123,6 +124,7 @@ struct Recording {
 }
 
 impl Recorder {
+    /// Whether a recording is under way.
     pub(super) fn is_recording(&self) -> bool {
         self.recording.is_some()
     }

@@ -110,6 +110,7 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    /// The dark and light looks, both with the same danger colour.
     fn looks() -> [Look; 2] {
         let danger = hsla(0., 0.8, 0.5, 1.);
         [Look::night(danger), Look::light(danger)]

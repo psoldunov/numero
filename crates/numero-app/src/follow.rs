@@ -25,6 +25,7 @@ pub(crate) struct FollowEditorScroll {
 }
 
 impl FollowEditorScroll {
+    /// Wraps `child` so it scrolls with `editor`.
     pub(crate) fn new(editor: Entity<EditorState>, child: impl IntoElement) -> Self {
         Self {
             editor,
@@ -32,12 +33,16 @@ impl FollowEditorScroll {
         }
     }
 
-    /// How far down from this element's top the editor's line 0 sits now.
+    /// How far down from the top of this element, at `bounds`, the editor's
+    /// line 0 sits now, read from the editor in `cx`.
+    ///
+    /// # Remarks
+    ///
+    /// Before the editor's first paint its text area is unknown; line 0
+    /// then sits at the top, moved only by the scroll offset.
     fn shift(&self, bounds: Bounds<Pixels>, cx: &App) -> Pixels {
         let editor = self.editor.read(cx);
         let text_top = editor.input_bounds().origin.y;
-        // Before the editor's first paint its text area is unknown; line 0
-        // then sits at the top.
         if text_top == px(0.) {
             return editor.scroll_offset().y;
         }
@@ -49,14 +54,18 @@ impl Element for FollowEditorScroll {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
+    /// No id: the element keeps no state between frames.
     fn id(&self) -> Option<ElementId> {
         None
     }
 
+    /// No source location is reported to the inspector.
     fn source_location(&self) -> Option<&'static Location<'static>> {
         None
     }
 
+    /// Lays out the child inside a box filling the parent. Takes the window
+    /// and app; the ids are unused. Returns the box's layout id.
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -71,6 +80,8 @@ impl Element for FollowEditorScroll {
         (window.request_layout(style, [child], cx), ())
     }
 
+    /// Prepaints the child clipped to `bounds` and shifted by the editor's
+    /// current scroll. The ids and layout state are unused.
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -88,6 +99,8 @@ impl Element for FollowEditorScroll {
         });
     }
 
+    /// Paints the child clipped to `bounds`. The ids and element states are
+    /// unused.
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,

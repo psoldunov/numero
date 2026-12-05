@@ -61,6 +61,7 @@ impl Palette {
         }
     }
 
+    /// The light palette.
     pub(crate) fn light() -> Self {
         Self {
             background: with_alpha(color(0xffffff), BACKGROUND_ALPHA_LIGHT),
@@ -135,6 +136,7 @@ pub(crate) fn color(hex: u32) -> Hsla {
     Hsla::from(rgb(hex))
 }
 
+/// `color` with its alpha replaced by `alpha`.
 fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
     Hsla { a: alpha, ..color }
 }

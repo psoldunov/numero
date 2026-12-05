@@ -343,6 +343,8 @@ mod tests {
     use super::*;
     use crate::system::opening::Link;
 
+    /// One opening of each shape: a file, a new-calculation link and a show
+    /// link.
     fn openings() -> Vec<Opening> {
         vec![
             Opening::File(PathBuf::from("/tmp/a.numi")),

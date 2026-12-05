@@ -150,10 +150,13 @@ pub(crate) struct FrameFile {
 }
 
 impl FrameFile {
+    /// The frame file under the user's config directory, or `None` where the
+    /// system names none.
     pub(crate) fn from_env() -> Option<Self> {
         dirs::config_dir().map(|dir| Self::in_dir(&dir))
     }
 
+    /// The frame file inside `dir`.
     pub(crate) fn in_dir(dir: &Path) -> Self {
         Self {
             path: dir.join(FILE),
@@ -195,6 +198,7 @@ mod tests {
         },
     };
 
+    /// A 500 by 420 frame on display 1, not maximized, at `x` and `y`.
     fn saved(x: Option<f32>, y: Option<f32>) -> SavedFrame {
         SavedFrame {
             width: 500.,
@@ -256,9 +260,11 @@ mod tests {
     fn a_frame_off_its_display_is_centred_at_its_size() {
         let placement = place(Some(&saved(Some(5000.), Some(80.))), &[MAIN]);
         assert_eq!(placement.frame, Frame::Centered(size(px(500.), px(420.))));
-        // Hanging off the edge but mostly on screen is fine.
         let placement = place(Some(&saved(Some(1800.), Some(-20.))), &[MAIN]);
-        assert!(matches!(placement.frame, Frame::At(_)));
+        assert!(
+            matches!(placement.frame, Frame::At(_)),
+            "hanging off the edge but mostly on screen is fine"
+        );
     }
 
     #[test]

@@ -155,6 +155,12 @@ impl Global for Desktop {}
 /// Starts it all: listens for second launches, applies `settings`, opens
 /// the window, unless the launch starts in the tray, and what the launch
 /// asked to open. Call it while the app finishes launching.
+///
+/// # Remarks
+///
+/// Whether the login started the app is asked first, while macOS's launch
+/// event is still the current one. Every window the app opens, the
+/// preferences' too, is kept on top when that setting is on, as Numi does.
 pub(crate) fn start(launch: Launch, settings: &Settings, cx: &mut App) {
     let Launch {
         openings,
@@ -163,12 +169,10 @@ pub(crate) fn start(launch: Launch, settings: &Settings, cx: &mut App) {
         events,
         received,
     } = launch;
-    // First, while macOS's launch event is still the current one.
     let at_login = autostarted || login::launched_as_login_item();
     let socket = instance.map(|instance| instance.serve(events.clone()));
     let subscriptions = vec![
         cx.on_window_closed(windows::closed),
-        // Every window the app opens, the preferences' too, as Numi does.
         cx.observe_new(|_: &mut gpui::base::Root, window, cx| {
             if let Some(window) = window
                 && cx
@@ -227,6 +231,9 @@ const fn starts_in_tray(at_login: bool, menu_bar_mode: bool, openings: &[Opening
     at_login && menu_bar_mode && openings.is_empty()
 }
 
+/// Acts on `event` from the desktop: toggles the window, opens what was
+/// asked for, runs a tray command, or tracks whether the tray item shows. A
+/// launch waiting for a tray that isn't available opens the window.
 fn handle(event: Event, cx: &mut App) {
     match event {
         Event::Toggle | Event::Tray(TrayEvent::Toggle) => windows::toggle(cx),
@@ -326,6 +333,8 @@ fn set_hotkey(keystroke: Option<&str>, cx: &mut App) {
 }
 
 /// Runs the command `item` stands for: the same actions the menus run.
+/// Import, export, copy and docs act on the calculator, so they show its
+/// window first.
 fn choose(item: TrayItem, cx: &mut App) {
     match item {
         TrayItem::Quit => cx.dispatch_action(&crate::app::Quit),
@@ -333,7 +342,6 @@ fn choose(item: TrayItem, cx: &mut App) {
             cx.activate(true);
             cx.dispatch_action(&menus::OpenPreferences);
         }
-        // Each acts on the calculator, which needs its window.
         TrayItem::Import => on_calculator(&menus::ImportFile, cx),
         TrayItem::Export => on_calculator(&menus::ExportFile, cx),
         TrayItem::CopyToClipboard => on_calculator(&menus::CopyToClipboard, cx),
@@ -341,6 +349,7 @@ fn choose(item: TrayItem, cx: &mut App) {
     }
 }
 
+/// Shows the window, then dispatches `action` to it.
 fn on_calculator(action: &dyn gpui::Action, cx: &mut App) {
     windows::show(cx);
     cx.dispatch_action(action);
@@ -366,6 +375,7 @@ fn open(openings: Vec<Opening>, cx: &mut App) {
     }
 }
 
+/// Opens a new calculation holding `text` in the main window.
 fn open_new_with(text: String, cx: &mut App) {
     main_window::with_calculator(cx, move |calculator, window, cx| {
         calculator.open_new_with(&text, window, cx);
@@ -522,7 +532,9 @@ mod tests {
         assert!(starts_in_tray(true, true, &[]));
         assert!(!starts_in_tray(true, false, &[]));
         assert!(!starts_in_tray(false, true, &[]));
-        // What the launch asks to open needs the window.
-        assert!(!starts_in_tray(true, true, &[Opening::Link(Link::Show)]));
+        assert!(
+            !starts_in_tray(true, true, &[Opening::Link(Link::Show)]),
+            "what the launch asks to open needs the window"
+        );
     }
 }
