@@ -3,6 +3,8 @@
 //! shortcut is kept as a GPUI keystroke (`ctrl-alt-space`), which the
 //! system module registers with the desktop. A new one is saved and shown
 //! only once the desktop has taken it; a refusal is shown under the field.
+//! The app waits for that answer, one at a time, so closing Preferences
+//! doesn't lose it.
 //!
 //! The recorder takes keystrokes before GPUI matches them to bindings
 //! (`App::intercept_keystrokes`), so recording Ctrl+Q doesn't quit, as in
@@ -10,15 +12,17 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, Keystroke, OperatingSystem,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    div, px,
+    AnyElement, App, Context, Global, InteractiveElement as _, IntoElement, Keystroke,
+    OperatingSystem, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{Icon, IconName, Sizable as _, h_flex};
 
 use super::Preferences;
 use super::controls::hint;
 use super::look::Look;
+use crate::calculator::{Calculator, main_window};
+use crate::settings::{Settings, SettingsFile};
 use crate::system::Hotkey;
 
 /// The system this build runs on, whose names for the modifiers keystrokes
@@ -117,14 +121,51 @@ fn key_name(key: &str) -> String {
 #[derive(Default)]
 pub(super) struct Recorder {
     recording: Option<Recording>,
-    /// The wait for the desktop's answer on a new shortcut. Dropping it
-    /// leaves that shortcut unsaved.
-    // shortcut: closing Preferences while the desktop still asks leaves the new shortcut unsaved; move the wait to the app if users hit it
-    pending: Option<Task<()>>,
+    /// Whether these Preferences wait for the desktop's answer on a new
+    /// shortcut.
+    waiting: bool,
     /// Why the desktop refused the last shortcut.
     refusal: Option<String>,
 }
 
+/// The app's wait for the desktop's answer on a new shortcut, whether or
+/// not the Preferences that asked are still open. Dropping the task leaves
+/// that shortcut unsaved.
+// shortcut: a desktop that never answers blocks recording until ✕ or a restart; add a timeout if a portal does that
+#[derive(Default)]
+struct Asking(Option<Task<()>>);
+
+impl Global for Asking {}
+
+/// Whether the desktop still has a shortcut to answer for, in the app `cx`.
+fn is_asking(cx: &App) -> bool {
+    cx.try_global::<Asking>()
+        .is_some_and(|asking| asking.0.is_some())
+}
+
+/// Saves `hotkey` as the shortcut: through `calculator`, or the calculator
+/// open now if that one is gone, or else straight into the settings file,
+/// as when the window is hidden on Linux. `cx` is the app.
+fn keep(hotkey: String, calculator: &WeakEntity<Calculator>, cx: &mut App) {
+    if let Some(calculator) = calculator.upgrade().or_else(|| main_window::calculator(cx)) {
+        calculator.update(cx, |calculator, cx| {
+            calculator.update_settings(|settings| settings.hotkey = Some(hotkey), cx);
+        });
+        return;
+    }
+    let Some(file) = SettingsFile::from_env() else {
+        return;
+    };
+    let settings = Settings {
+        hotkey: Some(hotkey),
+        ..file.load()
+    };
+    if let Err(error) = file.save(&settings) {
+        tracing::error!(%error, "couldn't save the shortcut");
+    }
+}
+
+/// A recording: the keys pressed next become the shortcut.
 struct Recording {
     refused: bool,
     _intercept: Subscription,
@@ -145,8 +186,12 @@ impl Recorder {
 }
 
 impl Preferences {
-    /// Waits for the next key combination in this window.
+    /// Waits for the next key combination in `window`, unless the desktop
+    /// still has the last one to answer for. `cx` is these Preferences'.
     pub(super) fn start_recording(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if is_asking(cx) {
+            return;
+        }
         window.focus(&self.focus, cx);
         let here = window.window_handle();
         let view = cx.entity().downgrade();
@@ -196,8 +241,9 @@ impl Preferences {
     }
 
     /// Saves `hotkey` once `bound`, the desktop's answer, says it took it,
-    /// or else keeps the shortcut as it was and shows why. A later call
-    /// replaces this wait.
+    /// or else keeps the shortcut as it was and shows why. The app does the
+    /// waiting, so the answer counts even if these Preferences close first.
+    /// `cx` is theirs.
     pub(super) fn commit(
         &mut self,
         hotkey: String,
@@ -205,20 +251,28 @@ impl Preferences {
         cx: &mut Context<'_, Self>,
     ) {
         self.recorder.refusal = None;
-        self.recorder.pending = Some(cx.spawn(async move |this, cx| {
+        self.recorder.waiting = true;
+        let calculator = self.calculator.clone();
+        let wait = cx.spawn(async move |this, cx| {
             let answer = bound.await;
-            let _closed = this.update(cx, |this, cx| {
-                this.recorder.pending = None;
-                match answer {
-                    Ok(()) => this.update(|settings| settings.hotkey = Some(hotkey), cx),
-                    Err(reason) => {
-                        this.recorder.refusal =
-                            Some(format!("Couldn't use {}: {reason}", describe(&hotkey)));
+            cx.update(|cx| {
+                cx.set_global(Asking::default());
+                let refusal = match answer {
+                    Ok(()) => {
+                        keep(hotkey, &calculator, cx);
+                        None
                     }
-                }
-                cx.notify();
+                    Err(reason) => Some(format!("Couldn't use {}: {reason}", describe(&hotkey))),
+                };
+                let _closed = this.update(cx, |this, cx| {
+                    this.recorder.waiting = false;
+                    this.recorder.refusal = refusal;
+                    cx.notify();
+                });
+                cx.refresh_windows();
             });
-        }));
+        });
+        cx.set_global(Asking(Some(wait)));
         cx.notify();
     }
 
@@ -234,9 +288,7 @@ impl Preferences {
         match &self.recorder.recording {
             Some(recording) if recording.refused => hint(REFUSED, look.danger),
             Some(_) => hint("Press the keys together. Esc cancels.", look.muted),
-            None if self.recorder.pending.is_some() => {
-                hint("Waiting for the desktop to confirm…", look.muted)
-            }
+            None if self.recorder.waiting => hint(WAITING, look.muted),
             None => match &self.recorder.refusal {
                 Some(refusal) => hint(refusal.clone(), look.danger),
                 None => hint("Shows and hides Numero from any app", look.muted),
@@ -254,6 +306,7 @@ impl Preferences {
         let hotkey = self.settings(cx).hotkey;
         let recording = self.recorder.is_recording();
         let (label, ink) = match (recording, &hotkey) {
+            _ if is_asking(cx) => (WAITING.to_owned(), look.muted),
             (true, _) => ("Press keys…".to_owned(), look.ink),
             (false, Some(hotkey)) => (describe(hotkey), look.ink),
             (false, None) => ("Record shortcut".to_owned(), look.muted),
@@ -307,7 +360,8 @@ impl Preferences {
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.recorder.stop(cx);
-                            this.recorder.pending = None;
+                            cx.set_global(Asking::default());
+                            this.recorder.waiting = false;
                             this.recorder.refusal = None;
                             this.update(|settings| settings.hotkey = None, cx);
                         }))
@@ -316,6 +370,9 @@ impl Preferences {
             })
     }
 }
+
+/// Shown while the desktop still has a new shortcut to answer for.
+const WAITING: &str = "Waiting for the desktop…";
 
 /// What to press instead of refused keys, in the platform's words.
 const REFUSED: &str = if cfg!(target_os = "macos") {
@@ -326,7 +383,86 @@ const REFUSED: &str = if cfg!(target_os = "macos") {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::calculator::{Calculator, Sources};
+    use crate::settings::SettingsFile;
+
+    /// A calculator whose settings are kept in `dir` and the Preferences for
+    /// it, both in the test app `cx`. Returns them and the window's context.
+    fn opened<'a>(
+        dir: &std::path::Path,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Calculator>,
+        Entity<Preferences>,
+        &'a mut VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let sources = Sources {
+            library: None,
+            settings: Some(SettingsFile::in_dir(dir)),
+            extensions: None,
+        };
+        let (calculator, cx) =
+            cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
+        let weak = calculator.downgrade();
+        let preferences = cx.update(|window, cx| cx.new(|cx| Preferences::new(weak, window, cx)));
+        cx.run_until_parked();
+        (calculator, preferences, cx)
+    }
+
+    /// Commits `ctrl-alt-space` in `preferences` with a desktop that hasn't
+    /// answered yet. Returns where to send its answer.
+    fn ask(
+        preferences: &Entity<Preferences>,
+        cx: &mut VisualTestContext,
+    ) -> async_channel::Sender<Result<(), String>> {
+        let (answer, asked) = async_channel::bounded(1);
+        preferences.update(cx, |preferences, cx| {
+            let bound = cx.background_spawn(async move {
+                asked
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("no answer".to_owned()))
+            });
+            preferences.commit("ctrl-alt-space".into(), bound, cx);
+        });
+        cx.run_until_parked();
+        answer
+    }
+
+    #[gpui::test]
+    fn a_shortcut_taken_after_preferences_closed_is_saved(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_calculator, preferences, cx) = opened(dir.path(), cx);
+        let answer = ask(&preferences, cx);
+
+        drop(preferences);
+        cx.update(|_, _| {});
+        cx.run_until_parked();
+        let _sent = answer.try_send(Ok(()));
+        cx.run_until_parked();
+
+        let saved = SettingsFile::in_dir(dir.path()).load();
+        assert_eq!(saved.hotkey.as_deref(), Some("ctrl-alt-space"));
+    }
+
+    #[gpui::test]
+    fn nothing_else_is_recorded_while_the_desktop_asks(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_calculator, preferences, cx) = opened(dir.path(), cx);
+        let _answer = ask(&preferences, cx);
+
+        cx.update(|window, cx| {
+            preferences.update(cx, |preferences, cx| {
+                preferences.start_recording(window, cx);
+            });
+        });
+
+        assert!(!preferences.read_with(cx, |preferences, _| preferences.recorder.is_recording()));
+    }
 
     /// What pressing the chord `source` does to a recording.
     fn press(source: &'static str) -> Outcome {
