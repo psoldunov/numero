@@ -906,6 +906,7 @@ fn short_date_and_time_formats_preserve_the_value_selection() {
     );
 }
 
+/// Checks AM/PM in each of the supported 12-hour regions and in the default locale.
 #[test]
 fn short_clocks_follow_the_region() {
     for tag in [
@@ -930,6 +931,7 @@ fn short_clocks_follow_the_region() {
     }
 }
 
+/// Checks numeric dates and short clocks across the available regional formats.
 #[test]
 fn configured_short_dates_and_times_are_numeric() {
     for tag in [
@@ -949,15 +951,16 @@ fn configured_short_dates_and_times_are_numeric() {
                 ["10/14/26", "2:00 PM"]
             );
         }
-        for line in lines {
+        for (index, line) in lines.into_iter().enumerate() {
             let display = line.display.expect(tag);
+            let digits = if index == 1 && matches!(tag, "en" | "en-PH" | "en-US") {
+                display.strip_suffix(" PM").expect(tag)
+            } else {
+                &display
+            };
             assert!(
-                display.chars().any(|c| c.is_ascii_digit())
-                    && !display
-                        .trim_end_matches(" AM")
-                        .trim_end_matches(" PM")
-                        .chars()
-                        .any(char::is_alphabetic),
+                digits.chars().any(|c| c.is_ascii_digit())
+                    && !digits.chars().any(char::is_alphabetic),
                 "{tag}: {display}"
             );
         }
