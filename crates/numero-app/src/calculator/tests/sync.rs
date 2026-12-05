@@ -10,7 +10,7 @@ use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use super::saving::set_writable;
 use super::{kept_in, library_in, open, text, type_document, with_view};
 use crate::calculator::{Calculator, Sources};
-use crate::library::CalculationId;
+use crate::library::{CalculationId, Entry};
 use crate::settings::SettingsFile;
 
 /// Returns the id of the calculation open in `view`, read through `cx`.
@@ -327,10 +327,19 @@ fn a_synced_change_reads_only_the_changed_calculations_into_the_open_list(cx: &m
     let (view, cx) = open(cx, kept_in(dir.path()));
     let (first, second) = two_calculations(&view, "second", cx);
     with_view(&view, cx, Calculator::new_calculation);
+    type_document(&view, "third", cx);
+    let third = current(&view, cx);
+    with_view(&view, cx, Calculator::new_calculation);
     with_view(&view, cx, |calculator, window, cx| {
         calculator.set_list_open(true, window, cx);
     });
-    let untouched = listed(&view, &first, cx);
+    view.update(cx, |calculator, _| {
+        let held = calculator
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == third);
+        *held.unwrap() = Entry::new(third.clone(), "as held".to_owned());
+    });
     let locked = std::fs::Permissions::from_mode(0o000);
     std::fs::set_permissions(path_of(dir.path(), &first), locked).unwrap();
 
@@ -338,7 +347,8 @@ fn a_synced_change_reads_only_the_changed_calculations_into_the_open_list(cx: &m
     rescan(&view, cx);
 
     assert_eq!(listed(&view, &second, cx), "changed elsewhere");
-    assert_eq!(listed(&view, &first, cx), untouched, "not read again");
+    assert_eq!(listed(&view, &first, cx), "", "unreadable, so dropped");
+    assert_eq!(listed(&view, &third, cx), "as held", "not read again");
 }
 
 #[gpui::test]
@@ -458,7 +468,6 @@ fn closing_the_list_drops_what_it_read(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "blocked on XS81: numero-library must report a calculation turned unreadable"]
 fn a_calculation_turned_unreadable_leaves_the_open_list(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));
