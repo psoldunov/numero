@@ -17,10 +17,11 @@ use numero_engine::{FunctionSpec, ScriptFunction, ScriptValue, UnitSpec};
 use rquickjs::context::EvalOptions;
 use rquickjs::function::Rest;
 use rquickjs::{
-    Array, Coerced, Context, Ctx, Exception, Function, Object, Persistent, Runtime, Value,
+    Array, Coerced, Context, Ctx, Exception, Function, Object, Persistent, Runtime,
+    String as JsString, Value,
 };
 
-use crate::convert;
+use crate::convert::{self, TextBudget, coerce_text, exception_text};
 
 /// How long one extension function call may run.
 const CALL_TIMEOUT: Duration = Duration::from_millis(250);
@@ -36,11 +37,27 @@ const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 const STACK_LIMIT: usize = 1024 * 1024;
 /// Extra wait for a reply past the deadline, for the interrupt to land.
 const REPLY_SLACK: Duration = Duration::from_millis(50);
-/// Calls less than this far apart count as part of the same evaluation burst.
-const BURST_GAP: Duration = Duration::from_millis(100);
 /// Time available to all calls in one burst, including time queued.
 const BURST_TIMEOUT: Duration = Duration::from_millis(350);
 pub(super) const LOG_BYTES: usize = 64 * 1024;
+/// Shared byte allowance for script startup events, including queued event overhead.
+const STARTUP_BYTES: usize = 1024 * 1024;
+const OUTPUT_TRUNCATED: &str = "Extension log truncated";
+const DIAGNOSTIC_TRUNCATED: &str = "Error: startup diagnostic truncated";
+const NOTICE_BYTES: usize =
+    2 * std::mem::size_of::<Event>() + OUTPUT_TRUNCATED.len() + DIAGNOSTIC_TRUNCATED.len();
+
+thread_local! {
+    static EVALUATION_START: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Resets the shared extension call allowance for the next document evaluation.
+///
+/// Call this on the evaluating thread immediately before each evaluation. The
+/// worker applies the reset at the next call when no requests are in flight.
+pub fn reset_evaluation_budget() {
+    EVALUATION_START.set(Some(Instant::now()));
+}
 
 /// Functions are rooted in Rust for the lifetime of the worker's context.
 type Functions = RefCell<Vec<Persistent<Function<'static>>>>;
@@ -49,28 +66,23 @@ type Functions = RefCell<Vec<Persistent<Function<'static>>>>;
 struct Burst {
     remaining: Duration,
     in_flight: usize,
-    last_finished: Option<Instant>,
+    evaluation_start: Option<Instant>,
 }
 
 impl Burst {
-    /// Resets the budget after a quiet gap and reserves time for a call starting at `now`.
+    /// Applies a newly marked evaluation boundary and reserves time for the next call.
     ///
     /// # Errors
     ///
     /// Returns a timeout when no time remains in the current burst.
-    fn reserve(&mut self, now: Instant) -> Result<Duration, String> {
-        if self.in_flight == 0
-            && self
-                .last_finished
-                .is_none_or(|last| now.saturating_duration_since(last) >= BURST_GAP)
-        {
+    fn reserve(&mut self) -> Result<Duration, String> {
+        let evaluation_start = EVALUATION_START.get();
+        if self.in_flight == 0 && evaluation_start > self.evaluation_start {
             self.remaining = BURST_TIMEOUT;
+            self.evaluation_start = evaluation_start;
         }
         let allowance = self.remaining.min(CALL_TIMEOUT);
         if allowance.is_zero() {
-            if self.in_flight == 0 {
-                self.last_finished = Some(now);
-            }
             return Err(TIMED_OUT.into());
         }
         self.remaining -= allowance;
@@ -82,7 +94,6 @@ impl Burst {
     fn finish(&mut self, allowance: Duration, start: Instant, end: Instant) {
         self.remaining += allowance.saturating_sub(end.duration_since(start));
         self.in_flight -= 1;
-        self.last_finished = Some(self.last_finished.map_or(end, |last| end.max(last)));
     }
 }
 
@@ -90,6 +101,7 @@ impl Burst {
 #[derive(Debug)]
 struct LogBudget {
     remaining: Cell<usize>,
+    startup: Cell<usize>,
     truncated_output: Cell<bool>,
     truncated_error: Cell<bool>,
 }
@@ -99,14 +111,15 @@ impl LogBudget {
     fn new() -> Self {
         Self {
             remaining: Cell::new(LOG_BYTES),
+            startup: Cell::new(STARTUP_BYTES - NOTICE_BYTES),
             truncated_output: Cell::new(false),
             truncated_error: Cell::new(false),
         }
     }
 
-    /// Appends `line` to `events` if it fits. On overflow, records one
-    /// truncation notice for ordinary output and one for errors.
-    fn append(&self, events: &Events, line: Option<String>, is_error: bool) {
+    /// Appends `line` to `events` if its startup reservation and the current
+    /// log allowance cover it. Returns whether the reservation should be kept.
+    fn append(&self, events: &Events, line: Option<String>, is_error: bool) -> bool {
         if let Some(line) = line {
             let bytes = line.len() + std::mem::size_of::<Event>();
             if let Some(left) = self.remaining.get().checked_sub(bytes) {
@@ -119,20 +132,18 @@ impl LogBudget {
                         Event::Log(line)
                     },
                 );
-                return;
+                return true;
             }
         }
         self.remaining.set(0);
         if is_error {
             if !self.truncated_error.replace(true) {
-                push(
-                    events,
-                    Event::Error("Error: startup diagnostic truncated".into()),
-                );
+                push(events, Event::Error(DIAGNOSTIC_TRUNCATED.into()));
             }
         } else if !self.truncated_output.replace(true) {
-            push(events, Event::Log("Extension log truncated".into()));
+            push(events, Event::Log(OUTPUT_TRUNCATED.into()));
         }
+        false
     }
 }
 
@@ -196,7 +207,7 @@ pub fn start(scripts: Vec<Script>) -> Result<Host, String> {
         burst: Arc::new(Mutex::new(Burst {
             remaining: BURST_TIMEOUT,
             in_flight: 0,
-            last_finished: None,
+            evaluation_start: None,
         })),
     })
 }
@@ -216,7 +227,7 @@ impl Host {
             let allowance = burst
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .reserve(now)?;
+                .reserve()?;
             let result = call(&calls, index, args, now + allowance);
             let finished = Instant::now();
             burst
@@ -275,30 +286,43 @@ fn serve(
             return;
         }
     };
-    let events: Events = Rc::new(RefCell::new(Some(Vec::new())));
-    let functions = Rc::new(Functions::default());
     context.with(|ctx| {
-        load_scripts(&ctx, &deadline, &events, Rc::downgrade(&functions), scripts);
-    });
-    let loaded = events.borrow_mut().take().unwrap_or_default();
-    if events_tx.send(Ok(loaded)).is_err() {
-        return;
-    }
-    while let Ok(request) = calls.recv() {
-        if Instant::now() >= request.deadline {
-            continue;
-        }
-        deadline.set(Some(request.deadline));
-        let result = context.with(|ctx| invoke(&ctx, &functions, &request));
-        let result = if Instant::now() >= request.deadline {
-            Err(TIMED_OUT.into())
-        } else {
-            result
+        let length = match ctx.eval::<Function<'_>, _>("text => text.length") {
+            Ok(length) => Rc::new(length),
+            Err(error) => {
+                let _ = events_tx.send(Err(format!("could not initialize JavaScript: {error}")));
+                return;
+            }
         };
-        deadline.set(None);
-        let _ = request.reply.send(result);
-    }
-    drop(functions);
+        let events: Events = Rc::new(RefCell::new(Some(Vec::new())));
+        let functions = Rc::new(Functions::default());
+        load_scripts(
+            &ctx,
+            &deadline,
+            &events,
+            Rc::downgrade(&functions),
+            &length,
+            scripts,
+        );
+        let loaded = events.borrow_mut().take().unwrap_or_default();
+        if events_tx.send(Ok(loaded)).is_err() {
+            return;
+        }
+        while let Ok(request) = calls.recv() {
+            if Instant::now() >= request.deadline {
+                continue;
+            }
+            deadline.set(Some(request.deadline));
+            let result = invoke(&ctx, &functions, &length, &request);
+            let result = if Instant::now() >= request.deadline {
+                Err(TIMED_OUT.into())
+            } else {
+                result
+            };
+            deadline.set(None);
+            let _ = request.reply.send(result);
+        }
+    });
     drop(context);
     drop(runtime);
 }
@@ -329,33 +353,56 @@ fn push(events: &Events, event: Event) {
 
 /// Installs extension bindings in `ctx`, then runs `scripts` in order with per-file
 /// deadlines and appends their startup events to `events`.
-fn load_scripts(
-    ctx: &Ctx<'_>,
+fn load_scripts<'js>(
+    ctx: &Ctx<'js>,
     deadline: &Cell<Option<Instant>>,
     events: &Events,
     functions: Weak<Functions>,
+    length: &Rc<Function<'js>>,
     scripts: Vec<Script>,
 ) {
     let budget = Rc::new(LogBudget::new());
-    if let Err(error) = install(ctx, events, functions, Rc::clone(&budget)) {
-        push(events, Event::Error(format!("Error: {error}")));
+    if let Err(error) = install(ctx, events, functions, length, Rc::clone(&budget)) {
+        append_host_event(events, &budget, format!("Error: {error}"), true);
     }
     for script in scripts {
-        push(events, Event::Log(format!("Loading {}", script.name)));
+        append_host_event(events, &budget, format!("Loading {}", script.name), false);
         match script.source {
-            Ok(source) => run_file(ctx, deadline, events, &budget, &script.name, source),
-            Err(error) => push(events, Event::Error(format!("Error: {error}"))),
+            Ok(source) => run_file(ctx, deadline, events, &budget, length, &script.name, source),
+            Err(error) => append_host_event(events, &budget, format!("Error: {error}"), true),
         }
     }
 }
 
+/// Queues a host-generated `line` in `events` within the shared startup allowance.
+fn append_host_event(events: &Events, budget: &LogBudget, line: String, is_error: bool) {
+    if let Some(left) = budget
+        .startup
+        .get()
+        .checked_sub(std::mem::size_of::<Event>() + line.len())
+    {
+        budget.startup.set(left);
+        push(
+            events,
+            if is_error {
+                Event::Error(line)
+            } else {
+                Event::Log(line)
+            },
+        );
+    } else {
+        budget.append(events, None, is_error);
+    }
+}
+
 /// Runs named `source` in `ctx` under `deadline` and records failures in
-/// `events` within the shared log `budget`.
-fn run_file(
-    ctx: &Ctx<'_>,
+/// `events` within `budget`, checking string lengths with `length`.
+fn run_file<'js>(
+    ctx: &Ctx<'js>,
     deadline: &Cell<Option<Instant>>,
     events: &Events,
     budget: &LogBudget,
+    length: &Function<'js>,
     name: &str,
     source: String,
 ) {
@@ -366,36 +413,56 @@ fn run_file(
     deadline.set(Some(end));
     let result = ctx.eval_with_options::<(), _>(source, options);
     if result.is_err() || Instant::now() >= end {
-        budget.append(events, Some(describe_error(ctx, end)), true);
+        let mut text = TextBudget::new(&budget.startup, length, budget.remaining.get());
+        let thrown = ctx.catch();
+        let line = text
+            .charge(std::mem::size_of::<Event>())
+            .ok()
+            .and_then(|()| describe_error(thrown, end, &mut text));
+        if budget.append(events, line, true) {
+            text.commit();
+        }
     }
     deadline.set(None);
 }
 
-/// Consumes the exception in `ctx` and returns Numi's error text.
-/// Uses a generic timeout message if the file deadline `end` has passed.
-fn describe_error(ctx: &Ctx<'_>, end: Instant) -> String {
-    let thrown = ctx.catch();
-    if Instant::now() >= end {
-        return file_timeout_message();
-    }
-    let (message, stack) = match thrown
+/// Formats the exception `thrown` within the `text` allowance, substituting
+/// a timeout diagnostic if the deadline `end` has passed.
+fn describe_error<'js>(
+    thrown: Value<'js>,
+    end: Instant,
+    text: &mut TextBudget<'_, 'js>,
+) -> Option<String> {
+    let (message, line) = if Instant::now() >= end {
+        (None, None)
+    } else if let Some(exception) = thrown
         .clone()
         .into_object()
         .and_then(Exception::from_object)
     {
-        Some(exception) => (
-            exception.message().unwrap_or_default(),
-            exception.stack().unwrap_or_default(),
-        ),
-        None => (coerce(thrown), String::new()),
+        let message = exception_text(&exception, "message", text);
+        let line = exception_text(&exception, "stack", text)
+            .ok()
+            .flatten()
+            .and_then(|stack| line_in(stack.as_str()));
+        (Some((message, "")), line)
+    } else {
+        (Some((coerce_text(thrown, text), "unknown error")), None)
     };
     if Instant::now() >= end {
-        return file_timeout_message();
+        let timeout = file_timeout_message();
+        text.charge(timeout.len()).ok()?;
+        return Some(timeout);
     }
-    match line_in(&stack) {
-        Some(line) => format!("Error on line {line}: {message}"),
-        None => format!("Error: {message}"),
-    }
+    let (message, fallback) = message?;
+    let message = message.ok()?;
+    let message = message.as_ref().map_or(fallback, |text| text.as_str());
+    let prefix = match line {
+        Some(line) => format!("Error on line {line}: "),
+        None => "Error: ".into(),
+    };
+    text.charge(prefix.len()).ok()?;
+    Some(prefix + message)
 }
 
 /// Returns the startup timeout diagnostic shown in the log.
@@ -420,14 +487,6 @@ fn line_in(stack: &str) -> Option<u32> {
     })
 }
 
-/// Converts a JavaScript `value` to error text, with a fallback if conversion fails.
-fn coerce(value: Value<'_>) -> String {
-    value
-        .get::<Coerced<String>>()
-        .map(|c| c.0)
-        .unwrap_or_else(|_| "unknown error".into())
-}
-
 /// Throws a JavaScript type error with `message` in `ctx` and returns its Rust error.
 fn throw(ctx: &Ctx<'_>, message: &str) -> rquickjs::Error {
     Exception::throw_type(ctx, message)
@@ -435,6 +494,7 @@ fn throw(ctx: &Ctx<'_>, message: &str) -> rquickjs::Error {
 
 /// Installs the JavaScript bindings in `ctx`, collecting startup `events`
 /// within the log `budget` and storing startup functions in the worker's `functions` registry.
+/// The bindings borrow `length` weakly so they cannot keep the JavaScript context alive.
 ///
 /// # Errors
 ///
@@ -443,80 +503,132 @@ fn install<'js>(
     ctx: &Ctx<'js>,
     events: &Events,
     functions: Weak<Functions>,
+    length: &Rc<Function<'js>>,
     budget: Rc<LogBudget>,
 ) -> rquickjs::Result<()> {
     let numi = Object::new(ctx.clone())?;
 
     let sink = Rc::clone(events);
-    let set_variable = move |ctx: Ctx<'js>, name: String, value: Value<'js>| {
-        let value =
-            convert::script_value(&value).map_err(|e| throw(&ctx, &format!("setVariable: {e}")))?;
-        push(&sink, Event::SetVariable(name, value));
-        rquickjs::Result::Ok(())
+    let bytes = Rc::clone(&budget);
+    let size = Rc::downgrade(length);
+    let set_variable = move |ctx: Ctx<'js>, name: JsString<'js>, value: Value<'js>| {
+        register(&ctx, &sink, &bytes.startup, &size, "setVariable", |text| {
+            let name = text.copy(name)?;
+            let value = convert::script_value(&value, text)?;
+            Ok(Event::SetVariable(name, value))
+        })
     };
     numi.set("setVariable", Function::new(ctx.clone(), set_variable)?)?;
 
     let sink = Rc::clone(events);
+    let bytes = Rc::clone(&budget);
+    let size = Rc::downgrade(length);
     let add_unit = move |ctx: Ctx<'js>, dict: Object<'js>| {
-        let spec = convert::unit_spec(&dict).map_err(|e| throw(&ctx, &format!("addUnit: {e}")))?;
-        push(&sink, Event::AddUnit(spec));
-        rquickjs::Result::Ok(())
+        register(&ctx, &sink, &bytes.startup, &size, "addUnit", |text| {
+            convert::unit_spec(&dict, text).map(Event::AddUnit)
+        })
     };
     numi.set("addUnit", Function::new(ctx.clone(), add_unit)?)?;
 
     let sink = Rc::clone(events);
+    let bytes = Rc::clone(&budget);
+    let size = Rc::downgrade(length);
     let add_function = move |ctx: Ctx<'js>, dict: Object<'js>, function: Function<'js>| {
-        if sink.borrow().is_none() {
-            return Ok(());
-        }
-        let spec =
-            convert::function_spec(&dict).map_err(|e| throw(&ctx, &format!("addFunction: {e}")))?;
-        let functions = functions
-            .upgrade()
-            .ok_or_else(|| throw(&ctx, "addFunction: extensions are shutting down"))?;
-        let mut functions = functions.borrow_mut();
-        let index = u32::try_from(functions.len())
-            .map_err(|_| throw(&ctx, "addFunction: too many functions"))?;
-        functions.push(Persistent::save(&ctx, function));
-        push(&sink, Event::AddFunction(spec, index));
-        rquickjs::Result::Ok(())
+        register(&ctx, &sink, &bytes.startup, &size, "addFunction", |text| {
+            let spec = convert::function_spec(&dict, text)?;
+            let functions = functions.upgrade().ok_or("extensions are shutting down")?;
+            let mut functions = functions.borrow_mut();
+            let index = u32::try_from(functions.len()).map_err(|_| "too many functions")?;
+            functions.push(Persistent::save(&ctx, function));
+            Ok(Event::AddFunction(spec, index))
+        })
     };
     numi.set("addFunction", Function::new(ctx.clone(), add_function)?)?;
 
     let sink = Rc::clone(events);
-    let log = move |parts: Rest<Value<'js>>| append_log(&sink, &budget, parts.0);
+    let size = Rc::downgrade(length);
+    let log = move |parts: Rest<Value<'js>>| {
+        if let Some(size) = size.upgrade() {
+            append_log(&sink, &budget, &size, parts.0)?;
+        }
+        rquickjs::Result::Ok(())
+    };
     let globals = ctx.globals();
     globals.set("numi", numi)?;
     globals.set("log", Function::new(ctx.clone(), log)?)?;
     Ok(())
 }
 
-/// Joins the JavaScript log `parts` and adds the line to `events` within the shared `budget`.
+/// Builds and queues one startup registration with `convert`. Holds its overhead
+/// and text in the shared `available` pool even when getters queue nested events.
+///
+/// # Errors
+///
+/// Throws a JS error in `ctx` with `binding` and the reason conversion failed.
+fn register<'js>(
+    ctx: &Ctx<'js>,
+    events: &Events,
+    available: &Cell<usize>,
+    length: &Weak<Function<'js>>,
+    binding: &str,
+    convert: impl FnOnce(&mut TextBudget<'_, 'js>) -> Result<Event, String>,
+) -> rquickjs::Result<()> {
+    if events.borrow().is_none() {
+        return Ok(());
+    }
+    let length = length
+        .upgrade()
+        .ok_or_else(|| throw(ctx, "extensions are shutting down"))?;
+    let mut text = TextBudget::new(available, &length, STARTUP_BYTES);
+    let event = text
+        .charge(std::mem::size_of::<Event>())
+        .map_err(String::from)
+        .and_then(|()| convert(&mut text))
+        .map_err(|error| throw(ctx, &format!("{binding}: {error}")))?;
+    push(events, event);
+    text.commit();
+    Ok(())
+}
+
+/// Joins the JavaScript log `parts` and queues the line within the shared `budget`.
+/// Uses `length` to bound each conversion before copying it into the line.
 ///
 /// # Errors
 ///
 /// Propagates errors from converting a logged value to text.
-fn append_log(events: &Events, budget: &LogBudget, parts: Vec<Value<'_>>) -> rquickjs::Result<()> {
+fn append_log<'js>(
+    events: &Events,
+    budget: &LogBudget,
+    length: &Function<'js>,
+    parts: Vec<Value<'js>>,
+) -> rquickjs::Result<()> {
     if events.borrow().is_none() {
+        return Ok(());
+    }
+    let mut text = TextBudget::new(&budget.startup, length, budget.remaining.get());
+    if text.charge(std::mem::size_of::<Event>()).is_err() {
+        budget.append(events, None, false);
         return Ok(());
     }
     let mut line = String::new();
     for (index, part) in parts.into_iter().enumerate() {
-        if budget.remaining.get() == 0 {
-            budget.append(events, None, false);
-            return Ok(());
-        }
-        let text = part.get::<Coerced<String>>()?.0;
         if index != 0 {
+            if text.charge(1).is_err() {
+                budget.append(events, None, false);
+                return Ok(());
+            }
             line.push(' ');
         }
-        if line.len().saturating_add(text.len()) > budget.remaining.get() {
+        let Coerced(part) = part.get::<Coerced<JsString<'js>>>()?;
+        let Some(part) = text.read(part)? else {
             budget.append(events, None, false);
             return Ok(());
-        }
-        line.push_str(&text);
+        };
+        line.push_str(part.as_str());
     }
-    budget.append(events, Some(line), false);
+    if budget.append(events, Some(line), false) {
+        text.commit();
+    }
     Ok(())
 }
 
@@ -526,7 +638,12 @@ fn append_log(events: &Events, budget: &LogBudget, parts: Vec<Value<'_>>) -> rqu
 ///
 /// Returns an error when the function is missing, throws, exceeds its deadline
 /// or returns an invalid value.
-fn invoke(ctx: &Ctx<'_>, functions: &Functions, request: &Call) -> Result<ScriptValue, String> {
+fn invoke<'js>(
+    ctx: &Ctx<'js>,
+    functions: &Functions,
+    length: &Function<'js>,
+    request: &Call,
+) -> Result<ScriptValue, String> {
     let function = functions
         .borrow()
         .get(request.index as usize)
@@ -542,33 +659,46 @@ fn invoke(ctx: &Ctx<'_>, functions: &Functions, request: &Call) -> Result<Script
         rquickjs::Result::Ok(values)
     })();
     let values = prepared.map_err(|e| e.to_string())?;
+    let available = Cell::new(LOG_BYTES);
+    let mut text = TextBudget::new(&available, length, LOG_BYTES);
     match function.call::<_, Value<'_>>((values,)) {
-        Ok(result) => convert::script_value(&result).map_err(|e| format!("extension result: {e}")),
-        Err(rquickjs::Error::Exception) => Err(exception_message(ctx, request.deadline)),
+        Ok(result) => {
+            convert::script_value(&result, &mut text).map_err(|e| format!("extension result: {e}"))
+        }
+        Err(rquickjs::Error::Exception) => Err(exception_message(ctx, request.deadline, &mut text)),
         Err(error) => Err(error.to_string()),
     }
 }
 
-/// Consumes the pending exception in `ctx` and returns its message while time
-/// remains before `deadline`.
-fn exception_message(ctx: &Ctx<'_>, deadline: Instant) -> String {
+/// Consumes the pending exception in `ctx` and returns a bounded message
+/// within the `text` allowance while time remains before `deadline`.
+fn exception_message<'js>(
+    ctx: &Ctx<'js>,
+    deadline: Instant,
+    text: &mut TextBudget<'_, 'js>,
+) -> String {
     let thrown = ctx.catch();
     if Instant::now() >= deadline {
         return TIMED_OUT.into();
     }
-    match thrown
+    let (message, fallback) = match thrown
         .clone()
         .into_object()
         .and_then(Exception::from_object)
     {
-        Some(exception) => exception.message().unwrap_or_else(|| "error".into()),
-        None => coerce(thrown),
+        Some(exception) => (exception_text(&exception, "message", text), "error"),
+        None => (coerce_text(thrown, text), "unknown error"),
+    };
+    match message {
+        Ok(Some(value)) => value.as_str().into(),
+        Ok(None) => fallback.into(),
+        Err(reason) => reason.into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::line_in;
+    use super::{Event, OUTPUT_TRUNCATED, Script, line_in, start};
 
     /// Checks that native frames are skipped and the first script line is returned.
     #[test]
@@ -577,5 +707,58 @@ mod tests {
         assert_eq!(line_in(stack), Some(7));
         assert_eq!(line_in("    at b.js:3:9\n"), Some(3));
         assert_eq!(line_in("    at f (native)\n"), None);
+    }
+
+    #[test]
+    fn callback_conversion_errors_are_bounded() {
+        let host = start(vec![Script {
+            name: "callbacks.js".into(),
+            source: Ok(r#"
+                numi.addFunction({id:'throwslarge'}, () => { throw new Error('ü'.repeat(40 * 1024)); });
+                numi.addFunction({id:'throwsvalue'}, () => { throw {toString: () => '😀'.repeat(20 * 1024)}; });
+                numi.addFunction({id:'returnslarge'}, () => ({double: 1, unitId: 'ü'.repeat(40 * 1024)}));
+            "#.into()),
+        }]).expect("start callbacks");
+        let mut count = 0;
+        for event in &host.events {
+            if let Event::AddFunction(spec, index) = event {
+                let error = host.function(*index)(&[]).expect_err("oversized callback text");
+                assert!(error.contains("byte limit"), "{}", spec.id);
+                assert!(error.len() < 1024, "{}", spec.id);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn reentrant_getters_and_logs_share_the_startup_allowance() {
+        let host = start(vec![Script {
+            name: "reentrant.js".into(),
+            source: Ok(r#"
+                const filler = 'f'.repeat(16 * 1024);
+                for (let i = 0; i < 62; i++) numi.setVariable(filler, 1);
+                numi.setVariable('outer' + filler, {
+                    get double() {
+                        try {
+                            numi.setVariable('nested' + filler, 1);
+                        } catch (error) {
+                            if (error.message.includes('byte limit')) return 7;
+                            throw error;
+                        }
+                        return 9;
+                    }
+                });
+                log(filler);
+            "#
+            .into()),
+        }])
+        .expect("start reentrant registration");
+        let outer = host.events.iter().find_map(|event| match event {
+            Event::SetVariable(name, value) if name.starts_with("outer") => Some(value.number),
+            _ => None,
+        });
+        assert_eq!(outer, Some(7.0));
+        assert!(host.events.contains(&Event::Log(OUTPUT_TRUNCATED.into())));
     }
 }
