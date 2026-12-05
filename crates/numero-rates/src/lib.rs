@@ -9,6 +9,7 @@
 mod cache;
 mod parse;
 
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -34,6 +35,9 @@ pub const MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 const FIAT_URL: &str = "https://open.er-api.com/v6/latest/USD";
 const CRYPTO_URL: &str = "https://api.coingecko.com/api/v3/simple/price";
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The latest result returned by this process, even if saving it failed.
+static LATEST_FETCH: Mutex<Option<Rates>> = Mutex::new(None);
 
 /// The last rates saved to disk, if any.
 pub fn load_cached() -> Option<Rates> {
@@ -63,42 +67,54 @@ pub fn is_stale(rates: &Rates, now: DateTime<Utc>) -> bool {
     }
 }
 
-/// Fetches rates synchronously, keeping cached quotes for coins absent from the refresh.
+/// Fetches rates synchronously. A failed crypto refresh keeps the last known
+/// crypto quotes and their timestamp, preferring the latest in-process result.
 ///
 /// # Errors
-///
 /// Returns an error when the fiat request fails or its response is invalid.
 pub fn fetch() -> Result<Rates, Error> {
     let agent = agent();
-    fetch_with(|url| get(&agent, url), load_cached)
+    fetch_with(|url| get(&agent, url), load_cached, &LATEST_FETCH)
 }
 
-/// Fetches provider responses with `get` and fills missing crypto quotes with `cached`.
+/// Fetches provider responses with `get` and records the result in `latest`.
+/// If crypto fails, keeps quotes and their timestamp from `latest`, or from
+/// `cached` if no in-process result exists.
 ///
 /// # Errors
-///
 /// Returns an error when the fiat request fails or its response is invalid.
 fn fetch_with(
     mut get: impl FnMut(&str) -> Result<String, Error>,
     cached: impl FnOnce() -> Option<Rates>,
+    latest: &Mutex<Option<Rates>>,
 ) -> Result<Rates, Error> {
     let fiat = parse_fiat(&get(FIAT_URL)?)?;
     let crypto_url = format!("{CRYPTO_URL}?ids={}&vs_currencies=usd", parse::crypto_ids());
-    let mut crypto = get(&crypto_url)
-        .map(|body| parse_crypto(&body))
-        .unwrap_or_default();
-    if crypto.len() < CRYPTO_COINS.len()
-        && let Some(cached) = cached()
-    {
-        for (_, ticker) in CRYPTO_COINS {
-            if let Some(&rate) = cached.per_usd.get(*ticker)
-                && parse::usable(rate)
-            {
-                crypto.entry((*ticker).to_owned()).or_insert(rate);
-            }
+    let crypto = get(&crypto_url).and_then(|body| parse_crypto(&body));
+    let needs_disk = crypto.is_err()
+        && latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none();
+    let disk = if needs_disk { cached() } else { None };
+
+    let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+    let rates = match crypto {
+        Ok(quotes) => merge(fiat, quotes, Some(Utc::now())),
+        Err(_) => {
+            let previous = latest.as_ref().or(disk.as_ref());
+            let quotes = CRYPTO_COINS
+                .iter()
+                .filter_map(|(_, ticker)| {
+                    let &rate = previous?.per_usd.get(*ticker)?;
+                    parse::usable(rate).then(|| ((*ticker).to_owned(), rate))
+                })
+                .collect();
+            merge(fiat, quotes, previous.and_then(|rates| rates.fetched_at))
         }
-    }
-    Ok(merge(fiat, crypto, Some(Utc::now())))
+    };
+    *latest = Some(rates.clone());
+    Ok(rates)
 }
 
 /// Creates the HTTP agent with Numero's user agent and one deadline per request.

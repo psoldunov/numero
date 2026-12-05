@@ -53,7 +53,7 @@ fn fiat_malformed_json_is_parse_error() {
 /// Checks that crypto prices become units per USD and invalid or missing quotes are skipped.
 #[test]
 fn crypto_inverts_prices_and_skips_missing_and_zero() {
-    let crypto = parse_crypto(CRYPTO_OK);
+    let crypto = parse_crypto(CRYPTO_OK).unwrap();
     assert_eq!(crypto["BTC"], 1.0 / 50000.0);
     assert_eq!(crypto["ETH"], 1.0 / 2000.0);
     assert!(!crypto.contains_key("DOGE"), "zero price");
@@ -62,10 +62,10 @@ fn crypto_inverts_prices_and_skips_missing_and_zero() {
     assert_eq!(crypto.len(), 2);
 }
 
-/// Checks that malformed crypto JSON yields no usable quotes.
+/// Checks that malformed crypto JSON yields a parse error.
 #[test]
-fn crypto_malformed_json_is_empty() {
-    assert!(parse_crypto("not json").is_empty());
+fn crypto_malformed_json_is_parse_error() {
+    assert!(matches!(parse_crypto("not json"), Err(Error::Parse(_))));
 }
 
 /// Checks that the configured coin IDs and tickers are unique.
@@ -187,21 +187,20 @@ fn overflowing_crypto_reciprocal_leaves_a_readable_fiat_cache() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rates.json");
     let fiat = HashMap::from([("EUR".to_owned(), 0.86)]);
-    let crypto = parse_crypto(r#"{"bitcoin":{"usd":1e-310}}"#);
+    let crypto = parse_crypto(r#"{"bitcoin":{"usd":1e-310}}"#).unwrap();
     save_cache_to(&path, &merge(fiat, crypto, None)).unwrap();
     let cached = load_cached_from(&path).unwrap();
     assert_eq!(cached.per_usd["EUR"], 0.86);
     assert!(!cached.per_usd.contains_key("BTC"));
 }
 
-/// Checks that a fresh fiat download updates the timestamp and preserves cached crypto on failure.
+/// Checks that a crypto outage keeps the cached quotes and their timestamp.
 #[test]
-fn refresh_uses_download_time_and_keeps_crypto_during_an_outage() {
+fn crypto_outage_keeps_cached_quotes_and_timestamp() {
     let cached = Rates {
         per_usd: HashMap::from([("BTC".into(), 0.00002), ("EUR".into(), 0.7)]),
         fetched_at: Some(ts(1)),
     };
-    let started = Utc::now();
     let rates = fetch_with(
         |url| {
             if url == FIAT_URL {
@@ -211,17 +210,36 @@ fn refresh_uses_download_time_and_keeps_crypto_during_an_outage() {
             }
         },
         || Some(cached),
+        &Mutex::new(None),
     )
     .unwrap();
-    assert!(rates.fetched_at.unwrap() >= started);
-    assert!(!is_stale(&rates, Utc::now()));
+    assert_eq!(rates.fetched_at, Some(ts(1)));
+    assert!(is_stale(&rates, Utc::now()));
     assert_eq!(rates.per_usd["EUR"], 0.86);
     assert_eq!(rates.per_usd["BTC"], 0.00002);
 }
 
-/// Checks that valid fresh quotes replace old values and omitted coins keep their cached quotes.
+/// Checks that a malformed crypto response retains the stale disk quote for retry.
 #[test]
-fn crypto_refresh_keeps_omitted_coins_and_replaces_new_quotes() {
+fn malformed_crypto_response_keeps_cached_quote_and_timestamp() {
+    let rates = fetch_with(
+        |url| Ok(if url == FIAT_URL { FIAT_OK } else { "<html>" }.into()),
+        || {
+            Some(Rates {
+                per_usd: HashMap::from([("BTC".into(), 0.00002)]),
+                fetched_at: Some(ts(1)),
+            })
+        },
+        &Mutex::new(None),
+    )
+    .unwrap();
+    assert_eq!(rates.per_usd["BTC"], 0.00002);
+    assert_eq!(rates.fetched_at, Some(ts(1)));
+}
+
+/// Checks that a successful crypto response replaces its quotes and drops omitted coins.
+#[test]
+fn successful_crypto_refresh_drops_omitted_coins() {
     let cached = Rates {
         per_usd: HashMap::from([("BTC".into(), 0.1), ("LTC".into(), 0.2)]),
         fetched_at: None,
@@ -229,10 +247,64 @@ fn crypto_refresh_keeps_omitted_coins_and_replaces_new_quotes() {
     let rates = fetch_with(
         |url| Ok(if url == FIAT_URL { FIAT_OK } else { CRYPTO_OK }.into()),
         || Some(cached),
+        &Mutex::new(None),
     )
     .unwrap();
     assert_eq!(rates.per_usd["BTC"], 0.00002);
-    assert_eq!(rates.per_usd["LTC"], 0.2);
+    assert!(!rates.per_usd.contains_key("LTC"));
+    assert!(!is_stale(&rates, Utc::now()));
+}
+
+/// Checks that an empty quote object clears old crypto without making the refresh stale.
+#[test]
+fn empty_crypto_response_drops_all_cached_coins() {
+    let rates = fetch_with(
+        |url| Ok(if url == FIAT_URL { FIAT_OK } else { "{}" }.into()),
+        || {
+            Some(Rates {
+                per_usd: HashMap::from([("BTC".into(), 0.00002)]),
+                fetched_at: Some(ts(1)),
+            })
+        },
+        &Mutex::new(None),
+    )
+    .unwrap();
+    assert!(!rates.per_usd.contains_key("BTC"));
+    assert!(!is_stale(&rates, Utc::now()));
+}
+
+/// Checks that an outage after a refresh keeps the in-memory quotes ahead of stale disk quotes.
+#[test]
+fn crypto_outage_prefers_last_fetch_over_disk() {
+    let latest = Mutex::new(None);
+    let fresh = fetch_with(
+        |url| Ok(if url == FIAT_URL { FIAT_OK } else { CRYPTO_OK }.into()),
+        || None,
+        &latest,
+    )
+    .unwrap();
+
+    let rates = fetch_with(
+        |url| {
+            if url == FIAT_URL {
+                Ok(FIAT_OK.replace("0.86", "0.91"))
+            } else {
+                Err(Error::Network("429".into()))
+            }
+        },
+        || {
+            Some(Rates {
+                per_usd: HashMap::from([("BTC".into(), 0.1), ("LTC".into(), 0.2)]),
+                fetched_at: Some(ts(1)),
+            })
+        },
+        &latest,
+    )
+    .unwrap();
+    assert_eq!(rates.per_usd["BTC"], 0.00002);
+    assert_eq!(rates.per_usd["EUR"], 0.91);
+    assert!(!rates.per_usd.contains_key("LTC"));
+    assert_eq!(rates.fetched_at, fresh.fetched_at);
 }
 
 /// Checks that concurrent writes leave one complete cache version and no temporary files.
