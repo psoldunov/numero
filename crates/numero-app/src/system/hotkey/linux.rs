@@ -38,23 +38,32 @@ impl std::fmt::Debug for Binding {
 }
 
 impl Binding {
-    /// Asks the desktop for `hotkey` and sends [`Event::Toggle`] on every
-    /// press.
-    pub(in crate::system) fn bind(hotkey: Hotkey, events: Sender<Event>, cx: &App) -> Self {
+    /// Asks the desktop for `hotkey` and sends [`Event::Toggle`] to `events`
+    /// on every press. `previous`, the shortcut bound before, stays bound
+    /// until the desktop has bound the new one, and for good if it won't.
+    /// Returns the binding that holds both until then.
+    pub(in crate::system) fn bind(
+        hotkey: Hotkey,
+        previous: Option<Self>,
+        events: Sender<Event>,
+        cx: &App,
+    ) -> Option<Self> {
         let task = cx.background_spawn(async move {
-            match hold(hotkey, &events).await {
-                Ok(()) => {}
-                Err(reason) => {
-                    tracing::warn!(%reason, keys = hotkey.xdg_trigger(), "couldn't bind the global shortcut");
-                }
+            let mut previous = previous;
+            if let Err(reason) = hold(hotkey, &events, &mut previous).await {
+                tracing::warn!(%reason, keys = hotkey.xdg_trigger(), "couldn't bind the global shortcut");
+            }
+            if previous.is_some() {
+                std::future::pending::<()>().await;
             }
         });
-        Self { _task: task }
+        Some(Self { _task: task })
     }
 }
 
 /// Binds `hotkey` and forwards its presses to `events` until the portal
-/// stops sending them or nobody listens.
+/// stops sending them or nobody listens. Once the desktop has bound it,
+/// `previous` is dropped, which unbinds the shortcut before.
 ///
 /// It binds on a connection of its own rather than ashpd's shared one, so
 /// the app id is registered before anything else is asked on it. An app
@@ -68,7 +77,11 @@ impl Binding {
 ///
 /// Why the shortcut couldn't be bound, or that the desktop stopped
 /// reporting its presses.
-async fn hold(hotkey: Hotkey, events: &Sender<Event>) -> Result<(), String> {
+async fn hold(
+    hotkey: Hotkey,
+    events: &Sender<Event>,
+    previous: &mut Option<Binding>,
+) -> Result<(), String> {
     let connection = zbus::Connection::session()
         .await
         .map_err(|error| format!("the session bus can't be reached ({error})"))?;
@@ -107,6 +120,7 @@ async fn hold(hotkey: Hotkey, events: &Sender<Event>) -> Result<(), String> {
     else {
         return Err("the desktop bound no shortcut".to_owned());
     };
+    drop(previous.take());
     tracing::info!(
         asked = %trigger,
         keys = shortcut.trigger_description(),

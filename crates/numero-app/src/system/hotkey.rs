@@ -6,6 +6,9 @@
 //! the keys; macOS registers it with Carbon's `RegisterEventHotKey` through
 //! `global-hotkey`, which needs no Accessibility permission. Numi ships no
 //! shortcut, and neither does Numero (`docs/numi-spec.md` §12.4).
+//!
+//! [`Hotkey::parse`] is the one rule for what may be a global shortcut: the
+//! recorder takes nothing it refuses.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -114,7 +117,14 @@ pub(crate) struct Hotkey {
 impl Hotkey {
     /// Reads a GPUI keystroke, such as `ctrl-alt-space` or `cmd-shift-=`.
     /// Modifiers come in any order and any case; `secondary` is ⌘ on macOS
-    /// and Ctrl elsewhere, as in GPUI's key bindings.
+    /// and Ctrl elsewhere, as in GPUI's key bindings. Returns the shortcut.
+    ///
+    /// # Errors
+    ///
+    /// Why the keystroke can't be a global shortcut: it names no key or one
+    /// that can't be registered, a modifier is unknown, or a key other than
+    /// F1 to F20 comes without Ctrl, Alt or the platform key, which would
+    /// take it from every app.
     pub(crate) fn parse(keystroke: &str) -> Result<Self, String> {
         let keystroke = keystroke.trim();
         let (held, key) = split_key(keystroke)
@@ -134,10 +144,12 @@ impl Hotkey {
                 other => return Err(format!("{other:?} isn't a modifier")),
             }
         }
-        Ok(Self {
-            modifiers,
-            key: parse_key(key)?,
-        })
+        let key = parse_key(key)?;
+        let chorded = modifiers.control || modifiers.alt || modifiers.platform;
+        if !(chorded || matches!(key, Key::Function(_))) {
+            return Err(format!("{keystroke:?} needs Ctrl, Alt or the platform key"));
+        }
+        Ok(Self { modifiers, key })
     }
 
     /// The shortcut in the XDG shortcuts notation the portal takes:
@@ -311,7 +323,7 @@ mod tests {
         let hotkey = parsed("ctrl--");
         assert!(hotkey.modifiers.control);
         assert_eq!(hotkey.key, Key::Named(Named::Minus));
-        assert_eq!(parsed("-").key, Key::Named(Named::Minus));
+        assert_eq!(parsed("ctrl-alt--").key, Key::Named(Named::Minus));
     }
 
     #[test]

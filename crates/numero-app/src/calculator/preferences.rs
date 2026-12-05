@@ -64,7 +64,7 @@ impl Calculator {
         let new = self.settings.clone();
         // After the change is over, so the system's side may reach the
         // window this change came from.
-        cx.defer(move |cx| crate::system::settings_changed(&old, &new, cx));
+        cx.defer(move |cx| crate::system::settings_changed(&new, cx));
         self.evaluate(cx);
     }
 
