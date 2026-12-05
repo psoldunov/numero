@@ -246,6 +246,7 @@ impl Engine {
 mod tests {
     use super::*;
 
+    /// Checks that a failed locale change preserves the engine and its extensions.
     #[test]
     fn failed_unit_replay_keeps_the_original_engine() {
         let mut engine = Engine::default();

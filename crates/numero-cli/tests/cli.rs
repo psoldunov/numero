@@ -23,6 +23,7 @@ fn run(args: &[&str], env: &[(&str, &str)], input: &str) -> Output {
     child.wait_with_output().expect("wait for numero")
 }
 
+/// Prints help to stdout and succeeds for both help flags.
 #[test]
 fn help_succeeds_on_stdout() {
     for flag in ["-h", "--help"] {
@@ -33,6 +34,7 @@ fn help_succeeds_on_stdout() {
     }
 }
 
+/// Evaluates CRLF input and prints the lines without carriage returns.
 #[test]
 fn carriage_returns_do_not_affect_output() {
     let output = run(&["--no-extensions"], &[], "1+1\r\n2\r\n");
@@ -43,6 +45,7 @@ fn carriage_returns_do_not_affect_output() {
     );
 }
 
+/// Skips an empty LC_ALL and uses the phrase table selected by LC_MESSAGES.
 #[test]
 fn the_first_nonempty_locale_is_used() {
     let output = run(
@@ -138,6 +141,7 @@ fn result_columns_align_by_terminal_width() {
     );
 }
 
+/// Uses the zone named by TZ even when it begins with a colon.
 #[test]
 fn colon_prefixed_tz_overrides_the_system_zone() {
     let output = run(
@@ -149,6 +153,7 @@ fn colon_prefixed_tz_overrides_the_system_zone() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("│ 1/1/70, 9:00 AM"));
 }
 
+/// Exits successfully without an error message when the stdout reader closes.
 #[test]
 fn closed_stdout_is_successful() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_numero"))

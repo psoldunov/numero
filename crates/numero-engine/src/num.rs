@@ -392,12 +392,14 @@ fn big_powi(base: Big, exponent: i64) -> Option<Big> {
 mod tests {
     use super::*;
 
+    /// Checks that adding two finite decimals produces the exact decimal sum.
     #[test]
     fn decimal_sums_are_exact() {
         let sum = Num::exact("0.1").add(Num::exact("0.2"));
         assert_eq!(sum, Num::exact("0.3"));
     }
 
+    /// Checks exact arithmetic beyond the small decimal coefficient limit.
     #[test]
     fn overflow_moves_to_38_digit_decimals() {
         let big = Num::exact("1e27").mul(Num::exact("1e27"));
@@ -408,6 +410,7 @@ mod tests {
         assert_eq!(power.to_f64(), 1e38);
     }
 
+    /// Checks that integer powers preserve their exact decimal result.
     #[test]
     fn integer_powers_stay_exact() {
         assert_eq!(Num::int(2).pow(Num::int(10)), Num::int(1024));
@@ -415,6 +418,7 @@ mod tests {
         assert!(!Num::int(2).pow(Num::exact("0.5")).is_integer());
     }
 
+    /// Checks that zero divisors yield no numeric result.
     #[test]
     fn division_by_zero_is_none() {
         assert_eq!(Num::ONE.div(Num::ZERO), None);

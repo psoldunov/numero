@@ -690,11 +690,13 @@ fn thousand_lines_evaluate_quickly() {
     assert!(elapsed.as_millis() < budget, "1,000 lines took {elapsed:?}");
 }
 
+/// Checks that a duration beyond Chrono's range produces a line error.
 #[test]
 fn audit_duration_beyond_chrono_limit_is_a_line_error() {
     check(&[("today + 1e16", "ERR")]);
 }
 
+/// Checks that a converted Unix time with an out-of-range wall date produces a line error.
 #[test]
 fn audit_local_date_beyond_chrono_limit_is_a_line_error() {
     let tokyo = numero_engine::EvalContext {
@@ -705,6 +707,7 @@ fn audit_local_date_beyond_chrono_limit_is_a_line_error() {
     assert_eq!(shown(&results[0]), "ERR");
 }
 
+/// Checks that clocks in Berlin's skipped hour move forward by one hour.
 #[test]
 fn audit_clock_moves_forward_through_dst_gap() {
     let berlin = numero_engine::EvalContext {
@@ -716,6 +719,7 @@ fn audit_clock_moves_forward_through_dst_gap() {
     assert_eq!(shown(&results[1]), "3:30 AM");
 }
 
+/// Checks that a skipped clock time advances by Lord Howe's half-hour offset change.
 #[test]
 fn audit_clock_uses_actual_dst_gap_length() {
     let lord_howe = numero_engine::EvalContext {
@@ -726,11 +730,13 @@ fn audit_clock_uses_actual_dst_gap_length() {
     assert_eq!(shown(&results[0]), "2:45 AM");
 }
 
+/// Checks that the minimum signed 64-bit exponent can be evaluated.
 #[test]
 fn audit_minimum_i64_exponent_is_evaluated() {
     check(&[("2 ^ (-9223372036854775808)", "0")]);
 }
 
+/// Checks the precision and range of products, quotients, powers, and unit conversions.
 #[test]
 fn audit_wide_decimal_arithmetic() {
     check(&[
@@ -753,6 +759,7 @@ fn audit_wide_decimal_arithmetic() {
     ]);
 }
 
+/// Checks that non-finite arithmetic or conversions cannot produce a displayed result.
 #[test]
 fn audit_nonfinite_results_are_line_errors() {
     check(&[("1e200 * 1e200", "ERR"), ("1e308 km in mm", "ERR")]);
@@ -760,11 +767,13 @@ fn audit_nonfinite_results_are_line_errors() {
     assert_eq!(result.grand_total, None);
 }
 
+/// Checks that factorial rejects a negative integer and evaluates a negative fraction.
 #[test]
 fn audit_factorial_rejects_negative_integer_poles() {
     check(&[("fact(-2)", "ERR"), ("fact(-0.5)", "1.77")]);
 }
 
+/// Checks midpoint rounding, scientific exponent carry, and negative zero display.
 #[test]
 fn audit_scientific_rounding_is_half_up() {
     check(&[
@@ -775,6 +784,7 @@ fn audit_scientific_rounding_is_half_up() {
     ]);
 }
 
+/// Checks that overflowing radix literals invalidate the line without dropping the token.
 #[test]
 fn overflowing_radix_literals_have_no_result() {
     let binary = format!("0b1{} in decimal", "0".repeat(127));
@@ -811,7 +821,7 @@ fn root_with_one_argument_restarts_the_grand_total() {
 #[test]
 fn context_now_outside_the_local_date_range_is_a_line_error() {
     let context = numero_engine::EvalContext {
-        now: chrono::DateTime::MAX_UTC,
+        now: chrono::DateTime::<chrono::Utc>::MAX_UTC,
         local_tz: chrono_tz::Asia::Tokyo,
     };
     for expr in ["today", "tomorrow", "5 oct", "2:30 am", "2:30"] {
@@ -819,8 +829,8 @@ fn context_now_outside_the_local_date_range_is_a_line_error() {
         assert_eq!(shown(&lines[0]), "ERR", "{expr}");
     }
     for (now, expr) in [
-        (chrono::DateTime::MAX_UTC, "tomorrow"),
-        (chrono::DateTime::MIN_UTC, "yesterday"),
+        (chrono::DateTime::<chrono::Utc>::MAX_UTC, "tomorrow"),
+        (chrono::DateTime::<chrono::Utc>::MIN_UTC, "yesterday"),
     ] {
         let context = numero_engine::EvalContext {
             now,

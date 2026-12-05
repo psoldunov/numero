@@ -5,6 +5,7 @@ mod common;
 use common::{check, check_with, ctx, engine, shown};
 use numero_engine::{Config, Engine};
 
+/// Checks that overly deep or long expressions do not affect the next line.
 #[test]
 fn overcomplex_expressions_leave_the_next_line_evaluable() {
     let engine = engine();
@@ -21,6 +22,7 @@ fn overcomplex_expressions_leave_the_next_line_evaluable() {
     }
 }
 
+/// Checks that long shallow sequences and ordinary sums fit the expression limits.
 #[test]
 fn depth_limits_allow_wide_expressions() {
     let shallow = format!("(1;{}1)", "1;".repeat(300));
@@ -48,6 +50,7 @@ fn five_thousand_addends_fit_on_a_two_mib_stack() {
         .expect("evaluate long sum");
 }
 
+/// Checks that the configured decimal separator can start a fractional literal.
 #[test]
 fn a_leading_decimal_point_uses_the_configured_separator() {
     let engine = Engine::new(Config {
@@ -57,6 +60,7 @@ fn a_leading_decimal_point_uses_the_configured_separator() {
     check_with(&engine, &[(",5 + 1", "1,5")]);
 }
 
+/// Checks that scientific literals accept recognized unit suffixes.
 #[test]
 fn scientific_literals_take_unit_suffixes() {
     check(&[
@@ -67,6 +71,7 @@ fn scientific_literals_take_unit_suffixes() {
     ]);
 }
 
+/// Checks token boundaries for adjacent numbers, units, currencies, and functions.
 #[test]
 fn glued_prefixes_keep_the_longest_phrase() {
     check(&[
@@ -78,6 +83,7 @@ fn glued_prefixes_keep_the_longest_phrase() {
     ]);
 }
 
+/// Checks matching of names containing Turkish dotted I and Greek sigma.
 #[test]
 fn variables_match_expanding_lowercase_and_sigma() {
     check(&[
@@ -87,6 +93,7 @@ fn variables_match_expanding_lowercase_and_sigma() {
     ]);
 }
 
+/// Checks that changing PPI preserves the basis of an assigned em size.
 #[test]
 fn assigned_em_retains_its_physical_or_pixel_basis() {
     check(&[
@@ -96,6 +103,7 @@ fn assigned_em_retains_its_physical_or_pixel_basis() {
     ]);
 }
 
+/// Checks that invalid PPI assignments leave both the setting and conversions intact.
 #[test]
 fn invalid_ppi_keeps_the_previous_value_and_scale() {
     let engine = engine();
@@ -115,6 +123,7 @@ fn invalid_ppi_keeps_the_previous_value_and_scale() {
     );
 }
 
+/// Checks that long passages of free text preserve token spans and nearby arithmetic.
 #[test]
 fn long_prose_keeps_resolution_and_highlighting() {
     let engine = engine();
@@ -124,6 +133,7 @@ fn long_prose_keeps_resolution_and_highlighting() {
     assert_eq!(lines[0].spans.len(), 20_003);
 }
 
+/// Checks that block totals and averages track CSS changes and block boundaries.
 #[test]
 fn block_aggregates_follow_css_changes_and_empty_lines() {
     check(&[

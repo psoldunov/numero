@@ -200,6 +200,7 @@ pub fn locale_for_language(tag: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    /// Checks POSIX and BCP-47 tags against the shipped phrase-table IDs.
     #[test]
     fn language_tags_select_shipped_locales() {
         for (tag, id) in [

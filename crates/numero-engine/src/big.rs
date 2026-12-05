@@ -462,6 +462,7 @@ mod tests {
         Big::parse(text).expect("literal")
     }
 
+    /// Checks that parsed integers beyond the small decimal range retain their low digits.
     #[test]
     fn long_literals_stay_exact() {
         let n = big("123456789012345678901234567890");
@@ -473,6 +474,7 @@ mod tests {
         );
     }
 
+    /// Checks precision and rounding when multiplying or dividing wide decimals.
     #[test]
     fn products_and_quotients_round_to_38_digits() {
         let nines = big("99999999999999999999999999999");
@@ -497,6 +499,7 @@ mod tests {
         );
     }
 
+    /// Checks the quotient and remainder of wide integer division by a small divisor.
     #[test]
     fn wide_division_by_small_numbers() {
         let w = Wide::product(u128::MAX, 10);
@@ -504,6 +507,7 @@ mod tests {
         assert_eq!((q, r), (Wide::from(u128::MAX), 0));
     }
 
+    /// Checks conversion to and from the small decimal type.
     #[test]
     fn decimals_round_trip() {
         let d = Decimal::new(-12345, 2);

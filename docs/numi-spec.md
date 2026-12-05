@@ -319,6 +319,11 @@ Unit rules [oracle] (the earlier reading, "left unit wins", was wrong):
 - Hex `0xFF` (either case), binary `0b1010`, octal `0o17`; the value is the integer. The result keeps its numeral system (`nsystem`), so `0xFF + 1` prints in hex [inf from how attributes propagate].
 - Scientific: `1.5e3`, `2E-4`, `1 000e3`.
 
+The Numero CLI chooses numeric separators from the first nonempty value of
+`LC_ALL`, `LC_NUMERIC`, and `LANG`. It reads the platform's locale data when
+available and uses built-in defaults otherwise. Phrase lookup uses
+`LC_MESSAGES` in place of `LC_NUMERIC`.
+
 ### 4.2 Output representation (`in hex` etc.)
 
 - `<expr> in hex | binary | bin | octal | decimal | dec | sci | scientific | exp | exponent | exponential` sets `nsystem` to `hex`, `bin`, `oct`, nothing (decimal), or `sci` [obs: `FUN_000a1680`].

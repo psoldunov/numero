@@ -260,6 +260,7 @@ mod tests {
 
     use super::*;
 
+    /// Preserves the original bytes of a Unix path that is not valid UTF-8.
     #[test]
     fn non_utf8_paths_keep_their_bytes() {
         let path = OsString::from_vec(b"calculation-\xff.txt".to_vec());

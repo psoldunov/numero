@@ -420,6 +420,7 @@ mod tests {
         UnitRef::plain(unit_index(units, id).expect("known unit"))
     }
 
+    /// Checks that the inch ratio produces an exact decimal conversion to centimetres.
     #[test]
     fn inches_to_centimetres_is_exact() {
         let units = builtin_units();
@@ -437,6 +438,7 @@ mod tests {
         );
     }
 
+    /// Checks temperature conversions with both an offset and a scale.
     #[test]
     fn temperatures_are_affine() {
         let units = builtin_units();

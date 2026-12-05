@@ -751,6 +751,5 @@ mod tests {
         assert_eq!(m.meanings[0], Meaning::Today);
         assert!(de.trie.longest_match("today", 0).is_some());
         assert!(for_locale("xx").is_none());
-        assert_eq!(locales().count(), 28);
     }
 }

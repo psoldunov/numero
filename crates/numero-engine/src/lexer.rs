@@ -614,6 +614,7 @@ mod tests {
         Tok::Num(Num::exact(text), NumFmt::Decimal)
     }
 
+    /// Checks that accepted digit separators produce the same number token.
     #[test]
     fn numbers_group_with_spaces_underscores_and_commas() {
         assert_eq!(kinds("1,000.5"), vec![num("1000.5")]);
@@ -622,6 +623,7 @@ mod tests {
         assert_eq!(kinds("5, "), vec![num("5"), Tok::Sep]);
     }
 
+    /// Checks that radix and scientific literals carry their output format.
     #[test]
     fn literals_keep_their_numeral_system() {
         assert_eq!(
@@ -631,6 +633,7 @@ mod tests {
         assert_eq!(kinds("0xFF"), vec![Tok::Num(Num::int(255), NumFmt::Hex)]);
     }
 
+    /// Checks that a glued `x` acts as multiplication between numbers.
     #[test]
     fn x_multiplies_between_numbers_only() {
         assert_eq!(kinds("3x4")[1], Tok::Sym(Sym::Times));
@@ -638,6 +641,7 @@ mod tests {
         assert_eq!(kinds("x 4")[0], Tok::Ident);
     }
 
+    /// Checks that a clock token can carry a separate AM or PM token.
     #[test]
     fn clock_times_and_meridiem() {
         assert_eq!(kinds("2:30 pm")[1], Tok::Meridiem(true));
@@ -649,11 +653,13 @@ mod tests {
         assert_eq!(kinds("UTC+3")[1], Tok::Sym(Sym::Plus));
     }
 
+    /// Checks that an additional decimal point terminates the current literal.
     #[test]
     fn a_second_decimal_point_ends_the_number() {
         assert_eq!(kinds("1.5.5"), vec![num("1.5"), num(".5")]);
     }
 
+    /// Checks case-insensitive variable matches that span multiple words.
     #[test]
     fn variables_ignore_case_and_may_hold_spaces() {
         let vars = ["total cost".to_string(), "in".to_string()];
@@ -668,12 +674,14 @@ mod tests {
         assert_eq!(toks("total costs")[0], Tok::Phrase(vec![Meaning::Sum]));
     }
 
+    /// Checks that a function name can end directly before its numeric operand.
     #[test]
     fn function_names_glue_to_digits() {
         assert!(matches!(&kinds("log2(8)")[0], Tok::Phrase(m) if matches!(m[0], Meaning::Func(_))));
         assert_eq!(kinds("log2(8)")[1], num("2"));
     }
 
+    /// Checks that token ranges appear in source order without overlap.
     #[test]
     fn spans_are_ordered_and_disjoint() {
         let line = "$9 for coffee + 5 km in miles // note";

@@ -187,6 +187,7 @@ fn dates_cross_as_unix_seconds() {
     assert_eq!(shown(&results[0]), "3:00 PM");
 }
 
+/// Checks that English prefixed units keep their canonical IDs after a locale switch.
 #[test]
 fn english_prefixed_units_keep_their_ids_in_russian() {
     let mut engine = engine();
@@ -221,6 +222,7 @@ fn english_prefixed_units_keep_their_ids_in_russian() {
     );
 }
 
+/// Checks that a registered unit ID can end with a digit without becoming a powered unit.
 #[test]
 fn exact_extension_ids_win_over_power_suffixes() {
     let mut engine = engine();
@@ -240,6 +242,7 @@ fn exact_extension_ids_win_over_power_suffixes() {
     );
 }
 
+/// Checks that duplicate unit registrations preserve the first definition.
 #[test]
 fn duplicate_extension_unit_ids_leave_the_original_unit_intact() {
     let mut engine = engine();
