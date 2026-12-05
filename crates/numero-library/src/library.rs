@@ -11,11 +11,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::Entry;
 use crate::files;
 use crate::id::CalculationId;
 use crate::migrate;
 use crate::state;
-use crate::{Entry, title};
 
 /// The calculations in one folder.
 ///
@@ -139,16 +139,21 @@ impl Library {
         self.order
             .iter()
             .filter_map(|id| {
-                let (text, _) = files::read(&self.folder.join(id.as_str()))
+                self.entry(id)
                     .inspect_err(|error| tracing::warn!(%error, %id, "couldn't read a calculation"))
-                    .ok()?;
-                Some(Entry {
-                    id: id.clone(),
-                    title: title(&text),
-                    text,
-                })
+                    .ok()
             })
             .collect()
+    }
+
+    /// The calculation `id` as the list shows it, read from disk. Unlike
+    /// [`Library::load`] it leaves what the library knows of the file alone.
+    ///
+    /// # Errors
+    /// Returns an error when the calculation is missing or cannot be read as UTF-8.
+    pub fn entry(&self, id: &CalculationId) -> io::Result<Entry> {
+        let (text, _) = files::read(&self.folder.join(id.as_str()))?;
+        Ok(Entry::new(id.clone(), text))
     }
 
     /// Returns the calculation IDs in list order, newest first.

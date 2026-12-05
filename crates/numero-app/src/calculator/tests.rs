@@ -332,6 +332,29 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
     assert_eq!(copied.as_deref(), Some("25"));
 }
 
+#[gpui::test]
+fn only_the_results_in_view_are_built(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    type_document(&view, &["1"; 500].join("\n"), cx);
+    let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
+    let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
+    let scroll_to = |line: f32, cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            editor.set_scroll_offset(point(px(0.), -line_height * line), cx);
+        });
+        draw(cx);
+        draw(cx);
+    };
+
+    scroll_to(0., cx);
+    assert!(cx.debug_bounds("result-0").is_some());
+    assert!(cx.debug_bounds("result-400").is_none());
+
+    scroll_to(400., cx);
+    assert!(cx.debug_bounds("result-400").is_some());
+    assert!(cx.debug_bounds("result-0").is_none());
+}
+
 mod app_run;
 mod commands;
 mod exporting;

@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 
 use common::{Setup, id, ids};
-use numero_library::{Library, title};
+use numero_library::{Entry, Library, title};
 
 const WELCOME: &str = "# Sample\n8 / (45 - 20%)";
 
@@ -93,10 +93,11 @@ fn search_ignores_case_and_an_empty_query_matches_all() {
     library.create("Groceries\n$40").unwrap();
 
     let matching = |query: &str| -> Vec<String> {
+        let needle = Entry::needle(query);
         library
             .entries()
             .into_iter()
-            .filter(|entry| entry.matches(query))
+            .filter(|entry| entry.matches(&needle))
             .map(|entry| entry.id.to_string())
             .collect()
     };

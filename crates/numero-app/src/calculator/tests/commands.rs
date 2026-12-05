@@ -3,7 +3,7 @@
 use gpui::{Entity, TestAppContext, VisualTestContext, px};
 
 use super::{draw, kept_in, library_in, open, text, type_document, with_view};
-use crate::calculator::exporting::{IMPORT_LIMIT, read_text_file};
+use crate::calculator::exporting::{FILE_LIMIT, read_text_file};
 use crate::calculator::{Calculator, Sources};
 use crate::menus::samples::SAMPLES;
 use crate::menus::{CopyAll, DeleteAll, NewCalculation, OpenSample, SurroundWithParentheses};
@@ -138,7 +138,7 @@ fn importing_a_text_file_makes_a_new_calculation(cx: &mut TestAppContext) {
     std::fs::write(&file, "# Budget\r\n1200 + 300").unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));
 
-    let imported = read_text_file(&file, IMPORT_LIMIT).unwrap();
+    let imported = read_text_file(&file, FILE_LIMIT).unwrap();
     with_view(&view, cx, |calculator, window, cx| {
         calculator.open_new_with(&imported, window, cx);
     });
@@ -158,7 +158,7 @@ fn import_refuses_what_isnt_text() {
     let file = dir.path().join("picture.png");
     std::fs::write(&file, [0x89, b'P', b'N', b'G', 0, 0xff]).unwrap();
     assert!(
-        read_text_file(&file, IMPORT_LIMIT)
+        read_text_file(&file, FILE_LIMIT)
             .unwrap_err()
             .contains("isn't a text file")
     );
@@ -170,6 +170,7 @@ fn only_a_regular_file_within_the_limit_is_read() {
     let file = dir.path().join("sum.txt");
     std::fs::write(&file, "1 + 1").unwrap();
     assert_eq!(read_text_file(&file, 5).unwrap(), "1 + 1");
+    assert!(read_text_file(&dir.path().join("missing"), 5).is_err());
     assert!(read_text_file(&file, 4).unwrap_err().contains("too large"));
 
     let pipe = dir.path().join("pipe.txt");

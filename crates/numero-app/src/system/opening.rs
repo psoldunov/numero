@@ -20,10 +20,6 @@ use serde::{Deserialize, Serialize};
 /// The scheme, without its colon.
 pub(crate) const SCHEME: &str = "numero";
 
-/// The largest file opened as a calculation: Numi's calculations are a few
-/// lines; anything this big is not one.
-const MAX_FILE_BYTES: u64 = 4 << 20;
-
 /// The longest text a link may carry.
 const MAX_TEXT_BYTES: usize = 1 << 20;
 
@@ -203,20 +199,8 @@ pub(crate) fn from_args(args: impl IntoIterator<Item = OsString>, cwd: &Path) ->
         .collect()
 }
 
-/// The text of the file at `path`, to open as a calculation, read as Import
-/// reads one but up to [`MAX_FILE_BYTES`].
-///
-/// # Errors
-///
-/// As [`crate::calculator::read_text_file`].
-pub(crate) fn read_calculation(path: &Path) -> Result<String, String> {
-    crate::calculator::read_text_file(path, MAX_FILE_BYTES)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     /// `url` parsed as a link.
@@ -342,21 +326,5 @@ mod tests {
             })
             .is_valid()
         );
-    }
-
-    #[test]
-    fn a_text_file_reads_as_a_calculation_and_anything_else_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let text = dir.path().join("a.numi");
-        fs::write(&text, "1 + 2\n").unwrap();
-        assert_eq!(read_calculation(&text).unwrap(), "1 + 2\n");
-        fs::write(&text, "1\r\n2").unwrap();
-        assert_eq!(read_calculation(&text).unwrap(), "1\n2", "as Import reads");
-
-        let binary = dir.path().join("b.numi");
-        fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
-        assert!(read_calculation(&binary).is_err());
-        assert!(read_calculation(dir.path()).is_err());
-        assert!(read_calculation(&dir.path().join("missing")).is_err());
     }
 }

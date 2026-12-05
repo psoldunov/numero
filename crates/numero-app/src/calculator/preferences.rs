@@ -5,6 +5,8 @@
 //! nothing here needs the calculator's: what does (the theme) runs once
 //! the change is over, in the calculator's window.
 
+use std::io;
+
 use gpui::{Context, Window};
 use gpui_component::{Theme, ThemeMode};
 
@@ -39,13 +41,10 @@ impl Calculator {
         self.update_settings(|settings| settings.zoom = zoom.apply(settings.zoom), cx);
     }
 
-    /// Changes the settings, keeps them in range, applies them and saves
-    /// them, then tells the rest of the app. `change` edits a copy of the
-    /// settings; `cx` is the calculator's context. A change that leaves them
-    /// equal does nothing, and a failed save is only logged.
-    ///
-    /// The rest of the app is told after the change is over, so the system's
-    /// side may reach the window this change came from.
+    /// Changes the settings, keeps them in range, saves and applies them.
+    /// `change` edits a copy of the settings; `cx` is the calculator's
+    /// context. A change that leaves them equal does nothing, and a failed
+    /// save is only logged.
     pub(crate) fn update_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
@@ -57,12 +56,32 @@ impl Calculator {
         if next == self.settings {
             return;
         }
-        let old = std::mem::replace(&mut self.settings, next);
-        if let Some(file) = &self.settings_file
-            && let Err(error) = file.save(&self.settings)
-        {
+        if let Err(error) = self.save_settings(&next) {
             tracing::error!(%error, "couldn't save the settings");
         }
+        self.apply_settings(next, cx);
+    }
+
+    /// Writes `settings` to the settings file, if they are kept.
+    ///
+    /// # Errors
+    ///
+    /// When the file or its folder can't be written.
+    pub(super) fn save_settings(&self, settings: &Settings) -> io::Result<()> {
+        self.settings_file
+            .as_ref()
+            .map_or(Ok(()), |file| file.save(settings))
+    }
+
+    /// Takes `next` as the settings, applies them and tells the rest of the
+    /// app.
+    ///
+    /// # Remarks
+    ///
+    /// The rest of the app is told after the change is over, so the system's
+    /// side may reach the window this change came from.
+    pub(super) fn apply_settings(&mut self, next: Settings, cx: &mut Context<'_, Self>) {
+        let old = std::mem::replace(&mut self.settings, next);
         self.engine.set_config(self.settings.config());
         if old.appearance != self.settings.appearance {
             self.in_window(cx, Self::apply_appearance);

@@ -74,6 +74,21 @@ impl Render for Calculator {
 }
 
 impl Calculator {
+    /// The results of the lines in view, rows `line_height` tall, kept level
+    /// with the editor. `cx` is this view's.
+    fn results_column(
+        &self,
+        line_height: Pixels,
+        cx: &mut Context<'_, Self>,
+    ) -> FollowEditorScroll {
+        let this = cx.entity();
+        FollowEditorScroll::new(self.editor.clone(), move |visible, cx| {
+            this.update(cx, |this, cx| {
+                results::column(this, visible, line_height, cx).into_any_element()
+            })
+        })
+    }
+
     /// The column of results beside the editor: `window_width` sets its
     /// width, `line_height` its rows' and `cx` this view. A wheel turned
     /// over it scrolls the editor.
@@ -95,10 +110,7 @@ impl Calculator {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.scroll_editor(event, cx);
             }))
-            .child(FollowEditorScroll::new(
-                self.editor.clone(),
-                results::column(self, line_height, cx),
-            ))
+            .child(self.results_column(line_height, cx))
             .child(divider_grip(window_width, cx))
     }
 }

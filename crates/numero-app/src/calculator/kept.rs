@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use gpui::{App, Global, Task};
-use numero_engine::{Config, Engine, Rates};
+use numero_engine::{Config, Engine, Rates, locale_for_language};
 
 use crate::library::{Library, LibraryPaths};
 use crate::rates;
@@ -21,6 +21,8 @@ pub(super) struct Kept {
     extensions: Option<Extensions>,
     /// The newest rates there are.
     rates: Option<Rates>,
+    /// The vocabulary of the system's language, besides English.
+    locale: Option<&'static str>,
     /// The extensions loading, once started.
     loading: Option<Task<()>>,
     /// The rates being kept fresh for as long as the app runs.
@@ -62,8 +64,9 @@ pub(super) fn load_extensions(dir: Option<&Path>, cx: &mut App) {
         return;
     };
     let dir = dir.to_owned();
+    let locale = kept.locale;
     let load = cx.background_executor().spawn(async move {
-        let mut engine = Engine::new(Config::default());
+        let mut engine = new_engine(Config::default(), locale);
         let log = numero_extensions::load(&dir, &mut engine).lines;
         Extensions { engine, log }
     });
@@ -83,13 +86,36 @@ pub(super) fn engine(config: Config, cx: &App) -> (Engine, Vec<String>) {
     let kept = cx.try_global::<Kept>();
     let (mut engine, log) = match kept.and_then(|kept| kept.extensions.as_ref()) {
         Some(loaded) => (loaded.engine.clone(), loaded.log.clone()),
-        None => (Engine::new(config.clone()), Vec::new()),
+        None => (
+            new_engine(config.clone(), kept.and_then(|kept| kept.locale)),
+            Vec::new(),
+        ),
     };
     engine.set_config(config);
     if let Some(rates) = kept.and_then(|kept| kept.rates.clone()) {
         engine.set_rates(rates);
     }
     (engine, log)
+}
+
+/// Has every engine built from now on take the phrases of the language
+/// `tag` names, such as `de-DE` or `pt_BR.UTF-8`, as well as English ones.
+/// English alone for `None` or a language without a vocabulary. Call it at
+/// start, before the first calculator.
+pub(crate) fn keep_language(tag: Option<&str>, cx: &mut App) {
+    cx.default_global::<Kept>().locale = tag.and_then(locale_for_language);
+}
+
+/// Returns an engine set to `config` that speaks `locale` besides English.
+/// A vocabulary that can't be set is logged, and English alone stands.
+fn new_engine(config: Config, locale: Option<&str>) -> Engine {
+    let mut engine = Engine::new(config);
+    if let Some(locale) = locale
+        && let Err(error) = engine.set_locale(locale)
+    {
+        tracing::warn!(%error, locale, "couldn't use the language's vocabulary");
+    }
+    engine
 }
 
 /// Uses the cached rates at once, and fetches fresh ones in the background

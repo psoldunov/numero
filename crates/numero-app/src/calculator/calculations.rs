@@ -1,6 +1,8 @@
 //! Keeping calculations: the open one saved a moment after each edit and
 //! again on quitting, and the list's add, open, search and delete.
 
+use std::collections::HashMap;
+use std::mem;
 use std::time::Duration;
 
 use gpui::{Context, Entity, Window};
@@ -62,6 +64,7 @@ impl Calculator {
                 if let Saved::Conflict { copy } = saved {
                     self.follow_conflict_copy(copy, cx);
                 }
+                self.list_current(cx);
                 true
             }
             Err(error) => {
@@ -84,13 +87,14 @@ impl Calculator {
             format!("Changed elsewhere: your edits are in “{}”", copy.stem()),
             cx,
         );
-        self.current = Some(copy);
-        self.refresh_open_list(cx);
+        if let Some(original) = self.current.replace(copy) {
+            self.refresh_open_list(&[original], cx);
+        }
     }
 
     /// Shows `text` as the open calculation, kept in the file `id`, in
-    /// `window`. The edits of the one shown before are forgotten: save them
-    /// first.
+    /// `window`, and in the list if it is open. The edits of the one shown
+    /// before are forgotten: save them first.
     pub(super) fn show(
         &mut self,
         id: Option<CalculationId>,
@@ -107,6 +111,7 @@ impl Calculator {
             editor.focus(window, cx);
         });
         self.evaluate(cx);
+        self.refresh_open_list(&[], cx);
     }
 
     /// Adds an empty calculation and opens it in `window`.
@@ -158,7 +163,10 @@ impl Calculator {
                 library.set_last_open(id);
                 self.show(Some(id.clone()), &text, window, cx);
             }
-            Err(error) => tracing::error!(%error, ?id, "couldn't open the calculation"),
+            Err(error) => {
+                tracing::error!(%error, ?id, "couldn't open the calculation");
+                self.show_notice("Couldn't open the calculation", cx);
+            }
         }
     }
 
@@ -180,8 +188,9 @@ impl Calculator {
     }
 
     /// Deletes `id`. Deleting the open calculation drops its unsaved edits
-    /// with it and opens in `window` the newest one left, or a new empty
-    /// one.
+    /// with it and opens in `window` the newest one left, or an empty one
+    /// that gets a file once the user types. The footer says when the file
+    /// couldn't be removed.
     fn delete_calculation(
         &mut self,
         id: &CalculationId,
@@ -193,22 +202,16 @@ impl Calculator {
         };
         if let Err(error) = library.delete(id) {
             tracing::error!(%error, ?id, "couldn't delete the calculation");
+            self.show_notice("Couldn't delete the calculation", cx);
             return;
         }
         if self.current.as_ref() == Some(id) {
             self._save = None;
             self.saved_revision = self.revision;
             self.current = None;
-            let next = library.entries().into_iter().next();
-            match next {
-                Some(entry) => {
-                    library.set_last_open(&entry.id);
-                    self.show(Some(entry.id), &entry.text, window, cx);
-                }
-                None => self.new_calculation(window, cx),
-            }
+            self.open_last(window, cx);
         }
-        self.refresh_open_list(cx);
+        self.refresh_open_list(&[], cx);
     }
 
     /// Opens or closes the list of calculations, as `open` says. Opening
@@ -227,7 +230,8 @@ impl Calculator {
                 search.set_value("", window, cx);
                 search.focus(window, cx);
             });
-            self.refresh_entries(cx);
+            self.entries.clear();
+            self.update_entries(&[], cx);
         } else {
             self.editor
                 .update(cx, |editor, cx| editor.focus(window, cx));
@@ -235,46 +239,75 @@ impl Calculator {
         cx.notify();
     }
 
-    /// Reads the list again if it is open; a closed one is read when it
-    /// opens.
-    pub(super) fn refresh_open_list(&mut self, cx: &mut Context<'_, Self>) {
+    /// Brings the list up to date if it is open; a closed one is read when
+    /// it opens. `changed` names the calculations whose files read
+    /// differently now.
+    pub(super) fn refresh_open_list(
+        &mut self,
+        changed: &[CalculationId],
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.list_open {
-            self.refresh_entries(cx);
+            self.update_entries(changed, cx);
         }
     }
 
-    /// Reads the list of calculations, with the open one as it stands in
-    /// the editor rather than as last saved.
-    pub(crate) fn refresh_entries(&mut self, cx: &mut Context<'_, Self>) {
+    /// Adds the open calculation to the open list if it isn't there: a save
+    /// may have just made its file.
+    fn list_current(&mut self, cx: &mut Context<'_, Self>) {
+        let listed = self
+            .entries
+            .iter()
+            .any(|entry| self.current.as_ref() == Some(&entry.id));
+        if !listed {
+            self.refresh_open_list(&[], cx);
+        }
+    }
+
+    /// Puts the list in the library's order, reading only the calculations it
+    /// doesn't hold yet and those `changed`. The open one is taken as it
+    /// stands in the editor rather than as last saved.
+    fn update_entries(&mut self, changed: &[CalculationId], cx: &mut Context<'_, Self>) {
         let live = self.text(cx);
-        let entries = self.library.as_ref().map(Library::entries);
-        self.entries = entries
-            .unwrap_or_default()
+        let current = self.current.as_ref();
+        let mut held: HashMap<CalculationId, Entry> = mem::take(&mut self.entries)
             .into_iter()
-            .map(|entry| {
-                if self.current.as_ref() == Some(&entry.id) {
-                    Entry {
-                        title: crate::library::title(&live),
-                        text: live.clone(),
-                        ..entry
-                    }
-                } else {
-                    entry
-                }
-            })
+            .map(|entry| (entry.id.clone(), entry))
             .collect();
+        for id in changed {
+            held.remove(id);
+        }
+        if let Some(library) = self.library.as_ref() {
+            self.entries = library
+                .ids()
+                .to_vec()
+                .into_iter()
+                .filter_map(|id| {
+                    if current == Some(&id) {
+                        Some(Entry::new(id, live.clone()))
+                    } else {
+                        held.remove(&id).or_else(|| read_entry(library, &id))
+                    }
+                })
+                .collect();
+        }
         self.filter_entries(cx);
+    }
+
+    /// The calculations' ids, newest first, without reading any of them.
+    pub(crate) fn calculation_ids(&self) -> &[CalculationId] {
+        self.library.as_ref().map_or(&[], Library::ids)
     }
 
     /// Notes which calculations the search lets through, so drawing the
     /// list searches nothing.
     fn filter_entries(&mut self, cx: &mut Context<'_, Self>) {
-        let query = self.search.read(cx).value();
+        let needle = Entry::needle(&self.search.read(cx).value());
         self.matches = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| entry.matches(&query))
+            .filter(|(_, entry)| entry.matches(&needle))
             .map(|(index, _)| index)
             .collect();
         cx.notify();
@@ -313,4 +346,13 @@ impl Calculator {
             InputEvent::Focus | InputEvent::Blur => {}
         }
     }
+}
+
+/// The calculation `id` of `library` as the list shows it; `None`, and
+/// logged, when it can't be read.
+fn read_entry(library: &Library, id: &CalculationId) -> Option<Entry> {
+    library
+        .entry(id)
+        .inspect_err(|error| tracing::warn!(%error, %id, "couldn't read a calculation"))
+        .ok()
 }

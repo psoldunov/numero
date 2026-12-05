@@ -2,11 +2,11 @@
 //! calculator's window.
 //!
 //! One Numero runs at a time: a second launch hands what it was asked to
-//! open to the first and exits (`system`). Ctrl+Q or ⌘Q ends the app;
-//! closing the window ends it only on Linux, and only while no tray item
-//! could bring the window back. Editing keys (copy, paste, undo, select
-//! all) come from gpui-component's editor, which binds them with Ctrl on
-//! Linux and ⌘ on macOS.
+//! open to the first and exits (`system`). Ctrl+Q or ⌘Q ends the app, once
+//! the open calculation is saved; closing the window ends it only on Linux,
+//! and only while no tray item could bring the window back. Editing keys
+//! (copy, paste, undo, select all) come from gpui-component's editor, which
+//! binds them with Ctrl on Linux and ⌘ on macOS.
 
 use gpui::{
     Action, AnyWindowHandle, App, AppContext as _, DisplayId, KeyBinding, QuitMode,
@@ -14,10 +14,10 @@ use gpui::{
 };
 use gpui_component::Theme;
 
-use crate::calculator::{Calculator, Sources, keep_rates_fresh};
+use crate::calculator::{Calculator, Sources, keep_language, keep_rates_fresh, main_window};
 use crate::settings::SettingsFile;
 use crate::system::{self, Launch};
-use crate::{frame, menus};
+use crate::{frame, menus, system_locale};
 
 actions!(numero, [Quit, ZoomIn, ZoomOut, ResetZoom]);
 
@@ -46,9 +46,10 @@ pub(crate) fn run() {
     application.run(move |cx| start(launch, cx));
 }
 
-/// Sets up the starting app `cx`: gpui-component, the theme, the shortcuts
-/// and the menus. Then hands `launch` and the saved settings to `system`,
-/// which opens the window at its saved frame.
+/// Sets up the starting app `cx`: gpui-component, the theme, the shortcuts,
+/// the menus and the system's language and separators. Then hands `launch`
+/// and the saved settings to `system`, which opens the window at its saved
+/// frame.
 ///
 /// The frame's plugins go either side of gpui-component's own, which would
 /// otherwise wrap the window in its square border.
@@ -60,15 +61,28 @@ fn start(launch: Launch, cx: &mut App) {
     crate::ui_font::apply(cx);
     cx.bind_keys(key_bindings(cx));
     menus::init(cx);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| cx.defer(|cx| quit_once_saved(|cx| cx.quit(), cx)));
     if cfg!(target_os = "macos") {
         menus::set(cx);
     }
+    system_locale::read_separators();
+    keep_language(system_locale::language().as_deref(), cx);
     keep_rates_fresh(cx);
     let settings = SettingsFile::from_env()
         .map(|file| file.load())
         .unwrap_or_default();
     system::start(launch, &settings, cx);
+}
+
+/// Ends the app by calling `end`, once the open calculation is saved. When
+/// it can't be, the app stays, comes to the front and says so in the footer,
+/// so that quitting never drops edits.
+pub(crate) fn quit_once_saved(end: impl FnOnce(&mut App), cx: &mut App) {
+    if main_window::save(cx) {
+        end(cx);
+    } else {
+        cx.activate(true);
+    }
 }
 
 /// An app-wide binding of the chord `keys` to `action`, with `secondary`

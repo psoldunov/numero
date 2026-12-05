@@ -38,9 +38,9 @@ use gpui_component::input::{
 };
 use numero_engine::{Engine, EvalContext, LineResult};
 
-pub(crate) use self::exporting::read_text_file;
+pub(crate) use self::exporting::{FILE_LIMIT, read_text_file};
 use self::kept::Kept;
-pub(crate) use self::kept::keep_rates_fresh;
+pub(crate) use self::kept::{keep_language, keep_rates_fresh};
 pub(crate) use self::preferences::Zoom;
 use crate::document::{self, ResultRow};
 use crate::library::{CalculationId, Entry, FolderWatcher, Library, LibraryPaths, SAMPLE};

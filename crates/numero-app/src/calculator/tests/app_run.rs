@@ -6,7 +6,7 @@ use std::path::Path;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::{kept_in, library_in, text, type_document};
-use crate::calculator::{Calculator, Sources};
+use crate::calculator::{Calculator, Sources, keep_language};
 
 /// Sources kept under `dir`, with the extensions in its `extensions` folder.
 fn with_extensions(dir: &Path) -> Sources {
@@ -35,6 +35,30 @@ fn close(view: Entity<Calculator>, cx: &mut VisualTestContext) {
 /// The first result `view` shows.
 fn first_result(view: &Entity<Calculator>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |calculator, _| calculator.rows[0].display.clone())
+}
+
+#[gpui::test]
+fn the_systems_language_reaches_every_engine(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write_levy(dir.path(), 7);
+    library_in(dir.path())
+        .create("5 Meter in cm\nlevy + 1")
+        .unwrap();
+    cx.update(gpui_component::init);
+    cx.update(|cx| keep_language(Some("de_DE.UTF-8"), cx));
+
+    let sources = with_extensions(dir.path());
+    let (view, window) = cx.add_window_view(|window, cx| {
+        let calculator = Calculator::new(sources, window, cx);
+        assert_eq!(calculator.rows[0].display, "500 cm", "before extensions");
+        calculator
+    });
+    window.run_until_parked();
+
+    view.read_with(window, |calculator, _| {
+        assert_eq!(calculator.rows[0].display, "500 cm", "with extensions");
+        assert_eq!(calculator.rows[1].display, "8");
+    });
 }
 
 #[gpui::test]

@@ -13,8 +13,9 @@ use super::Calculator;
 use super::main_window::with_calculator;
 use crate::export;
 
-/// The largest file Import reads: a calculation is a page of text.
-pub(super) const IMPORT_LIMIT: u64 = 1024 * 1024;
+/// The largest file opened as a calculation, by Import or by the system: a
+/// calculation is a page of text.
+pub(crate) const FILE_LIMIT: u64 = 1024 * 1024;
 
 impl Calculator {
     /// Copies the whole calculation, each line's result beside it, to the
@@ -92,7 +93,7 @@ impl Calculator {
             };
             let read = cx
                 .background_executor()
-                .spawn(async move { read_text_file(&path, IMPORT_LIMIT) })
+                .spawn(async move { read_text_file(&path, FILE_LIMIT) })
                 .await;
             cx.update(|cx| match read {
                 Ok(text) => with_calculator(cx, move |calculator, window, cx| {

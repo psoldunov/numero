@@ -48,14 +48,31 @@ pub struct Entry {
     /// Its first non-empty line, if it has one.
     pub title: Option<String>,
     pub text: String,
+    /// `text` in lowercase, which every keystroke of a search reads.
+    lowercase: String,
 }
 
 impl Entry {
-    /// Whether `query` appears in the calculation, ignoring case. An empty
-    /// query matches everything.
-    pub fn matches(&self, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
-        query.is_empty() || self.text.to_lowercase().contains(&query)
+    /// The entry of the calculation `id`, which holds `text`.
+    pub fn new(id: CalculationId, text: String) -> Self {
+        Self {
+            id,
+            title: title(&text),
+            lowercase: text.to_lowercase(),
+            text,
+        }
+    }
+
+    /// The search query `query` as [`Entry::matches`] takes it: trimmed and
+    /// in lowercase, so that it is made once for a whole list.
+    pub fn needle(query: &str) -> String {
+        query.trim().to_lowercase()
+    }
+
+    /// Whether `needle`, as [`Entry::needle`] makes one, appears in the
+    /// calculation, ignoring case. An empty one matches everything.
+    pub fn matches(&self, needle: &str) -> bool {
+        self.lowercase.contains(needle)
     }
 }
 

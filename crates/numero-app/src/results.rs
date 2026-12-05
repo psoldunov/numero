@@ -4,7 +4,10 @@
 //! footer says so.
 //!
 //! The column is laid out with line 0 at its top and as tall as the
-//! document; `FollowEditorScroll` moves it with the editor.
+//! document; `FollowEditorScroll` moves it with the editor and says which
+//! lines are in view.
+
+use std::ops::Range;
 
 use gpui::{
     ClickEvent, Context, Div, InteractiveElement as _, ParentElement as _, Pixels, SharedString,
@@ -15,13 +18,18 @@ use gpui_component::ActiveTheme as _;
 use crate::calculator::Calculator;
 use crate::document::ResultRow;
 
-/// The column for `calculator`'s current results.
+/// The column for `calculator`'s current results, as tall as the document,
+/// of which only the results of the lines in `visible` are built.
 pub(crate) fn column(
     calculator: &Calculator,
+    visible: Range<usize>,
     line_height: Pixels,
     cx: &mut Context<'_, Calculator>,
 ) -> Div {
     let lines = calculator.results.len().max(1);
+    let first = calculator
+        .rows
+        .partition_point(|row| row.line < visible.start);
     div()
         .relative()
         .w_full()
@@ -31,9 +39,9 @@ pub(crate) fn column(
         .text_size(calculator.text_size())
         .line_height(line_height)
         .children(
-            calculator
-                .rows
+            calculator.rows[first..]
                 .iter()
+                .take_while(|row| row.line < visible.end)
                 .map(|row| cell(calculator, row, line_height, cx)),
         )
 }
@@ -52,6 +60,7 @@ fn cell(
     let label: SharedString = row.display.clone().into();
     div()
         .id(("result", line))
+        .debug_selector(move || format!("result-{line}"))
         .absolute()
         .top(line_height * line as f32)
         .right_0()

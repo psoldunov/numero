@@ -1,13 +1,16 @@
 //! What happens to the editor's text when it can't be saved, or when its
 //! calculation is deleted.
 
+use std::cell::Cell;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::{kept_in, library_in, open, text, type_document, with_view};
+use crate::app::quit_once_saved;
 use crate::calculator::Calculator;
 use crate::menus::CloseWindow;
 
@@ -108,6 +111,64 @@ fn deleting_the_open_calculation_discards_its_unsaved_edits(cx: &mut TestAppCont
         .into_iter()
         .map(|entry| entry.text)
         .collect();
-    assert_eq!(texts, [String::new()]);
+    assert!(texts.is_empty(), "no file nobody asked for: {texts:?}");
     assert_eq!(text(&view, cx), "");
+}
+
+#[gpui::test]
+fn a_calculation_that_cannot_be_deleted_is_said_in_the_footer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("calculations");
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let id = view.read_with(cx, |calculator, _| calculator.current.clone().unwrap());
+    set_writable(&folder, false);
+
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.delete_pressed(&id, window, cx);
+        calculator.delete_pressed(&id, window, cx);
+    });
+    set_writable(&folder, true);
+
+    assert_eq!(notice(&view, cx), "Couldn't delete the calculation");
+}
+
+#[gpui::test]
+fn a_calculation_that_cannot_be_opened_is_said_in_the_footer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let first = view.read_with(cx, |calculator, _| calculator.current.clone().unwrap());
+    with_view(&view, cx, Calculator::new_calculation);
+    std::fs::write(dir.path().join("calculations").join(first.as_str()), [0xff]).unwrap();
+
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.open_calculation(&first, window, cx);
+    });
+
+    assert_eq!(notice(&view, cx), "Couldn't open the calculation");
+}
+
+#[gpui::test]
+fn quitting_waits_for_a_save_that_works(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("calculations");
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let id = view.read_with(cx, |calculator, _| calculator.current.clone().unwrap());
+    type_document(&view, "mine", cx);
+    let ended = Rc::new(Cell::new(false));
+    let quit = |ended: Rc<Cell<bool>>, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| quit_once_saved(move |_| ended.set(true), cx));
+    };
+
+    set_writable(&folder, false);
+    quit(ended.clone(), cx);
+    assert!(!ended.get(), "the edits would be lost");
+    assert_eq!(
+        notice(&view, cx),
+        "Couldn't save: your edits are still here"
+    );
+
+    set_writable(&folder, true);
+    quit(ended.clone(), cx);
+    assert!(ended.get());
+    assert_eq!(library_in(dir.path()).load(&id).unwrap(), "mine");
 }

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use numero_engine::Config;
 use serde::{Deserialize, Serialize};
 
-use crate::json_file;
+use crate::{json_file, system_locale};
 
 const FILE: &str = "numero/settings.json";
 
@@ -125,14 +125,15 @@ pub(crate) fn is_size(value: f64) -> bool {
 }
 
 impl Default for Settings {
-    /// The engine's default number formatting and units, with the app's own
-    /// defaults for the rest.
+    /// The engine's default precision and units, the system's separators,
+    /// and the app's own defaults for the rest.
     fn default() -> Self {
         let config = Config::default();
+        let (decimal_separator, grouping_separator) = system_locale::separators();
         Self {
             precision: config.precision,
-            decimal_separator: config.decimal_separator,
-            grouping_separator: config.grouping_separator,
+            decimal_separator,
+            grouping_separator,
             ppi: config.ppi,
             em_px: config.em_px,
             text_size: FontSize::default(),
