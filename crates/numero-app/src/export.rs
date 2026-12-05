@@ -132,6 +132,7 @@ mod tests {
 
     use super::*;
 
+    /// Returns a line's result of `kind` showing `display`, without spans.
     fn line(kind: LineKind, display: Option<&str>) -> LineResult {
         LineResult {
             kind,
@@ -141,6 +142,8 @@ mod tests {
         }
     }
 
+    /// Returns a four-line calculation (header, value, empty, value) and its
+    /// results.
     fn sample() -> (&'static str, Vec<LineResult>) {
         (
             "# Trip\n120 EUR in USD\n\n3 * 4",
@@ -171,10 +174,11 @@ mod tests {
         );
     }
 
+    /// The selection runs from inside line 1 to the start of line 3, so it
+    /// takes lines 1 and 2.
     #[test]
     fn copy_all_takes_only_the_selected_lines() {
         let (text, results) = sample();
-        // From inside line 1 to the start of line 3: lines 1 and 2.
         let start = text.find("EUR").unwrap();
         let end = text.find("3 *").unwrap();
         assert_eq!(

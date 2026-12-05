@@ -98,6 +98,8 @@ mod tests {
 
     use super::*;
 
+    /// Surrounds with parentheses what a caret at byte `caret` of `text`
+    /// targets. Returns the new text, or `None` when there is nothing to wrap.
     fn wrap_at(text: &str, caret: usize) -> Option<String> {
         let results = Engine::new(Config::default()).evaluate(text);
         let range = target(text, caret..caret, &results)?;

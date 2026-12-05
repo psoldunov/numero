@@ -12,14 +12,21 @@ use crate::calculator::Calculator;
 use crate::library::CalculationId;
 use crate::settings::SettingsFile;
 
+/// Returns the id of the calculation open in `view`, read through `cx`.
+///
+/// # Panics
+///
+/// When none is open.
 fn current(view: &Entity<Calculator>, cx: &mut VisualTestContext) -> CalculationId {
     view.read_with(cx, |calculator, _| calculator.current.clone().unwrap())
 }
 
+/// Returns the path of the file of calculation `id` kept under `dir`.
 fn path_of(dir: &Path, id: &CalculationId) -> PathBuf {
     dir.join("calculations").join(id.as_str())
 }
 
+/// Has the calculator of `view` rescan its folder, in the window of `cx`.
 fn rescan(view: &Entity<Calculator>, cx: &mut VisualTestContext) {
     with_view(view, cx, Calculator::rescan);
 }
@@ -59,6 +66,8 @@ fn a_change_from_another_device_shows_when_nothing_is_unsaved(cx: &mut TestAppCo
     assert_eq!(rows[0].display, "42");
 }
 
+/// The edits stay on screen through the rescan; saving then puts them in a
+/// conflict copy.
 #[gpui::test]
 fn unsaved_edits_go_to_a_conflict_copy_instead_of_over_a_synced_change(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -68,7 +77,6 @@ fn unsaved_edits_go_to_a_conflict_copy_instead_of_over_a_synced_change(cx: &mut 
     type_document(&view, "# Sample\nmine", cx);
     std::fs::write(path_of(dir.path(), &id), "# Sample\ntheirs").unwrap();
     rescan(&view, cx);
-    // The edits stay on screen.
     assert_eq!(text(&view, cx), "# Sample\nmine");
 
     let_save(cx);

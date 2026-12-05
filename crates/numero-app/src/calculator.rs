@@ -58,7 +58,8 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    /// Everything where the platform keeps an app's data and settings.
+    /// Returns everything where the platform keeps an app's data and
+    /// settings. Logs a warning when there is no data directory.
     pub(crate) fn from_env() -> Self {
         let library = LibraryPaths::from_env();
         if library.is_none() {

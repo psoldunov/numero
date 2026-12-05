@@ -26,6 +26,8 @@ pub(super) fn library_in(dir: &Path) -> Library {
     LibraryPaths::in_dir(dir).open(None)
 }
 
+/// Opens a calculator on `sources` in a test window of `cx` and lets it
+/// settle. Returns the view and the window's context.
 pub(super) fn open(
     cx: &mut TestAppContext,
     sources: Sources,
@@ -50,14 +52,18 @@ pub(super) fn type_document(view: &Entity<Calculator>, text: &str, cx: &mut Visu
     cx.run_until_parked();
 }
 
+/// Draws the window of `cx` once.
 pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// Returns the text of the calculation open in `view`, read through `cx`.
 pub(super) fn text(view: &Entity<Calculator>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |calculator, cx| calculator.text(cx))
 }
 
+/// Runs `f` on the calculator of `view` in the window of `cx`, then lets
+/// what it started run.
 pub(super) fn with_view(
     view: &Entity<Calculator>,
     cx: &mut VisualTestContext,
@@ -110,6 +116,8 @@ fn an_edit_is_saved_once_typing_pauses_and_reopens_next_time(cx: &mut TestAppCon
     assert_eq!(reopened, id);
 }
 
+/// The edit made just before a new calculation is saved on the way out,
+/// unwaited.
 #[gpui::test]
 fn a_new_calculation_starts_empty_and_the_old_one_is_kept(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -122,7 +130,6 @@ fn a_new_calculation_starts_empty_and_the_old_one_is_kept(cx: &mut TestAppContex
     assert_eq!(text(&view, cx), "");
     let second = view.read_with(cx, |calculator, _| calculator.current.clone().unwrap());
     assert_ne!(first, second);
-    // The edit made just before was saved on the way out, unwaited.
     let mut library = library_in(dir.path());
     assert_eq!(library.load(&first).unwrap(), "2 * 21");
 
@@ -132,6 +139,8 @@ fn a_new_calculation_starts_empty_and_the_old_one_is_kept(cx: &mut TestAppContex
     assert_eq!(text(&view, cx), "2 * 21");
 }
 
+/// The field reports Enter as `PressEnter`, emitted by hand here: the popover
+/// it sits in needs gpui-component's `Root`, which a test window doesn't have.
 #[gpui::test]
 fn the_list_filters_as_you_type_and_enter_opens_the_first_match(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -159,8 +168,6 @@ fn the_list_filters_as_you_type_and_enter_opens_the_first_match(cx: &mut TestApp
     });
     assert_eq!(titles, [Some("# Rent".to_owned())]);
 
-    // The field reports Enter as `PressEnter`; the popover it sits in needs
-    // gpui-component's `Root`, which a test window doesn't have.
     search.update(cx, |_, cx| {
         cx.emit(InputEvent::PressEnter {
             secondary: false,
@@ -285,6 +292,8 @@ fn zooming_stays_within_its_limits() {
     assert_eq!(Zoom::Reset.apply(8.), 0.);
 }
 
+/// Scrolls 20 lines down, lets the editor settle, then clicks where line 25's
+/// result should be: level with the line, at the window's right edge.
 #[gpui::test]
 fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, Sources::default());
@@ -294,7 +303,6 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
     let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
     let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
 
-    // Scroll 20 lines down, then let the editor settle on it.
     editor.update(cx, |editor, cx| {
         editor.set_scroll_offset(point(px(0.), -line_height * 20.), cx);
     });
@@ -305,8 +313,6 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
         -line_height * 20.
     );
 
-    // Click where line 25's result should be: level with the line, at the
-    // window's right edge.
     let line = 24;
     let start: usize = text[..line].iter().map(|line| line.len() + 1).sum();
     let line_bounds = editor

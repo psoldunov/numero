@@ -38,6 +38,9 @@ pub(crate) fn column(
         )
 }
 
+/// The result of `row`, drawn `line_height` tall and level with its line, in
+/// `calculator`'s colours. Returns the element, whose hover and click
+/// listeners are made with `cx`.
 fn cell(
     calculator: &Calculator,
     row: &ResultRow,

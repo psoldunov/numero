@@ -70,7 +70,8 @@ pub(super) fn register(cx: &mut App) {
     on_window::<ZoomWindow>(cx, |window| window.zoom_window());
 }
 
-/// Runs `act` on the calculator when `A` is dispatched.
+/// Registers on `cx` a handler that runs `act` on the calculator when `A`
+/// is dispatched.
 fn on_calculator<A: Action>(
     cx: &mut App,
     act: fn(
@@ -82,12 +83,14 @@ fn on_calculator<A: Action>(
     cx.on_action(move |_: &A, cx| with_calculator(cx, act));
 }
 
-/// Runs `act` once the dispatch of `A` is over.
+/// Registers on `cx` a handler that runs `act` once the dispatch of `A` is
+/// over.
 fn on_app<A: Action>(cx: &mut App, act: fn(&mut App)) {
     cx.on_action(move |_: &A, cx| cx.defer(act));
 }
 
-/// Runs `act` on the window in front when `A` is dispatched.
+/// Registers on `cx` a handler that runs `act` on the window in front, if
+/// any, when `A` is dispatched.
 fn on_window<A: Action>(cx: &mut App, act: fn(&mut Window)) {
     cx.on_action(move |_: &A, cx| {
         cx.defer(move |cx| {

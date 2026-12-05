@@ -10,6 +10,7 @@ use gpui::{AnyWindowHandle, App, Context, Entity, Global, WeakEntity, Window};
 
 use super::Calculator;
 
+/// The global noting the calculator: its window, and its view held weakly.
 struct MainCalculator {
     window: AnyWindowHandle,
     view: WeakEntity<Calculator>,

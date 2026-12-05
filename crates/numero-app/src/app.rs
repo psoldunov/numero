@@ -33,11 +33,12 @@ pub(crate) const ICON_NAME: &str = "numero";
 
 /// Runs the app until the user quits, unless Numero runs already: then
 /// this launch shows it, hands it what to open, and returns.
+///
+/// Closing the window doesn't end the app by itself: `system` decides.
 pub(crate) fn run() {
     let Some(launch) = system::launch() else {
         return;
     };
-    // Closing the window doesn't end the app by itself: `system` decides.
     let application = gpui::application()
         .with_assets(crate::assets::Assets)
         .with_quit_mode(QuitMode::Explicit);
@@ -97,7 +98,11 @@ pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
 }
 
 /// Opens the calculator's window at `bounds` on `display`, on the
-/// calculation open last.
+/// calculation open last. Returns the window's handle; if it can't be
+/// opened, logs why, quits through `cx` and returns `None`.
+///
+/// The frame joins the window before the view is built, so the first frame
+/// knows whether the desktop blurs.
 pub(crate) fn open_window(
     bounds: WindowBounds,
     display: Option<DisplayId>,
@@ -110,7 +115,6 @@ pub(crate) fn open_window(
         ..window_options()
     };
     let opened = gpui::open_window(options, cx, |window, cx| {
-        // Joined now, so the first frame knows whether the desktop blurs.
         frame::connect(window, cx);
         cx.new(|cx| {
             let calculator = Calculator::new(sources, window, cx);
@@ -129,6 +133,8 @@ pub(crate) fn open_window(
     }
 }
 
+/// The calculator window's options: its minimum size and app id, on top of
+/// the platform's. Returns them without bounds or a display.
 fn window_options() -> WindowOptions {
     WindowOptions {
         window_min_size: Some(system::MIN_WINDOW_SIZE),

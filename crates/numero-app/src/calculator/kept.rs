@@ -21,7 +21,9 @@ pub(super) struct Kept {
     extensions: Option<Extensions>,
     /// The newest rates there are.
     rates: Option<Rates>,
-    _loading: Option<Task<()>>,
+    /// The extensions loading, once started.
+    loading: Option<Task<()>>,
+    /// The rates being kept fresh for as long as the app runs.
     _refreshing: Option<Task<()>>,
 }
 
@@ -56,7 +58,7 @@ pub(super) fn keep_library(library: Library, cx: &mut App) {
 /// Later calls, and a `dir` of `None`, do nothing.
 pub(super) fn load_extensions(dir: Option<&Path>, cx: &mut App) {
     let kept = cx.default_global::<Kept>();
-    let Some(dir) = dir.filter(|_| kept._loading.is_none()) else {
+    let Some(dir) = dir.filter(|_| kept.loading.is_none()) else {
         return;
     };
     let dir = dir.to_owned();
@@ -72,7 +74,7 @@ pub(super) fn load_extensions(dir: Option<&Path>, cx: &mut App) {
         }
         cx.update(|cx| cx.default_global::<Kept>().extensions = Some(loaded));
     });
-    cx.default_global::<Kept>()._loading = Some(loading);
+    cx.default_global::<Kept>().loading = Some(loading);
 }
 
 /// An engine set to `config` with the newest rates, holding the extensions'

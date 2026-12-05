@@ -76,6 +76,8 @@ pub(crate) fn open(cx: &mut App) {
     }
 }
 
+/// The Preferences window's view: the tab shown, the typed fields and what
+/// the system last said.
 pub(crate) struct Preferences {
     calculator: WeakEntity<Calculator>,
     pub(crate) tab: Tab,
@@ -95,6 +97,10 @@ pub(crate) struct Preferences {
 }
 
 impl Preferences {
+    /// Builds the view of `calculator`'s settings in `window`: fills the typed
+    /// fields from them and subscribes through `cx` to the fields and the
+    /// calculator, closing the window when the calculator is released. Returns
+    /// the view.
     pub(crate) fn new(
         calculator: WeakEntity<Calculator>,
         window: &mut Window,
@@ -171,6 +177,7 @@ impl Preferences {
         cx.notify();
     }
 
+    /// Shows `tab`, stops any shortcut recording and redraws through `cx`.
     pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
         self.tab = tab;
         self.recorder.stop(cx);
@@ -179,12 +186,15 @@ impl Preferences {
 }
 
 impl Focusable for Preferences {
+    /// Returns the window's focus handle; the app context is unused.
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
 impl Render for Preferences {
+    /// Draws the title bar over the scrolling body of the selected tab, in
+    /// `window`, with `cx`. Returns the window's whole content.
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let body = match self.tab {
             Tab::General => self.general(window, cx).into_any_element(),

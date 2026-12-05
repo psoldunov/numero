@@ -9,6 +9,7 @@ use crate::menus::samples::SAMPLES;
 use crate::menus::{CopyAll, DeleteAll, NewCalculation, OpenSample, SurroundWithParentheses};
 use crate::settings::SettingsFile;
 
+/// Returns the clipboard's text, read through `cx`, if it holds any.
 fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
 }

@@ -118,7 +118,7 @@ pub(crate) fn offer_delete_all(enabled: bool, cx: &mut App) {
 }
 
 /// The menu bar's menus, in Numi's order, with Delete All enabled as
-/// `delete_all` says.
+/// `delete_all` says. Returns them left to right.
 fn menus(delete_all: bool) -> Vec<Menu> {
     vec![
         Menu::new("Numero").items([
@@ -172,7 +172,7 @@ fn menus(delete_all: bool) -> Vec<Menu> {
     ]
 }
 
-/// Help → Samples: one item per sample.
+/// Help → Samples: returns one item per sample.
 fn sample_items() -> Vec<MenuItem> {
     samples::SAMPLES
         .iter()
