@@ -1,5 +1,6 @@
 //! Moving every calculation to another folder.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -17,6 +18,7 @@ impl Library {
     /// top of any already there, in their order, and the one open last
     /// stays open.
     ///
+    /// # Errors
     /// On an error part way, what moved stays moved and is listed in
     /// `target`, the rest stays put, and the error is returned; open either
     /// folder again to carry on.
@@ -45,7 +47,7 @@ impl Library {
         }
         for (old, new) in &moved {
             if let Some(text) = self.known.get(old) {
-                destination.remember(new, text.clone());
+                destination.remember(new, text.clone(), None);
             }
             self.forget(old);
         }
@@ -68,15 +70,11 @@ impl Library {
         let mut taken = destination.taken();
         let mut moved = Vec::new();
         for id in &self.order {
-            let new = match naming::unique(id.stem(), &taken, naming::numbered) {
-                Ok(new) => new,
-                Err(error) => return (moved, Some(error)),
-            };
-            match files::move_file(&self.folder.join(id.as_str()), &target.join(new.as_str())) {
-                Ok(()) => {
-                    taken.insert(&new);
-                    moved.push((id.clone(), new));
-                }
+            let source = self.folder.join(id.as_str());
+            match naming::install(id.stem(), &mut taken, naming::numbered, |new| {
+                files::move_file(&source, &target.join(new.as_str()))
+            }) {
+                Ok((new, ())) => moved.push((id.clone(), new)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     tracing::warn!(%id, "a calculation vanished before it could move");
                 }
@@ -92,8 +90,8 @@ impl Library {
     /// Drops the moved calculations from this folder's metadata, and the
     /// folder's entry altogether once nothing is left in it.
     fn leave(&mut self, moved: &[(CalculationId, CalculationId)]) {
-        self.order
-            .retain(|id| !moved.iter().any(|(old, _)| old == id));
+        let moved: HashSet<_> = moved.iter().map(|(old, _)| old).collect();
+        self.order.retain(|id| !moved.contains(id));
         if self
             .last_open
             .as_ref()

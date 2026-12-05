@@ -56,6 +56,7 @@ fn an_external_change_is_reported_once_until_it_changes_again() {
     assert!(library.rescan().is_empty());
 }
 
+/// Saves a numbered copy on each conflicting write until a load accepts the changed text.
 #[test]
 fn saving_after_an_external_change_writes_a_conflict_copy() {
     let setup = Setup::new();
@@ -78,7 +79,6 @@ fn saving_after_an_external_change_writes_a_conflict_copy() {
     assert_eq!(setup.open().open_last("").unwrap().0, copy);
     assert_eq!(library.rescan().modified, vec![rent.clone()]);
 
-    // Still unaccepted: a second save conflicts again, under a new name.
     let again = library.save(&rent, "Rent\nmine again").unwrap();
     assert_eq!(
         again,
@@ -87,7 +87,6 @@ fn saving_after_an_external_change_writes_a_conflict_copy() {
         }
     );
 
-    // Once loaded, the change is accepted and saves go through.
     library.load(&rent).unwrap();
     assert_eq!(library.save(&rent, "Rent\nmerged").unwrap(), Saved::Written);
     assert_eq!(setup.read("Rent.txt"), "Rent\nmerged");
@@ -149,4 +148,122 @@ fn the_watcher_reports_an_external_write() {
     receiver
         .recv_timeout(Duration::from_secs(5))
         .expect("no change reported within 5 s");
+}
+
+#[test]
+fn reappearing_open_file_keeps_the_editor_baseline() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let rent = library.create("Rent\noriginal").unwrap();
+
+    fs::remove_file(setup.folder().join(rent.as_str())).unwrap();
+    assert_eq!(library.rescan().removed, vec![rent.clone()]);
+    setup.write_external(rent.as_str(), "Rent\nremote");
+    assert_eq!(library.rescan().added, vec![rent.clone()]);
+
+    assert!(matches!(
+        library.save(&rent, "Rent\nlocal").unwrap(),
+        Saved::Conflict { .. }
+    ));
+    assert_eq!(setup.read(rent.as_str()), "Rent\nremote");
+}
+
+#[test]
+fn failed_listing_does_not_remove_known_calculations() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let rent = library.create("Rent").unwrap();
+    let elsewhere = setup.folder().with_file_name("offline");
+    fs::rename(setup.folder(), &elsewhere).unwrap();
+
+    assert!(library.rescan().is_empty());
+    assert!(!library.is_empty());
+
+    fs::rename(elsewhere, setup.folder()).unwrap();
+    assert!(library.rescan().is_empty());
+    assert_eq!(setup.open().open_last("").unwrap().0, rent);
+}
+
+#[test]
+fn a_file_becoming_readable_is_reported_once() {
+    let setup = Setup::new();
+    setup.write_external("Rent.txt", "");
+    fs::write(setup.folder().join("Rent.txt"), [0xff]).unwrap();
+    let mut library = setup.open();
+
+    setup.write_external("Rent.txt", "Rent");
+    assert_eq!(library.rescan().modified, vec![id("Rent.txt")]);
+    assert!(library.rescan().is_empty());
+}
+
+#[test]
+fn load_refuses_a_symbolic_link_that_replaced_a_calculation() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let rent = library.create("Rent").unwrap();
+    let secret = setup.folder().with_file_name("secret");
+    fs::write(&secret, "private").unwrap();
+    let calculation = setup.folder().join(rent.as_str());
+    fs::remove_file(&calculation).unwrap();
+    std::os::unix::fs::symlink(secret, calculation).unwrap();
+
+    assert!(library.load(&rent).is_err());
+    assert!(library.entries().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reading_a_watched_calculation_does_not_trigger_a_change() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let rent = library.create("Rent").unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let _watcher = watch(library.folder(), move || {
+        let _ = sender.send(());
+    })
+    .unwrap();
+
+    assert_eq!(library.load(&rent).unwrap(), "Rent");
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_millis(500)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+}
+
+#[test]
+fn saving_leaves_an_unowned_temporary_symlink_alone() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let rent = library.create("Rent").unwrap();
+    let secret = setup.folder().with_file_name("secret");
+    fs::write(&secret, "private").unwrap();
+    let old_temp_name = setup.folder().join(".Rent.txt.tmp");
+    std::os::unix::fs::symlink(&secret, &old_temp_name).unwrap();
+
+    assert_eq!(library.save(&rent, "Rent\n1200").unwrap(), Saved::Written);
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "private");
+    assert_eq!(fs::read_link(old_temp_name).unwrap(), secret);
+}
+
+#[test]
+fn loading_a_calculation_rejects_a_pipe_without_waiting_for_a_writer() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let rent = library.create("Rent").unwrap();
+    let path = setup.folder().join(rent.as_str());
+    fs::remove_file(&path).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(library.load(&rent));
+    });
+    let result = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }

@@ -101,3 +101,21 @@ fn files_already_in_the_folder_are_kept_beside_migrated_ones() {
     assert_eq!(setup.read("Groceries 2.txt"), "Groceries\n$40");
     assert_eq!(library.entries().len(), 5);
 }
+
+#[test]
+fn an_unrelated_index_stays_in_the_folder() {
+    let setup = Setup::new();
+    setup.write_external("index.json", r#"{"project":"Trip"}"#);
+
+    assert!(setup.open().is_empty());
+    assert_eq!(setup.read("index.json"), r#"{"project":"Trip"}"#);
+}
+
+#[test]
+fn unindexed_hex_ids_sort_numerically_regardless_of_case() {
+    let setup = Setup::new();
+    setup.write_external("FF.numi", "Newer");
+    setup.write_external("aa.numi", "Older");
+
+    assert_eq!(ids(&setup.open()), ["Newer.txt", "Older.txt"]);
+}

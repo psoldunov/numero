@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use chrono::{DateTime, Duration, Utc};
 use numero_engine::Rates;
@@ -11,25 +10,19 @@ use super::*;
 const FIAT_OK: &str = include_str!("../tests/fixtures/fiat_ok.json");
 const CRYPTO_OK: &str = include_str!("../tests/fixtures/crypto_ok.json");
 
+/// Converts a fixture timestamp in Unix seconds to UTC.
 fn ts(secs: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(secs, 0).unwrap()
-}
-
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("numero-rates-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
 }
 
 #[test]
 fn fiat_parses_and_uppercases_and_drops_bad_rates() {
     let fiat = parse_fiat(FIAT_OK).unwrap();
-    assert_eq!(fiat.per_usd["EUR"], 0.86);
-    assert_eq!(fiat.per_usd["GBP"], 0.75);
-    assert_eq!(fiat.per_usd["USD"], 1.0);
-    assert!(!fiat.per_usd.contains_key("BAD"));
-    assert!(!fiat.per_usd.contains_key("NEG"));
-    assert_eq!(fiat.updated_at, Some(ts(1_760_400_000)));
+    assert_eq!(fiat["EUR"], 0.86);
+    assert_eq!(fiat["GBP"], 0.75);
+    assert_eq!(fiat["USD"], 1.0);
+    assert!(!fiat.contains_key("BAD"));
+    assert!(!fiat.contains_key("NEG"));
 }
 
 #[test]
@@ -40,19 +33,13 @@ fn fiat_error_result_is_parse_error() {
 
 #[test]
 fn fiat_missing_rates_is_parse_error() {
-    let body = r#"{"result":"success","time_last_update_unix":1}"#;
+    let body = r#"{"result":"success","base_code":"USD"}"#;
     assert!(matches!(parse_fiat(body), Err(Error::Parse(_))));
 }
 
 #[test]
 fn fiat_malformed_json_is_parse_error() {
     assert!(matches!(parse_fiat("<html>oops"), Err(Error::Parse(_))));
-}
-
-#[test]
-fn fiat_without_timestamp_has_no_updated_at() {
-    let body = r#"{"result":"success","rates":{"USD":1}}"#;
-    assert_eq!(parse_fiat(body).unwrap().updated_at, None);
 }
 
 #[test]
@@ -99,10 +86,11 @@ fn merge_adds_usd_when_absent() {
     assert_eq!(rates.per_usd["USD"], 1.0);
 }
 
+/// Checks that initial and replacement writes round-trip and leave no temporary files.
 #[test]
 fn cache_round_trip() {
-    let dir = temp_dir("roundtrip");
-    let path = dir.join("nested").join("rates.json");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested").join("rates.json");
     let rates = Rates {
         per_usd: HashMap::from([("USD".to_owned(), 1.0), ("EUR".to_owned(), 0.86)]),
         fetched_at: Some(ts(1_760_400_000)),
@@ -110,7 +98,6 @@ fn cache_round_trip() {
     save_cache_to(&path, &rates).unwrap();
     assert_eq!(load_cached_from(&path), Some(rates.clone()));
 
-    // Overwrite works and leaves no temp files behind.
     let newer = Rates {
         fetched_at: None,
         ..rates
@@ -119,13 +106,12 @@ fn cache_round_trip() {
     assert_eq!(load_cached_from(&path), Some(newer));
     let leftovers = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
     assert_eq!(leftovers, 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn cache_file_format() {
-    let dir = temp_dir("format");
-    let path = dir.join("rates.json");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rates.json");
     let rates = Rates {
         per_usd: HashMap::from([("USD".to_owned(), 1.0)]),
         fetched_at: Some(ts(42)),
@@ -136,25 +122,22 @@ fn cache_file_format() {
     assert_eq!(value["version"], 1);
     assert_eq!(value["fetched_at"], 42);
     assert_eq!(value["per_usd"]["USD"], 1.0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn load_missing_file_is_none() {
-    let dir = temp_dir("missing");
-    assert_eq!(load_cached_from(&dir.join("rates.json")), None);
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(load_cached_from(&dir.path().join("rates.json")), None);
 }
 
 #[test]
 fn load_corrupt_or_wrong_version_is_none() {
-    let dir = temp_dir("corrupt");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("rates.json");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rates.json");
     std::fs::write(&path, "{not json").unwrap();
     assert_eq!(load_cached_from(&path), None);
     std::fs::write(&path, r#"{"version":99,"fetched_at":null,"per_usd":{}}"#).unwrap();
     assert_eq!(load_cached_from(&path), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -172,4 +155,88 @@ fn staleness() {
         now
     ));
     assert!(!is_stale(&at(-Duration::hours(1)), now), "future timestamp");
+}
+
+#[test]
+fn rejects_a_fiat_table_in_a_different_base() {
+    let foreign = FIAT_OK.replace("\"base_code\":\"USD\"", "\"base_code\":\"EUR\"");
+    assert!(matches!(parse_fiat(&foreign), Err(Error::Parse(_))));
+}
+
+#[test]
+fn overflowing_crypto_reciprocal_leaves_a_readable_fiat_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rates.json");
+    let fiat = HashMap::from([("EUR".to_owned(), 0.86)]);
+    let crypto = parse_crypto(r#"{"bitcoin":{"usd":1e-310}}"#);
+    save_cache_to(&path, &merge(fiat, crypto, None)).unwrap();
+    let cached = load_cached_from(&path).unwrap();
+    assert_eq!(cached.per_usd["EUR"], 0.86);
+    assert!(!cached.per_usd.contains_key("BTC"));
+}
+
+#[test]
+fn refresh_uses_download_time_and_keeps_crypto_during_an_outage() {
+    let cached = Rates {
+        per_usd: HashMap::from([("BTC".into(), 0.00002), ("EUR".into(), 0.7)]),
+        fetched_at: Some(ts(1)),
+    };
+    let started = Utc::now();
+    let rates = fetch_with(
+        |url| {
+            if url == FIAT_URL {
+                Ok(FIAT_OK.into())
+            } else {
+                Err(Error::Network("429".into()))
+            }
+        },
+        || Some(cached),
+    )
+    .unwrap();
+    assert!(rates.fetched_at.unwrap() >= started);
+    assert!(!is_stale(&rates, Utc::now()));
+    assert_eq!(rates.per_usd["EUR"], 0.86);
+    assert_eq!(rates.per_usd["BTC"], 0.00002);
+}
+
+#[test]
+fn crypto_refresh_keeps_omitted_coins_and_replaces_new_quotes() {
+    let cached = Rates {
+        per_usd: HashMap::from([("BTC".into(), 0.1), ("LTC".into(), 0.2)]),
+        fetched_at: None,
+    };
+    let rates = fetch_with(
+        |url| Ok(if url == FIAT_URL { FIAT_OK } else { CRYPTO_OK }.into()),
+        || Some(cached),
+    )
+    .unwrap();
+    assert_eq!(rates.per_usd["BTC"], 0.00002);
+    assert_eq!(rates.per_usd["LTC"], 0.2);
+}
+
+#[test]
+fn concurrent_cache_writers_leave_one_complete_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rates.json");
+    let older = Rates {
+        per_usd: HashMap::from([("EUR".into(), 0.8)]),
+        fetched_at: Some(ts(1)),
+    };
+    let newer = Rates {
+        per_usd: HashMap::from([("EUR".into(), 0.9)]),
+        fetched_at: Some(ts(2)),
+    };
+    let start = std::sync::Barrier::new(2);
+    let write = |rates: &Rates| {
+        start.wait();
+        save_cache_to(&path, rates).unwrap();
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| write(&older));
+        write(&newer);
+        other.join().unwrap();
+    });
+    let cached = load_cached_from(&path).unwrap();
+    assert!(cached == older || cached == newer);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }

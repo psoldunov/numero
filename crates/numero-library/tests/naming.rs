@@ -103,3 +103,26 @@ fn ids_must_be_plain_visible_text_file_names() {
         id("Rent.txt")
     );
 }
+
+#[test]
+fn a_new_name_never_replaces_a_file_the_list_missed() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let decomposed = "Cafe\u{301}.txt";
+    let composed = "Café.txt";
+    setup.write_external(decomposed, "from sync");
+    let volume_folds_normalization = setup.folder().join(composed).exists();
+
+    let created = library.create("Café").unwrap();
+
+    assert_eq!(setup.read(decomposed), "from sync");
+    assert_eq!(
+        created.as_str(),
+        if volume_folds_normalization {
+            "Café 2.txt"
+        } else {
+            composed
+        }
+    );
+    assert_eq!(setup.read(created.as_str()), "Café");
+}

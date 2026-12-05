@@ -26,9 +26,8 @@
 //! A QuickJS runtime is not `Send`, and engine functions must be `Send +
 //! Sync`, so one dedicated thread owns the runtime ([`host`]). Each
 //! extension function the engine calls sends a request to that thread and
-//! waits at most [`CALL_TIMEOUT`]; past it the script is interrupted, the
-//! call yields no result, and the function fails fast for [`COOLDOWN`] so a
-//! document calling it on every line cannot freeze the editor. The thread
+//! waits for a bounded reply. A per-call deadline interrupts slow scripts,
+//! and a shared deadline limits bursts of calls across functions. The thread
 //! ends when the last engine holding one of its functions is dropped.
 
 mod convert;
@@ -40,7 +39,6 @@ use std::path::{Path, PathBuf};
 use numero_engine::Engine;
 
 pub use files::{DEFAULT_FILE, DEFAULT_SOURCE};
-pub use host::{CALL_TIMEOUT, COOLDOWN, FILE_TIMEOUT, TIMED_OUT};
 
 use host::{Event, Host, Script};
 
@@ -54,15 +52,21 @@ pub fn extensions_dir() -> Option<PathBuf> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadLog {
     pub lines: Vec<String>,
+    error_lines: Vec<usize>,
 }
 
 impl LoadLog {
     /// The lines that report an error.
     pub fn errors(&self) -> impl Iterator<Item = &str> {
-        self.lines
+        self.error_lines
             .iter()
-            .map(String::as_str)
-            .filter(|line| line.starts_with("Error"))
+            .filter_map(|&index| self.lines.get(index).map(String::as_str))
+    }
+
+    /// Appends a host or engine diagnostic to the display log and marks it as an error.
+    fn push_error(&mut self, line: String) {
+        self.error_lines.push(self.lines.len());
+        self.lines.push(line);
     }
 }
 
@@ -72,11 +76,12 @@ pub fn load(dir: &Path, engine: &mut Engine) -> LoadLog {
     let mut log = LoadLog::default();
     log.lines.push(format!("Extension path: {}", dir.display()));
     if let Err(error) = files::seed(dir) {
-        log.lines
-            .push(format!("Error preparing {}: {error}", dir.display()));
+        log.push_error(format!("Error preparing {}: {error}", dir.display()));
     }
     let (found, errors) = files::scripts(dir);
-    log.lines.extend(errors);
+    for error in errors {
+        log.push_error(error);
+    }
     if found.is_empty() {
         return log;
     }
@@ -90,17 +95,21 @@ pub fn load(dir: &Path, engine: &mut Engine) -> LoadLog {
         .collect();
     match host::start(scripts) {
         Ok(host) => apply(host, engine, &mut log),
-        Err(error) => log.lines.push(format!("Error: {error}")),
+        Err(error) => log.push_error(format!("Error: {error}")),
     }
     log
 }
 
-/// Hand the scripts' requests to the engine, in the order they made them.
+/// Applies `host` events to `engine` in order and appends their output to `log`.
 fn apply(host: Host, engine: &mut Engine, log: &mut LoadLog) {
     for event in &host.events {
         let outcome = match event {
             Event::Log(line) => {
                 log.lines.push(line.clone());
+                Ok(())
+            }
+            Event::Error(line) => {
+                log.push_error(line.clone());
                 Ok(())
             }
             Event::SetVariable(name, value) => engine
@@ -115,7 +124,7 @@ fn apply(host: Host, engine: &mut Engine, log: &mut LoadLog) {
             }
         };
         if let Err(message) = outcome {
-            log.lines.push(format!("Error: {message}"));
+            log.push_error(format!("Error: {message}"));
         }
     }
 }

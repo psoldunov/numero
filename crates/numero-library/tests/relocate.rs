@@ -5,6 +5,7 @@ use std::fs;
 use common::{Setup, id, ids, listing};
 use numero_library::{Library, Saved};
 
+/// Moves the files, ordering, last-open selection and save baseline together.
 #[test]
 fn move_into_carries_files_order_and_last_open_over() {
     let setup = Setup::new();
@@ -23,7 +24,6 @@ fn move_into_carries_files_order_and_last_open_over() {
     assert_eq!(moved.open_last("").unwrap().0, rent);
     let reopened = Library::open(&target, &setup.state());
     assert_eq!(ids(&reopened), vec!["Food.txt", "Rent.txt"]);
-    // What was known moved too: a save is not a conflict.
     assert_eq!(moved.save(&rent, "Rent\n2").unwrap(), Saved::Written);
 }
 
@@ -63,4 +63,42 @@ fn moving_into_the_same_folder_changes_nothing() {
 
     assert_eq!(ids(&same), vec!["Rent.txt"]);
     assert_eq!(setup.listing(), vec!["Rent.txt"]);
+}
+
+#[test]
+fn moving_a_whitespace_only_name_gives_it_a_title() {
+    let setup = Setup::new();
+    setup.write_external(" .txt", "text");
+    let target = setup.folder().with_file_name("Shared");
+
+    let moved = setup.open().move_into(&target).unwrap();
+
+    assert_eq!(ids(&moved), ["Untitled.txt"]);
+    assert_eq!(
+        fs::read_to_string(target.join("Untitled.txt")).unwrap(),
+        "text"
+    );
+}
+
+#[test]
+fn move_into_stops_at_an_error_and_keeps_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let setup = Setup::new();
+    let mut library = setup.open();
+    library.create("Rent").unwrap();
+    library.create("Food").unwrap();
+    let target = setup.folder().with_file_name("Read only");
+    fs::create_dir(&target).unwrap();
+    let original = fs::metadata(&target).unwrap().permissions();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = library.move_into(&target);
+    fs::set_permissions(&target, original).unwrap();
+
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(listing(&target).is_empty());
+    assert_eq!(ids(&setup.open()), ["Food.txt", "Rent.txt"]);
 }

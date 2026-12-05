@@ -177,6 +177,10 @@ fn a_hand_edited_metadata_file_cannot_name_files_outside_the_folder() {
 }
 
 #[allow(clippy::unwrap_used)]
+/// Sets the modification time of the named fixture file to the given seconds since the Unix epoch.
+///
+/// # Panics
+/// Panics if opening the file or setting its timestamp fails.
 fn set_modified(setup: &Setup, name: &str, seconds: u64) {
     let file = fs::File::options()
         .write(true)
