@@ -8,10 +8,10 @@
 //! them on tracks a step back. The calculator's result green is the one
 //! accent, for what is switched on and the one button that moves files.
 
-use gpui::{App, Hsla, rgb};
+use gpui::{App, Hsla};
 use gpui_component::ActiveTheme as _;
 
-use crate::theme::Palette;
+use crate::theme::{Palette, color};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Look {
@@ -85,10 +85,6 @@ impl Look {
             danger,
         }
     }
-}
-
-fn color(hex: u32) -> Hsla {
-    Hsla::from(rgb(hex))
 }
 
 #[cfg(test)]

@@ -130,7 +130,8 @@ impl Palette {
     }
 }
 
-fn color(hex: u32) -> Hsla {
+/// The opaque colour written as `hex`, `0xRRGGBB`.
+pub(crate) fn color(hex: u32) -> Hsla {
     Hsla::from(rgb(hex))
 }
 

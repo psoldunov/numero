@@ -15,7 +15,7 @@ use gpui::{App, AppContext as _, Task};
 use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Handle, Icon, OfflineReason, ToolTip, TrayMethods as _};
 
-use super::{TITLE, TrayEvent, TrayItem, glyph};
+use super::{MENU, TITLE, TrayEvent, TrayItem, glyph, send};
 use crate::system::Event;
 
 /// The icon packaging installs, `hicolor/symbolic/apps/numero-symbolic.svg`.
@@ -54,10 +54,9 @@ impl std::fmt::Debug for Tray {
 }
 
 impl Tray {
-    /// Registers the item with `menu`, the menu's entries, and reports to
-    /// `events` whether it shows and what the user does with it.
+    /// Registers the item with [`MENU`] and reports to `events` whether it
+    /// shows and what the user does with it.
     pub(in crate::system) fn start(
-        menu: Vec<Option<(&'static str, TrayItem)>>,
         events: Sender<Event>,
         cx: &App,
     ) -> Self {
@@ -69,7 +68,6 @@ impl Tray {
             for attempt in 1..=ATTEMPTS {
                 let tray = NumeroTray {
                     events: events.clone(),
-                    menu: menu.clone(),
                     glyph,
                 };
                 match tray.spawn().await {
@@ -111,11 +109,6 @@ impl Drop for Tray {
             tracing::info!("took the tray item down");
         }
     }
-}
-
-fn send(events: &Sender<Event>, event: TrayEvent) {
-    // The app quitting closes the channel; the item goes with it.
-    let _gone = events.try_send(Event::Tray(event));
 }
 
 /// The colour the tray draws the glyph in, one that reads on the panel.
@@ -170,7 +163,6 @@ impl Glyph {
 
 struct NumeroTray {
     events: Sender<Event>,
-    menu: Vec<Option<(&'static str, TrayItem)>>,
     glyph: Glyph,
 }
 
@@ -208,8 +200,7 @@ impl ksni::Tray for NumeroTray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        self.menu
-            .iter()
+        MENU.iter()
             .map(|entry| match *entry {
                 Some((label, item)) => StandardItem {
                     label: label.to_owned(),

@@ -2,12 +2,16 @@
 //! `StatusNotifierItem`, and in the menu bar on macOS, an `NSStatusItem`.
 //! A left click shows or hides the window; a right click opens the menu
 //! (`docs/numi-spec-ui.md` §6.1). Numi's licence and update items are left
-//! out.
+//! out, and so is Print, which Numero can't do yet.
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+
+use async_channel::Sender;
+
+use super::Event;
 
 #[cfg(target_os = "linux")]
 pub(super) use linux::Tray;
@@ -32,7 +36,6 @@ pub(crate) enum TrayEvent {
 pub(crate) enum TrayItem {
     Import,
     Export,
-    Print,
     CopyToClipboard,
     Docs,
     Preferences,
@@ -40,12 +43,11 @@ pub(crate) enum TrayItem {
 }
 
 /// The menu, top to bottom: each item's label and what it does, `None` for
-/// a separator. Numi's own order: Import, Export, Print, Copy to Clipboard;
-/// Docs, Preferences; Quit.
-pub(crate) const MENU: [Option<(&str, TrayItem)>; 9] = [
+/// a separator. Numi's own order: Import, Export, Copy to Clipboard; Docs,
+/// Preferences; Quit.
+pub(crate) const MENU: [Option<(&str, TrayItem)>; 8] = [
     Some(("Import\u{2026}", TrayItem::Import)),
     Some(("Export\u{2026}", TrayItem::Export)),
-    Some(("Print\u{2026}", TrayItem::Print)),
     Some(("Copy to Clipboard", TrayItem::CopyToClipboard)),
     None,
     Some(("Docs", TrayItem::Docs)),
@@ -57,21 +59,10 @@ pub(crate) const MENU: [Option<(&str, TrayItem)>; 9] = [
 /// What the tooltip and the item's title say.
 const TITLE: &str = "Numero";
 
-/// The menu as `available` leaves it: the items it offers, with no
-/// separator at either end or two in a row.
-pub(crate) fn menu(available: impl Fn(TrayItem) -> bool) -> Vec<Option<(&'static str, TrayItem)>> {
-    let mut entries: Vec<Option<(&str, TrayItem)>> = Vec::new();
-    for entry in MENU {
-        match entry {
-            Some((_, item)) if !available(item) => {}
-            None if matches!(entries.last(), None | Some(None)) => {}
-            entry => entries.push(entry),
-        }
-    }
-    if entries.last() == Some(&None) {
-        entries.pop();
-    }
-    entries
+/// Reports `event` to the app through `events`. An app that is quitting has
+/// closed the channel, and the item goes with it.
+fn send(events: &Sender<Event>, event: TrayEvent) {
+    let _gone = events.try_send(Event::Tray(event));
 }
 
 /// The app icon's #, as an alpha mask `size` pixels square: the four
@@ -147,7 +138,6 @@ mod tests {
             [
                 "Import\u{2026}",
                 "Export\u{2026}",
-                "Print\u{2026}",
                 "Copy to Clipboard",
                 "Docs",
                 "Preferences\u{2026}",
@@ -155,28 +145,6 @@ mod tests {
             ]
         );
         assert_eq!(MENU.last(), Some(&Some(("Quit Numero", TrayItem::Quit))));
-    }
-
-    #[test]
-    fn items_the_app_cant_do_yet_leave_no_stray_separator() {
-        let without = menu(|item| !matches!(item, TrayItem::Docs | TrayItem::Preferences));
-        let shape: Vec<Option<TrayItem>> = without
-            .iter()
-            .map(|entry| entry.map(|(_, item)| item))
-            .collect();
-        assert_eq!(
-            shape,
-            [
-                Some(TrayItem::Import),
-                Some(TrayItem::Export),
-                Some(TrayItem::Print),
-                Some(TrayItem::CopyToClipboard),
-                None,
-                Some(TrayItem::Quit),
-            ]
-        );
-        assert_eq!(menu(|_| true).len(), MENU.len());
-        assert!(menu(|_| false).is_empty());
     }
 
     #[test]

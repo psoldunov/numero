@@ -284,7 +284,7 @@ fn set_menu_bar_mode(on: bool, cx: &mut App) {
     desktop.tray_shown = false;
     if on {
         let events = desktop.events.clone();
-        let tray = tray::Tray::start(tray::menu(offered), events, cx);
+        let tray = tray::Tray::start(events, cx);
         cx.global_mut::<Desktop>().tray = Some(tray);
     }
     #[cfg(target_os = "macos")]
@@ -300,12 +300,6 @@ fn set_menu_bar_mode(on: bool, cx: &mut App) {
         }
     }
     tracing::info!(on, "menu-bar mode");
-}
-
-/// Whether the tray offers `item`: everything the app has a command for.
-const fn offered(item: TrayItem) -> bool {
-    // Numero has no printing yet.
-    !matches!(item, TrayItem::Print)
 }
 
 /// Binds the global shortcut, or unbinds it.
@@ -342,7 +336,6 @@ fn choose(item: TrayItem, cx: &mut App) {
         TrayItem::Export => on_calculator(&menus::ExportFile, cx),
         TrayItem::CopyToClipboard => on_calculator(&menus::CopyToClipboard, cx),
         TrayItem::Docs => on_calculator(&menus::OpenDocs, cx),
-        TrayItem::Print => tracing::warn!("Numero can't print yet"),
     }
 }
 
