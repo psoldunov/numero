@@ -1,9 +1,11 @@
 //! The runtime half of [`Vocab`]: Numi-style unit ids, extension units
 //! and functions.
 
+use crate::ext::ExtensionError;
+use crate::lexer::symbol;
 use crate::num::Num;
 use crate::units::{Dim, Factor, PREFIXES, Prefixes, UnitDef, UnitRef, UnitTable, unit_index};
-use crate::vocab::{Func, Meaning, Vocab, english, split_variants};
+use crate::vocab::{Func, Meaning, Vocab, english, is_case_sensitive, split_variants};
 
 impl Vocab {
     /// Numi-style unit id: `m`, `km`, `m2`, `foot3`, `GiB`, `USD`.
@@ -94,6 +96,10 @@ impl Vocab {
 
     /// Register an extension unit with the given ID, phrases, symbol and display
     /// format. The supplied factor is in the canonical unit of its dimension.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a spelling is already used by an extension function.
     pub fn add_unit(
         &mut self,
         id: &str,
@@ -102,7 +108,19 @@ impl Vocab {
         dim: Dim,
         factor: Num,
         format: &str,
-    ) {
+    ) -> Result<(), ExtensionError> {
+        let spellings = || split_variants(phrases).chain([id]).chain(symbol);
+        if spellings().any(|phrase| {
+            let normalized = phrase.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.trie
+                .conflicts(&normalized, is_case_sensitive(phrase), |meaning| {
+                    matches!(meaning, Meaning::Func(Func::Custom(_)))
+                })
+        }) {
+            return Err(ExtensionError::Invalid(
+                "unit phrase conflicts with function",
+            ));
+        }
         self.units.push(UnitDef {
             id: id.to_string(),
             dim,
@@ -120,16 +138,48 @@ impl Vocab {
             .push(symbol.map_or_else(|| format.clone(), str::to_string));
         self.unit_formats.push(format);
         let unit = UnitRef::plain(self.units.len() - 1);
-        for phrase in split_variants(phrases).chain([id]).chain(symbol) {
+        for phrase in spellings() {
             self.insert(phrase, Meaning::Unit(unit));
         }
+        Ok(())
     }
 
     /// Register the function ID and aliases at its engine-owned index.
-    pub fn add_function(&mut self, index: u16, id: &str, phrases: &str) {
-        for phrase in split_variants(phrases).chain(std::iter::once(id)) {
-            self.insert(phrase, Meaning::Func(Func::Custom(index)));
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty ID or any spelling that is already in use.
+    pub fn add_function(
+        &mut self,
+        index: u16,
+        id: &str,
+        phrases: &str,
+    ) -> Result<(), ExtensionError> {
+        if id.trim().is_empty() {
+            return Err(ExtensionError::Invalid("function id"));
         }
+        let spellings: Vec<_> = [id]
+            .into_iter()
+            .chain(split_variants(phrases))
+            .map(|phrase| phrase.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        for (position, phrase) in spellings.iter().enumerate() {
+            if self
+                .trie
+                .conflicts(phrase, is_case_sensitive(phrase), |_| true)
+                || symbol(phrase).is_some_and(|(_, len)| len == phrase.len())
+            {
+                return Err(ExtensionError::Invalid(if position == 0 {
+                    "duplicate function id"
+                } else {
+                    "duplicate function phrase"
+                }));
+            }
+        }
+        for phrase in spellings {
+            self.insert(&phrase, Meaning::Func(Func::Custom(index)));
+        }
+        Ok(())
     }
 }
 

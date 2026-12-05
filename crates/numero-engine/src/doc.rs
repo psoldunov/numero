@@ -98,6 +98,16 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
         .and_then(|value| validated_ppi(*value).ok())
         .unwrap_or(default_ppi);
     vars.insert("ppi".into(), Value::plain(ppi));
+    let mut env = UnitEnv {
+        ppi,
+        em: EmLength::Pixels(setting(inputs.config.em_px)),
+    };
+    if let Some(em) = vars
+        .remove("em")
+        .and_then(|value| em_length(value, env, inputs.vocab))
+    {
+        env.em = em;
+    }
     let names = vars.keys().cloned().collect();
     let mut state = State {
         vars,
@@ -105,10 +115,7 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
         block: Vec::new(),
         block_sum: None,
         prev: None,
-        env: UnitEnv {
-            ppi,
-            em: EmLength::Pixels(setting(inputs.config.em_px)),
-        },
+        env,
         grand_total: Total::Empty,
     };
     let lines = document
@@ -224,6 +231,7 @@ fn result(kind: LineKind, spans: Vec<Span>, effect: Effect) -> (LineResult, Effe
 /// Evaluate the line using the inputs and document state, applying any
 /// assignment and returning the line result and its document effect.
 /// A bare `prev` with nothing above leaves the grand total alone (§5 [oracle]).
+/// An out-of-range literal alone among free text is a note.
 fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineResult, Effect) {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -279,6 +287,12 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
         .iter()
         .any(|token| matches!(token.tok, Tok::InvalidNumber))
     {
+        if assignment.is_none()
+            && resolved.len() == 1
+            && body.iter().any(|token| matches!(token.tok, Tok::Ident))
+        {
+            return result(LineKind::Comment, spans, Effect::Skip);
+        }
         return result(LineKind::Error, spans, Effect::Break);
     }
     let expr = match parse(resolved) {
@@ -313,22 +327,23 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
 }
 
 /// Return the byte after the last label colon on the line, ignoring
-/// colons in clock times or after a comment (§2.1).
+/// colons in clock times, in quoted text or after an unquoted comment (§2.1).
 fn label_end(line: &str) -> Option<usize> {
-    let code_end = [line.find("//"), line.find('"')]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(line.len());
     let bytes = line.as_bytes();
     let in_clock = |i: usize| {
         i > 0 && bytes[i - 1].is_ascii_digit() && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
     };
-    let colon = line[..code_end]
-        .char_indices()
-        .filter(|&(i, c)| c == ':' && !in_clock(i))
-        .map(|(i, _)| i)
-        .next_back()?;
+    let mut quoted = false;
+    let mut colon = None;
+    for (i, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'/' if !quoted && bytes.get(i + 1) == Some(&b'/') => break,
+            b':' if !quoted && !in_clock(i) => colon = Some(i),
+            _ => {}
+        }
+    }
+    let colon = colon?;
     line[..colon]
         .chars()
         .any(char::is_alphanumeric)
