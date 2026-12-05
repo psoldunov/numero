@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 pub(crate) use numero_library::{
-    CalculationId, Changes, Entry, FolderWatcher, Library, Saved, title, watch,
+    CalculationId, Changes, Entry, FolderWatcher, Library, Saved, Scan, scan, title, watch,
 };
 
 /// What the first run shows: Numi's own welcome sample.

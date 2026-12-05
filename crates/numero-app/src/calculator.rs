@@ -132,9 +132,9 @@ pub(crate) struct Calculator {
     _watcher: Option<FolderWatcher>,
     _watch_task: Option<Task<()>>,
     _poll_task: Option<Task<()>>,
-    /// The calculations' files as last listed or written; `None` until the
-    /// folder in use has been listed.
-    listed: Option<sync::Listing>,
+    /// How often the app has written to the calculations folder or read
+    /// changes from it: a listing made while this moved is out of date.
+    library_changes: u64,
     /// The open calculation; `None` when nothing is kept on disk.
     pub(crate) current: Option<CalculationId>,
     /// The list of calculations: whether it is open, its search field and
@@ -256,7 +256,7 @@ impl Calculator {
             _watcher: None,
             _watch_task: None,
             _poll_task: None,
-            listed: None,
+            library_changes: 0,
             current,
             list_open: false,
             search,
