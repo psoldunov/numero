@@ -106,6 +106,27 @@ fn labels_come_out_at_the_desktop_size() {
     assert_eq!(huge.rem_px(), Some(TEXT_PX.1 / LABEL_REMS));
 }
 
+#[gpui::test]
+fn probe_theme_reload(cx: &mut gpui::TestAppContext) {
+    use gpui_component::{Theme, ThemeMode};
+    cx.update(|cx| {
+        gpui::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        Theme::update(cx, |theme| {
+            theme.font_family = "Desk Sans".into();
+            theme.mono_font_family = "Desk Mono".into();
+            theme.font_size = gpui::px(19.);
+        });
+        for mode in [ThemeMode::Light, ThemeMode::Light, ThemeMode::Dark] {
+            Theme::change(mode, None, cx);
+            let theme = Theme::global(cx);
+            assert_eq!(theme.font_family.as_ref(), "Desk Sans");
+            assert_eq!(theme.mono_font_family.as_ref(), "Desk Mono");
+            assert_eq!(theme.font_size, gpui::px(19.));
+        }
+    });
+}
+
 #[test]
 fn an_installed_family_matches_without_case() {
     let names = vec!["SF Pro Display".to_owned(), "Noto Sans".to_owned()];

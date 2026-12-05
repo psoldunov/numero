@@ -335,6 +335,16 @@ mod tests {
     }
 
     #[test]
+    fn only_a_function_key_does_without_ctrl_alt_or_the_platform_key() {
+        for bare in ["a", "7", "space", "-", "shift-a", "shift-enter"] {
+            assert!(Hotkey::parse(bare).is_err(), "{bare}");
+        }
+        for fine in ["f8", "shift-f8", "ctrl-a", "alt-a", "cmd-a", "super-a"] {
+            assert!(Hotkey::parse(fine).is_ok(), "{fine}");
+        }
+    }
+
+    #[test]
     fn the_portal_gets_the_xdg_notation() {
         assert_eq!(parsed("ctrl-alt-space").xdg_trigger(), "CTRL+ALT+space");
         assert_eq!(parsed("shift-super-k").xdg_trigger(), "SHIFT+LOGO+k");

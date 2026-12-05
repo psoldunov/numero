@@ -276,6 +276,27 @@ mod tests {
     }
 
     #[test]
+    fn a_title_bar_above_its_display_comes_back_onto_it() {
+        let placement = place(Some(&saved(Some(40.), Some(-300.))), &[MAIN]);
+        assert_eq!(
+            placement.frame,
+            Frame::At(Bounds::new(
+                point(px(40.), px(0.)),
+                size(px(500.), px(420.))
+            ))
+        );
+    }
+
+    #[test]
+    fn a_window_from_a_larger_display_since_gone_fits_the_main_one() {
+        let mut frame = saved(Some(40.), Some(80.));
+        frame.display = Some(7);
+        (frame.width, frame.height) = (3000., 1900.);
+        let placement = place(Some(&frame), &[MAIN]);
+        assert_eq!(placement.frame, Frame::Centered(MAIN.bounds.size));
+    }
+
+    #[test]
     fn wayland_keeps_only_the_size() {
         let placement = place(Some(&saved(None, None)), &[MAIN]);
         assert_eq!(placement.frame, Frame::Centered(size(px(500.), px(420.))));

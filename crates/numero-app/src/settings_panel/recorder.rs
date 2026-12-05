@@ -286,6 +286,12 @@ mod tests {
     }
 
     #[test]
+    fn a_key_no_global_shortcut_can_be_on_is_refused() {
+        assert_eq!(press("ctrl-alt-é"), Outcome::Refuse);
+        assert_eq!(press("ctrl-volumeup"), Outcome::Refuse);
+    }
+
+    #[test]
     fn a_shortcut_reads_as_the_platform_writes_it() {
         let shown = describe("ctrl-alt-space");
         if cfg!(target_os = "macos") {

@@ -288,6 +288,78 @@ mod tests {
     }
 
     #[test]
+    fn launches_that_compete_for_the_socket_leave_one_numero() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..20 {
+            let path = dir.path().join(format!("numero-{round}.sock"));
+            drop(UnixListener::bind(&path).unwrap());
+            let start = std::sync::Barrier::new(8);
+            let (events, _received) = async_channel::unbounded();
+            let firsts = thread::scope(|scope| {
+                let launches: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            match claim_at(&path, &[]) {
+                                Claim::First(instance) => {
+                                    instance.map(|instance| instance.serve(events.clone()));
+                                    1
+                                }
+                                Claim::Forwarded => 0,
+                            }
+                        })
+                    })
+                    .collect();
+                launches
+                    .into_iter()
+                    .map(|launch| launch.join().unwrap())
+                    .sum::<usize>()
+            });
+            assert_eq!(firsts, 1, "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_numero_that_answers_late_is_still_the_one_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("numero.sock");
+        let _busy = UnixListener::bind(&path).unwrap();
+
+        assert!(matches!(claim_at(&path, &[]), Claim::Forwarded));
+    }
+
+    #[test]
+    fn more_openings_than_a_message_holds_all_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("numero.sock");
+        let Claim::First(Some(first)) = claim_at(&path, &[]) else {
+            panic!("the first launch should listen");
+        };
+        let (events, received) = async_channel::unbounded();
+        first.serve(events);
+        let files = (0..MAX_OPENINGS * 2 + 3)
+            .map(|index| Opening::File(PathBuf::from(format!("/tmp/{index}.txt"))));
+        let long = std::iter::repeat_n(
+            Opening::Link(Link::New {
+                text: "\u{1}".repeat(1 << 20),
+            }),
+            3,
+        );
+        let asked: Vec<Opening> = files.chain(long).collect();
+
+        assert!(matches!(claim_at(&path, &asked), Claim::Forwarded));
+
+        let mut got = Vec::new();
+        while got.len() < asked.len() {
+            let Ok(Event::Open(batch)) = received.recv_blocking() else {
+                panic!("the first launch should hear of every opening");
+            };
+            got.extend(batch);
+        }
+        assert_eq!(got, asked);
+    }
+
+    #[test]
     fn a_socket_left_behind_is_taken_over() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("numero.sock");
