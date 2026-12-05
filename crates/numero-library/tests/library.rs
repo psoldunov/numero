@@ -36,6 +36,26 @@ fn the_calculation_open_last_reopens_at_start() {
     assert_eq!((opened, text.as_str()), (first, "one\n1 + 1"));
 }
 
+/// Checks that updating the saved selection leaves a stale temporary link and its target intact.
+#[test]
+fn persisting_library_metadata_leaves_unowned_temporary_paths_alone() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let rent = library.create("Rent").unwrap();
+    let food = library.create("Food").unwrap();
+    let calculation = setup.folder().join(rent.as_str());
+    let stale = setup.state().join("library.json.tmp");
+    std::os::unix::fs::symlink(&calculation, &stale).unwrap();
+
+    library.set_last_open(&rent);
+
+    assert_eq!(setup.read(rent.as_str()), "Rent");
+    assert_eq!(fs::read_link(stale).unwrap(), calculation);
+    let mut reopened = setup.open();
+    assert_eq!(reopened.ids(), [food, rent.clone()]);
+    assert_eq!(reopened.open_last(WELCOME).unwrap(), (rent, "Rent".into()));
+}
+
 #[test]
 fn a_case_only_rename_reopens_under_the_listed_name() {
     let setup = Setup::new();

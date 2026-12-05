@@ -55,13 +55,14 @@ pub fn save_cache(rates: &Rates) -> Result<(), Error> {
     save_cache_to(&path, rates)
 }
 
-/// Whether `rates` are older than [`MAX_AGE`] at `now`. Rates with no
-/// fetch time count as stale; a timestamp in the future counts as fresh.
+/// Returns whether `rates` lack a fetch time or were fetched more than
+/// [`MAX_AGE`] away from `now` in either direction.
 pub fn is_stale(rates: &Rates, now: DateTime<Utc>) -> bool {
     match rates.fetched_at {
         None => true,
         Some(at) => now
             .signed_duration_since(at)
+            .abs()
             .to_std()
             .is_ok_and(|age| age > MAX_AGE),
     }

@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -127,7 +127,7 @@ pub(crate) fn read(path: &Path) -> io::Result<(String, Option<Stamp>)> {
 }
 
 /// Returns a unique hidden temporary file in `folder` with `text` and any
-/// supplied `permissions` written and synced.
+/// supplied `permissions` written and synced. New files use the process umask.
 ///
 /// # Errors
 /// Returns an error if the text exceeds the file size limit or staging fails.
@@ -143,7 +143,11 @@ fn staged_text(
         ));
     }
     fs::create_dir_all(folder)?;
-    let mut temporary = NamedTempFile::new_in(folder)?;
+    let mut builder = tempfile::Builder::new();
+    if permissions.is_none() {
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut temporary = builder.tempfile_in(folder)?;
     let written = temporary.write_all(text.as_bytes()).and_then(|()| {
         if let Some(permissions) = permissions {
             temporary.as_file().set_permissions(permissions)?;

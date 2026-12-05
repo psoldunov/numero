@@ -172,6 +172,11 @@ fn staleness() {
         now
     ));
     assert!(!is_stale(&at(-Duration::hours(1)), now), "future timestamp");
+    assert!(
+        !is_stale(&at(-Duration::hours(6)), now),
+        "exactly MAX_AGE ahead"
+    );
+    assert!(is_stale(&at(-Duration::weeks(1)), now), "clock corrected");
 }
 
 /// Checks that a non-USD fiat table returns a parse error.

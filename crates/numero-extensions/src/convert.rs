@@ -14,6 +14,9 @@ use rquickjs::{
 /// Extension phrases are aliases. Bound the work needed to read a script array.
 const MAX_PHRASES: usize = 4096;
 
+/// Caps how far the lexer can look ahead while matching one extension alias.
+const MAX_ALIAS_BYTES: usize = 512;
+
 /// Caps the template that the engine expands on each result line.
 const MAX_UNIT_FORMAT_BYTES: usize = 256;
 
@@ -210,11 +213,12 @@ pub fn value_dict<'js>(ctx: &Ctx<'js>, value: &ScriptValue) -> rquickjs::Result<
     Ok(dict)
 }
 
-/// Converts the unit dictionary `dict` to an engine unit specification.
+/// Converts the unit dictionary `dict` to an engine unit specification within
+/// the `text` budget.
 ///
 /// # Errors
 ///
-/// Rejects missing required fields, invalid field values or oversized display formats.
+/// Rejects missing or invalid fields, oversized aliases and oversized display formats.
 pub fn unit_spec<'js>(
     dict: &Object<'js>,
     text: &mut TextBudget<'_, 'js>,
@@ -229,30 +233,48 @@ pub fn unit_spec<'js>(
         ));
     }
     let format = default_to_id(format, &id, text)?;
+    let ratio = number_field(dict, "ratio", text)?.ok_or("missing \"ratio\"")?;
+    let international_symbol = string_field(dict, "internationalSymbol", text)?;
+    check_aliases(&id, &phrases, international_symbol.as_deref())?;
     Ok(UnitSpec {
         phrases,
         base_unit_id,
         format,
-        ratio: number_field(dict, "ratio", text)?.ok_or("missing \"ratio\"")?,
-        international_symbol: string_field(dict, "internationalSymbol", text)?,
+        ratio,
+        international_symbol,
         id,
     })
 }
 
-/// Converts the function dictionary `dict` to an engine function specification.
+/// Converts the function dictionary `dict` to an engine function
+/// specification within the `text` budget.
 ///
 /// # Errors
 ///
-/// Rejects an invalid or missing ID or invalid phrases.
+/// Rejects a missing or invalid ID or any invalid or oversized alias.
 pub fn function_spec<'js>(
     dict: &Object<'js>,
     text: &mut TextBudget<'_, 'js>,
 ) -> Result<FunctionSpec, String> {
     let id = required_string(dict, "id", text)?;
-    Ok(FunctionSpec {
-        phrases: default_to_id(phrases(dict, text)?, &id, text)?,
-        id,
-    })
+    let phrases = default_to_id(phrases(dict, text)?, &id, text)?;
+    check_aliases(&id, &phrases, None)?;
+    Ok(FunctionSpec { phrases, id })
+}
+
+/// Checks the ID, comma-separated phrases and optional symbol before registration.
+///
+/// # Errors
+///
+/// Returns a diagnostic when any alias is longer than the byte limit.
+fn check_aliases(id: &str, phrases: &str, symbol: Option<&str>) -> Result<(), String> {
+    let mut aliases = phrases.split(',').map(str::trim).chain([id]).chain(symbol);
+    if aliases.any(|alias| alias.len() > MAX_ALIAS_BYTES) {
+        return Err(format!(
+            "extension alias exceeds the {MAX_ALIAS_BYTES}-byte limit"
+        ));
+    }
+    Ok(())
 }
 
 /// Uses `value` if present, or reserves and copies the fallback `id`.

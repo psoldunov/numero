@@ -29,19 +29,27 @@ impl Library {
         Ok(id)
     }
 
-    /// Writes `text` to the calculation, unless its file changed on disk
-    /// since the library last read or wrote it: then the file is left alone
-    /// and `text` goes to a conflict copy, `<name> (conflict).txt` (then
-    /// `(conflict 2)`, `(conflict 3)`…), listed right above it and made
-    /// the open one. A file gone from disk is written back. Where atomic
-    /// exchange is available, a file changed between the read and exchange is
-    /// preserved separately. Elsewhere, a plain rename replaces it.
+    /// Writes `text` to the calculation at `id` and returns the save outcome.
+    /// A known file with different or unreadable contents is left in place.
+    /// So is a file still reachable through an old name after a rescan.
+    /// Edits go to a numbered conflict copy, which becomes the open calculation.
+    /// A file gone from disk is written back. Where atomic exchange is
+    /// available, a file changed between the read and exchange is preserved
+    /// separately. Elsewhere, a plain rename replaces it.
     ///
     /// # Errors
     /// Returns an error if the calculation cannot be read, staged or saved.
     pub fn save(&mut self, id: &CalculationId, text: &str) -> io::Result<Saved> {
         let path = self.folder.join(id.as_str());
         let result = match files::read(&path) {
+            Ok(_)
+                if !self.order.contains(id)
+                    && !files::names(&self.folder)
+                        .iter()
+                        .any(|name| name == id.as_str()) =>
+            {
+                return self.save_conflict(id, text);
+            }
             Ok((on_disk, stamp)) if on_disk == text => Ok((stamp, None)),
             Ok((on_disk, _)) if self.known.get(id).is_some_and(|known| *known != on_disk) => {
                 return self.save_conflict(id, text);
@@ -49,6 +57,10 @@ impl Library {
             Ok((on_disk, _)) => files::replace(&self.folder, id, text, &on_disk),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 files::write_new(&self.folder, id, text).map(|stamp| (stamp, None))
+            }
+            Err(error) if self.known.contains_key(id) => {
+                tracing::warn!(%error, %id, "couldn't read the calculation before saving");
+                return self.save_conflict(id, text);
             }
             Err(error) => return Err(error),
         };
