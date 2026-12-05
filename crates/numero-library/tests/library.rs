@@ -1,6 +1,9 @@
 mod common;
 
 use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::process::Command;
 
 use common::{Setup, id, ids};
 use numero_library::{Entry, Library, title};
@@ -34,6 +37,181 @@ fn the_calculation_open_last_reopens_at_start() {
     let (opened, text) = setup.open().open_last(WELCOME).unwrap();
 
     assert_eq!((opened, text.as_str()), (first, "one\n1 + 1"));
+}
+
+#[test]
+fn opening_a_missing_known_folder_keeps_its_order_and_selection() {
+    let setup = Setup::new();
+    let folder = setup.folder();
+    let mut library = setup.open();
+    let first = library.create("First").unwrap();
+    let second = library.create("Second").unwrap();
+    library.set_last_open(&first);
+    let alias = folder.with_file_name("Alias");
+    std::os::unix::fs::symlink(&folder, &alias).unwrap();
+    let unavailable = folder.with_file_name("Unavailable");
+    fs::rename(&folder, &unavailable).unwrap();
+
+    let mut reopened = Library::open(&alias, &setup.state());
+
+    assert!(!folder.exists());
+    assert_eq!(reopened.ids(), [second.clone(), first.clone()]);
+    assert_eq!(
+        reopened.open_last(WELCOME).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    fs::rename(&unavailable, &folder).unwrap();
+    assert!(reopened.rescan().added.is_empty());
+    assert_eq!(reopened.open_last(WELCOME).unwrap().0, first);
+    let mut restored = setup.open();
+    assert_eq!(restored.ids(), [second, first.clone()]);
+    assert_eq!(restored.open_last(WELCOME).unwrap().0, first);
+}
+
+#[test]
+fn opening_a_missing_previously_empty_folder_does_not_recreate_it() {
+    let setup = Setup::new();
+    assert!(setup.open().is_empty());
+    fs::remove_dir(setup.folder()).unwrap();
+
+    assert!(setup.open().is_empty());
+    assert!(!setup.folder().exists());
+}
+
+#[test]
+fn saving_after_the_folder_disappears_fails_without_recreating_it() {
+    let setup = Setup::new();
+    let folder = setup.folder();
+    let mut library = setup.open();
+    let id = library.create("Rent").unwrap();
+    let unavailable = folder.with_file_name("Unavailable");
+    fs::rename(&folder, &unavailable).unwrap();
+
+    assert_eq!(
+        library.save(&id, "edited").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert!(!folder.exists());
+    assert_eq!(
+        fs::read_to_string(unavailable.join(id.as_str())).unwrap(),
+        "Rent"
+    );
+
+    fs::rename(&unavailable, &folder).unwrap();
+    library.save(&id, "edited").unwrap();
+    assert_eq!(setup.read(id.as_str()), "edited");
+}
+
+#[test]
+fn saving_keeps_the_calculations_group_and_mode() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let id = library.create("Rent").unwrap();
+    let target = setup.folder().join(id.as_str());
+    let file = fs::File::open(&target).unwrap();
+    let original = file.metadata().unwrap().gid();
+    let groups = Command::new("id").arg("-G").output().unwrap();
+    assert!(groups.status.success());
+    let groups = String::from_utf8(groups.stdout).unwrap();
+    let group = groups
+        .split_whitespace()
+        .map(|group| group.parse::<u32>().unwrap())
+        .find(|group| *group != original)
+        .unwrap_or(original);
+    if group != original {
+        rustix::fs::fchown(&file, None, Some(rustix::fs::Gid::from_raw(group))).unwrap();
+    }
+    file.set_permissions(fs::Permissions::from_mode(0o660))
+        .unwrap();
+
+    library.save(&id, "edited").unwrap();
+
+    let metadata = fs::metadata(&target).unwrap();
+    assert_eq!(metadata.gid(), group);
+    assert_eq!(metadata.mode() & 0o777, 0o660);
+    assert_eq!(setup.read(id.as_str()), "edited");
+}
+
+#[test]
+fn unreadable_calculations_do_not_create_a_new_selection() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let selected = library.create("Selected").unwrap();
+    let other = library.create("Other").unwrap();
+    library.set_last_open(&selected);
+    for id in [&selected, &other] {
+        fs::write(setup.folder().join(id.as_str()), [0xff]).unwrap();
+    }
+
+    let mut reopened = setup.open();
+    assert_eq!(
+        reopened.open_last(WELCOME).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    assert_eq!(setup.listing(), ["Other.txt", "Selected.txt"]);
+
+    setup.write_external(other.as_str(), "Other");
+    setup.write_external(selected.as_str(), "Selected");
+    assert_eq!(setup.open().open_last(WELCOME).unwrap().0, selected);
+}
+
+#[test]
+fn unreadable_library_metadata_survives_selection_changes() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let first = library.create("First").unwrap();
+    library.create("Second").unwrap();
+    let metadata = setup.state().join("library.json");
+    let saved = fs::read(&metadata).unwrap();
+    let permissions = fs::metadata(&metadata).unwrap().permissions();
+    fs::set_permissions(&metadata, fs::Permissions::from_mode(0o000)).unwrap();
+    if let Err(error) = fs::read(&metadata) {
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        setup.open().set_last_open(&first);
+    }
+    fs::set_permissions(&metadata, permissions).unwrap();
+
+    assert_eq!(fs::read(&metadata).unwrap(), saved);
+}
+
+#[test]
+fn malformed_library_metadata_survives_selection_changes() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let first = library.create("First").unwrap();
+    let second = library.create("Second").unwrap();
+    library.set_last_open(&first);
+    let metadata = setup.state().join("library.json");
+    let saved = fs::read(&metadata).unwrap();
+    let malformed = b"{\"folders\":";
+    fs::write(&metadata, malformed).unwrap();
+
+    let mut reopened = setup.open();
+    reopened.set_last_open(&first);
+
+    assert_eq!(fs::read(&metadata).unwrap(), malformed);
+    fs::write(&metadata, &saved).unwrap();
+    reopened.set_last_open(&second);
+    assert_eq!(fs::read(&metadata).unwrap(), saved);
+}
+
+#[test]
+fn temporarily_unavailable_metadata_target_keeps_its_symlink() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let first = library.create("First").unwrap();
+    library.create("Second").unwrap();
+    let metadata = setup.state().join("library.json");
+    let offline = setup.state().join("offline.json");
+    let saved = setup.state().join("saved.json");
+    fs::rename(&metadata, &saved).unwrap();
+    std::os::unix::fs::symlink(&offline, &metadata).unwrap();
+
+    setup.open().set_last_open(&first);
+
+    assert_eq!(fs::read_link(&metadata).unwrap(), offline);
+    fs::rename(&saved, &offline).unwrap();
+    assert_eq!(setup.open().open_last(WELCOME).unwrap().0, id("Second.txt"));
 }
 
 /// Checks that updating the saved selection leaves a stale temporary link and its target intact.
@@ -142,6 +320,25 @@ fn search_ignores_case_and_an_empty_query_matches_all() {
     assert_eq!(matching("eur"), vec!["Rent.txt"]);
     assert_eq!(matching(" GROC "), vec!["Groceries.txt"]);
     assert_eq!(matching(""), vec!["Groceries.txt", "Rent.txt"]);
+}
+
+#[test]
+fn search_folds_both_forms_of_greek_sigma() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let ending = library.create("Ending\nΟΣ").unwrap();
+    let middle = library.create("Middle\nοσα").unwrap();
+    let entries = library.entries();
+
+    for query in ["Σ", "ς", "σ"] {
+        let needle = Entry::needle(query);
+        let matching: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.matches(&needle))
+            .map(|entry| &entry.id)
+            .collect();
+        assert_eq!(matching, [&middle, &ending]);
+    }
 }
 
 /// Checks that the list includes only visible calculation files.

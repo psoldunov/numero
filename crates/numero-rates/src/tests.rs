@@ -44,6 +44,23 @@ fn fiat_missing_rates_is_parse_error() {
     assert!(matches!(parse_fiat(body), Err(Error::Parse(_))));
 }
 
+#[test]
+fn fetching_rates_rejects_a_usd_only_fiat_response() {
+    let result = fetch_with(
+        |url| {
+            Ok(if url == FIAT_URL {
+                r#"{"result":"success","base_code":"USD","rates":{"usd":1,"EUR":0,"GBP":-2}}"#
+            } else {
+                CRYPTO_OK
+            }
+            .into())
+        },
+        || None,
+        &Mutex::new(None),
+    );
+    assert!(matches!(result, Err(Error::Parse(_))));
+}
+
 /// Checks that a non-JSON fiat response returns a parse error.
 #[test]
 fn fiat_malformed_json_is_parse_error() {

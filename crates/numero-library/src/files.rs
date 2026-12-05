@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use rustix::fs::{CWD, Mode, OFlags, RenameFlags, open, renameat_with};
+use rustix::fs::{CWD, Gid, Mode, OFlags, RenameFlags, fchown, open, renameat_with};
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::id::CalculationId;
@@ -126,15 +126,16 @@ pub(crate) fn read(path: &Path) -> io::Result<(String, Option<Stamp>)> {
     ))
 }
 
-/// Returns a unique hidden temporary file in `folder` with `text` and any
-/// supplied `permissions` written and synced. New files use the process umask.
+/// Returns a unique hidden temporary file in `folder` with `text` written and
+/// synced. Preserves the group and permissions in `replaced` when supplied.
+/// New files use the process umask.
 ///
 /// # Errors
 /// Returns an error if the text exceeds the file size limit or staging fails.
 fn staged_text(
     folder: &Path,
     text: &str,
-    permissions: Option<fs::Permissions>,
+    replaced: Option<&Metadata>,
 ) -> io::Result<NamedTempFile> {
     if text.len() as u64 > MAX_FILE_BYTES {
         return Err(io::Error::new(
@@ -142,15 +143,18 @@ fn staged_text(
             format!("calculation exceeds the limit of {MAX_FILE_BYTES} bytes"),
         ));
     }
-    fs::create_dir_all(folder)?;
     let mut builder = tempfile::Builder::new();
-    if permissions.is_none() {
+    if replaced.is_none() {
         builder.permissions(fs::Permissions::from_mode(0o666));
     }
     let mut temporary = builder.tempfile_in(folder)?;
     let written = temporary.write_all(text.as_bytes()).and_then(|()| {
-        if let Some(permissions) = permissions {
-            temporary.as_file().set_permissions(permissions)?;
+        if let Some(metadata) = replaced {
+            let file = temporary.as_file();
+            if file.metadata()?.gid() != metadata.gid() {
+                fchown(file, None, Some(Gid::from_raw(metadata.gid())))?;
+            }
+            file.set_permissions(metadata.permissions())?;
         }
         temporary.as_file().sync_all()
     });
@@ -191,8 +195,8 @@ pub(crate) fn replace(
     })
 }
 
-/// Stages `text` with the permissions of `id` in `folder` and installs it using
-/// `exchange`, falling back to an ordinary rename when necessary.
+/// Stages `text` with the group and permissions of `id` in `folder` and installs
+/// it using `exchange`, falling back to an ordinary rename when necessary.
 /// Returns the new stamp and a recovery path if the displaced text differs from `expected`.
 ///
 /// # Errors
@@ -205,13 +209,13 @@ fn replace_with_exchange(
     exchange: impl FnOnce(&Path, &Path) -> rustix::io::Result<()>,
 ) -> io::Result<(Option<Stamp>, Option<PathBuf>)> {
     let target = folder.join(id.as_str());
-    let permissions = match fs::symlink_metadata(&target) {
-        Ok(metadata) => metadata.is_file().then(|| metadata.permissions()),
+    let replaced = match fs::symlink_metadata(&target) {
+        Ok(metadata) => metadata.is_file().then_some(metadata),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
     let staging = tempfile::tempdir_in(folder)?;
-    let temporary = staged_text(staging.path(), text, permissions)?;
+    let temporary = staged_text(staging.path(), text, replaced.as_ref())?;
     let staged = staging.path().join(id.as_str());
     let file = temporary.persist(&staged).map_err(|error| {
         close(error.file);

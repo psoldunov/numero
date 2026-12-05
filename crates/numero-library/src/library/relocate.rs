@@ -105,8 +105,8 @@ impl Library {
         (moved, None)
     }
 
-    /// Drops the moved calculations from this folder's metadata, and the
-    /// folder's entry altogether once nothing is left in it.
+    /// Drops `moved` calculations from the source library and its local metadata,
+    /// removing the folder's metadata entry once it is empty.
     fn leave(&mut self, moved: &[(CalculationId, CalculationId)]) {
         let moved: HashSet<_> = moved.iter().map(|(old, _)| old).collect();
         self.order.retain(|id| !moved.contains(id));
@@ -117,7 +117,7 @@ impl Library {
         {
             self.last_open = None;
         }
-        if self.order.is_empty() {
+        if self.order.is_empty() && self.state_readable {
             state::forget(&self.state_dir, &self.key);
         } else {
             self.persist();
