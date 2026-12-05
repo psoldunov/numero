@@ -290,6 +290,10 @@ fn a_file_that_doesnt_parse_still_says_which_rule_its_separators_follow() {
         (r#"{"version":2,"precision":"4"}"#, GERMAN),
         (r#"{"version": 2, "precision": 4,}"#, GERMAN),
         (r#"{"version":1,"precision":"4"}"#, AMERICAN),
+        (
+            r#"{"extra":{"version":1},"version":2,"precision":"4"}"#,
+            GERMAN,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let file = SettingsFile::in_dir(dir.path());

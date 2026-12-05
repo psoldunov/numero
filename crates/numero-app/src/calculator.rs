@@ -53,6 +53,11 @@ use crate::theme::Palette;
 /// imported text may have millions.
 pub(crate) const LIVE_LINES: usize = 10_000;
 
+/// The most bytes a calculation may have and still be evaluated as it is
+/// edited: one line within [`LIVE_LINES`] may hold megabytes, all of which
+/// the engine reads on every edit.
+pub(crate) const LIVE_BYTES: usize = 1 << 20;
+
 /// Where the calculator keeps things. `None` keeps nothing, as in tests.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
@@ -66,7 +71,15 @@ pub(crate) struct Sources {
 impl Sources {
     /// Returns everything where the platform keeps an app's data and
     /// settings. Logs a warning when there is no data directory.
+    ///
+    /// # Remarks
+    ///
+    /// Tests get nothing kept: one that opens the app's own window must not
+    /// reach the user's data.
     pub(crate) fn from_env() -> Self {
+        if cfg!(test) {
+            return Self::default();
+        }
         let library = LibraryPaths::from_env();
         if library.is_none() {
             tracing::warn!("no data directory; calculations won't be saved");
@@ -119,9 +132,9 @@ pub(crate) struct Calculator {
     _watcher: Option<FolderWatcher>,
     _watch_task: Option<Task<()>>,
     _poll_task: Option<Task<()>>,
-    /// The calculations' files as last listed or written; `None` until the
-    /// folder in use has been listed.
-    listed: Option<sync::Listing>,
+    /// How often the app has written to the calculations folder or read
+    /// changes from it: a listing made while this moved is out of date.
+    library_changes: u64,
     /// The open calculation; `None` when nothing is kept on disk.
     pub(crate) current: Option<CalculationId>,
     /// The list of calculations: whether it is open, its search field and
@@ -134,6 +147,9 @@ pub(crate) struct Calculator {
     /// The calculation whose delete was pressed once, waiting for the
     /// second press that confirms it.
     pub(crate) pending_delete: Option<CalculationId>,
+    /// What the file of [`Calculator::pending_delete`] held as the user was
+    /// asked to confirm, which it must still hold to be deleted.
+    confirmed: Option<String>,
     /// Counts edits, so a save knows whether it caught the latest one.
     revision: u64,
     saved_revision: u64,
@@ -240,13 +256,14 @@ impl Calculator {
             _watcher: None,
             _watch_task: None,
             _poll_task: None,
-            listed: None,
+            library_changes: 0,
             current,
             list_open: false,
             search,
             entries: Vec::new(),
             matches: Vec::new(),
             pending_delete: None,
+            confirmed: None,
             revision: 0,
             saved_revision: 0,
             _save: None,
@@ -305,11 +322,11 @@ impl Calculator {
     }
 
     /// Evaluates the whole calculation and shows the results and the total.
-    /// One longer than [`LIVE_LINES`] lines gets neither: its results are
-    /// paused.
+    /// One longer than [`LIVE_LINES`] lines or [`LIVE_BYTES`] bytes gets
+    /// neither: its results are paused.
     pub(crate) fn evaluate(&mut self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
-        if text.matches('\n').count() < LIVE_LINES {
+        if text.len() <= LIVE_BYTES && text.matches('\n').count() < LIVE_LINES {
             numero_extensions::reset_evaluation_budget();
             let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
             self.results = evaluation.lines;

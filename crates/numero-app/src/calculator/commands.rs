@@ -28,12 +28,18 @@ impl Calculator {
         self.copy_result(line, cx);
     }
 
-    /// Copies the selected lines, or all of them, each with its result.
+    /// Copies the selected lines, or all of them, each with its result, or
+    /// as typed while results are paused, which the footer says.
     pub(crate) fn copy_all(&mut self, cx: &mut Context<'_, Self>) {
         let selection = self.editor.read(cx).selected_range();
         let text = export::copy_all(&self.text(cx), &self.results, selection);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_notice("Copied with results", cx);
+        let notice = if self.results_paused() {
+            "Copied without results"
+        } else {
+            "Copied with results"
+        };
+        self.show_notice(notice, cx);
     }
 
     /// Empties the open calculation, as one edit that can be undone. Does
@@ -60,13 +66,24 @@ impl Calculator {
     }
 
     /// Wraps the selection, or the caret line's expression, in parentheses.
+    /// While results are paused nothing marks the expression, so only a
+    /// selection is wrapped, which the footer says. Like Delete All, does
+    /// nothing unless the editor has the keyboard in `window`, the window in
+    /// front.
     pub(crate) fn surround_with_parentheses(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.is_editing(window, cx) {
+            return;
+        }
         let text = self.text(cx);
         let selection = self.editor.read(cx).selected_range();
+        if selection.is_empty() && self.results_paused() {
+            self.show_notice("Results paused: select what to surround", cx);
+            return;
+        }
         let Some(range) = surround::target(&text, selection, &self.results) else {
             return;
         };

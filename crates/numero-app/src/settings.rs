@@ -340,10 +340,13 @@ fn written<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<c
     Option::deserialize(deserializer).map(Some)
 }
 
-/// Returns the number the settings file's `text` gives as its `version`,
-/// found without parsing the whole of it, so a file broken elsewhere still
-/// says it.
+/// Returns the number the settings file's `text` gives as its `version`: the
+/// top-level one where the text is JSON. Broken JSON is searched for the
+/// first `"version"`, so a file broken elsewhere still says it.
 fn written_version(text: &str) -> Option<u32> {
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(text) {
+        return u32::try_from(json.get("version")?.as_u64()?).ok();
+    }
     let (_, after) = text.split_once("\"version\"")?;
     let value = after.trim_start().strip_prefix(':')?.trim_start();
     let digits = value

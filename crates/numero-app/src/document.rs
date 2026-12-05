@@ -21,11 +21,15 @@ pub(crate) fn line_starts(text: &str) -> Vec<usize> {
 ///
 /// Spans that run past their line, are empty, or don't fall on character
 /// boundaries are dropped: the engine and the editor may briefly disagree
-/// on the text, and a bad range must never reach the editor.
+/// on the text, and a bad range must never reach the editor. No results, as
+/// while they are paused, colour nothing without reading `text`.
 pub(crate) fn highlight_ranges(
     text: &str,
     results: &[LineResult],
 ) -> Vec<(Range<usize>, TokenClass)> {
+    if results.is_empty() {
+        return Vec::new();
+    }
     let starts = line_starts(text);
     starts
         .iter()

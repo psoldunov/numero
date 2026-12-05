@@ -64,6 +64,21 @@ pub(crate) fn with_calculator(
     });
 }
 
+/// Runs `act` on the calculator once the current dispatch is over, after
+/// opening its window if it is closed: macOS leaves the app running without
+/// one, with its menu bar, and on Linux hiding closes it.
+pub(crate) fn with_shown_calculator(
+    cx: &mut App,
+    act: impl FnOnce(&mut Calculator, &mut Window, &mut Context<'_, Calculator>) + 'static,
+) {
+    cx.defer(move |cx| {
+        if calculator(cx).is_none() {
+            crate::system::show_window(cx);
+        }
+        with_calculator(cx, act);
+    });
+}
+
 impl Calculator {
     /// Runs `act` on the calculator in its own window once the current
     /// update is over: a change may come from the Preferences window, or

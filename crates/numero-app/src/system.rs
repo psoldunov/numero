@@ -587,6 +587,33 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn an_import_read_after_the_window_closed_opens_it_again(cx: &mut gpui::TestAppContext) {
+        use crate::calculator::{Calculator, Sources, main_window};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("budget.numi");
+        std::fs::write(&file, "1200 + 300").unwrap();
+        cx.update(gpui_component::init);
+        cx.update(|cx| cx.set_global(desktop(FrameFile::in_dir(dir.path()))));
+        let (view, window) =
+            cx.add_window_view(|window, cx| Calculator::new(Sources::default(), window, cx));
+        window.update(|window, cx| {
+            view.update(cx, |calculator, cx| calculator.import_file(cx));
+            window.remove_window();
+        });
+        drop(view);
+        window.run_until_parked();
+
+        window.simulate_path_prompt_response(|_| Some(vec![file]));
+        window.run_until_parked();
+
+        let text = window.cx.update(|cx| {
+            main_window::calculator(cx).map(|calculator| calculator.read(cx).text(cx))
+        });
+        assert_eq!(text.as_deref(), Some("1200 + 300"));
+    }
+
     #[test]
     fn a_whole_file_name_wins_over_a_stem_and_case_comes_last() {
         let ids: Vec<CalculationId> = ["Trip.txt.txt", "trip.txt", "Trip.txt", "Rent.txt"]

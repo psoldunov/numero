@@ -5,6 +5,8 @@ mod edit;
 mod relocate;
 mod rescan;
 
+pub use rescan::{Scan, scan};
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;

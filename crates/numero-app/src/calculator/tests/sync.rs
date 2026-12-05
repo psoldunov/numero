@@ -9,9 +9,9 @@ use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 
 use super::saving::set_writable;
 use super::{kept_in, library_in, open, text, type_document, with_view};
-use crate::calculator::sync::listing;
+use crate::calculator::sync::follow_scan;
 use crate::calculator::{Calculator, Sources};
-use crate::library::{CalculationId, Entry};
+use crate::library::{CalculationId, Entry, scan};
 use crate::settings::SettingsFile;
 
 /// Returns the id of the calculation open in `view`, read through `cx`.
@@ -526,23 +526,136 @@ fn a_confirmed_delete_leaves_a_file_replaced_since_it_was_shown(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_confirmed_delete_checks_the_file_when_the_folder_cant_be_listed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, second) = two_calculations(&view, "second", cx);
+    let folder = dir.path().join("calculations");
+    let allow = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    for id in [first, second] {
+        with_view(&view, cx, |calculator, window, cx| {
+            calculator.delete_pressed(&id, window, cx);
+        });
+        std::fs::write(path_of(dir.path(), &id), "replaced by sync").unwrap();
+        allow(0o300);
+        with_view(&view, cx, |calculator, window, cx| {
+            calculator.delete_pressed(&id, window, cx);
+        });
+        allow(0o700);
+
+        let kept = std::fs::read_to_string(path_of(dir.path(), &id)).unwrap();
+        assert_eq!(kept, "replaced by sync", "{id}");
+    }
+}
+
+#[gpui::test]
 fn the_apps_own_writes_are_not_changes_in_the_folder(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));
     let folder = dir.path().join("calculations");
-    let listed = |view: &Entity<Calculator>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |calculator, _| calculator.listed.clone())
+    let differs = |view: &Entity<Calculator>, cx: &mut VisualTestContext| {
+        let listed = scan(&folder).unwrap();
+        view.read_with(cx, |calculator, _| {
+            calculator.library.as_ref().unwrap().differs(&listed)
+        })
     };
-    assert_eq!(listed(&view, cx), listing(&folder));
+    assert!(!differs(&view, cx));
 
     let (first, _) = two_calculations(&view, "second", cx);
-    assert_eq!(listed(&view, cx), listing(&folder), "after saving");
+    assert!(!differs(&view, cx), "after saving");
     with_view(&view, cx, |calculator, window, cx| {
         calculator.delete_pressed(&first, window, cx);
         calculator.delete_pressed(&first, window, cx);
     });
-    assert_eq!(listed(&view, cx), listing(&folder), "after deleting");
+    assert!(!differs(&view, cx), "after deleting");
 
     std::fs::write(folder.join("Rent.txt"), "# Rent").unwrap();
-    assert_ne!(listed(&view, cx), listing(&folder), "a change elsewhere");
+    assert!(differs(&view, cx), "a change elsewhere");
+}
+
+#[gpui::test]
+fn a_listing_made_while_the_app_wrote_is_dropped(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let folder = dir.path().join("calculations");
+    let before = view.read_with(cx, |calculator, _| calculator.library_changes);
+    std::fs::write(folder.join("Rent.txt"), "# Rent").unwrap();
+    let listed = scan(&folder);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.open_new_with("made after the listing", window, cx);
+    });
+    let made = current(&view, cx);
+    let held = view.read_with(cx, |calculator, _| calculator.calculation_ids().to_vec());
+
+    let weak = view.downgrade();
+    cx.update(|window, cx| follow_scan(window.window_handle(), &weak, before, listed, cx));
+    cx.run_until_parked();
+
+    assert_eq!(current(&view, cx), made);
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.calculation_ids(), held);
+    });
+}
+
+#[gpui::test]
+fn a_change_made_before_the_first_listing_is_still_read(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let sources = kept_in(dir.path());
+    let id = library_in(dir.path()).ids()[0].clone();
+    let path = path_of(dir.path(), &id);
+    cx.update(gpui_component::init);
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let calculator = Calculator::new(sources, window, cx);
+        std::fs::write(&path, "changed as it opened").unwrap();
+        calculator
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+
+    assert_eq!(text(&view, cx), "changed as it opened");
+}
+
+#[gpui::test]
+fn a_folder_that_cant_be_listed_empties_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (_, second) = two_calculations(&view, "second", cx);
+    let held = view.read_with(cx, |calculator, _| calculator.calculation_ids().to_vec());
+
+    std::fs::rename(dir.path().join("calculations"), dir.path().join("away")).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+
+    assert_eq!(current(&view, cx), second);
+    assert_eq!(text(&view, cx), "second");
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.calculation_ids(), held);
+    });
+}
+
+#[gpui::test]
+fn a_delete_armed_over_unsaved_edits_survives_their_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (_, second) = two_calculations(&view, "second", cx);
+    type_document(&view, "second, edited", cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+        calculator.delete_pressed(&second, window, cx);
+    });
+
+    let_save(cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.delete_pressed(&second, window, cx);
+    });
+
+    assert!(!path_of(dir.path(), &second).exists());
 }
