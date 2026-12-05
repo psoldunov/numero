@@ -139,27 +139,20 @@ impl Library {
         self.order
             .iter()
             .filter_map(|id| {
-                let (text, _) = files::read(&self.folder.join(id.as_str()))
+                self.entry(id)
                     .inspect_err(|error| tracing::warn!(%error, %id, "couldn't read a calculation"))
-                    .ok()?;
-                Some(Entry::new(id.clone(), text))
+                    .ok()
             })
             .collect()
     }
 
-    /// The calculation `id` as the list shows it, read from disk. What was
-    /// read becomes what the library knows of it, so that [`Library::rescan`]
-    /// also reports a later change back. The one open last is only read:
-    /// what is known of it is what [`Library::save`] checks unsaved edits
-    /// against.
+    /// The calculation `id` as the list shows it, read from disk. Unlike
+    /// [`Library::load`] it leaves what the library knows of the file alone.
     ///
     /// # Errors
     /// Returns an error when the calculation is missing or cannot be read as UTF-8.
-    pub fn entry(&mut self, id: &CalculationId) -> io::Result<Entry> {
-        let (text, stamp) = files::read(&self.folder.join(id.as_str()))?;
-        if self.last_open.as_ref() != Some(id) {
-            self.remember(id, text.clone(), stamp);
-        }
+    pub fn entry(&self, id: &CalculationId) -> io::Result<Entry> {
+        let (text, _) = files::read(&self.folder.join(id.as_str()))?;
         Ok(Entry::new(id.clone(), text))
     }
 

@@ -277,7 +277,7 @@ impl Calculator {
         for id in changed {
             held.remove(id);
         }
-        if let Some(library) = self.library.as_mut() {
+        if let Some(library) = self.library.as_ref() {
             self.entries = library
                 .ids()
                 .to_vec()
@@ -350,7 +350,7 @@ impl Calculator {
 
 /// The calculation `id` of `library` as the list shows it; `None`, and
 /// logged, when it can't be read.
-fn read_entry(library: &mut Library, id: &CalculationId) -> Option<Entry> {
+fn read_entry(library: &Library, id: &CalculationId) -> Option<Entry> {
     library
         .entry(id)
         .inspect_err(|error| tracing::warn!(%error, %id, "couldn't read a calculation"))
