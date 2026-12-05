@@ -15,7 +15,7 @@ use gpui::{App, AppContext as _, Task};
 use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Handle, Icon, OfflineReason, ToolTip, TrayMethods as _};
 
-use super::{TITLE, TrayEvent, TrayItem, glyph};
+use super::{MENU, TITLE, TrayEvent, glyph, send};
 use crate::system::Event;
 
 /// The icon packaging installs, `hicolor/symbolic/apps/numero-symbolic.svg`.
@@ -48,19 +48,20 @@ pub(in crate::system) struct Tray {
 }
 
 impl std::fmt::Debug for Tray {
+    /// Writes only the type's name to `formatter`.
+    ///
+    /// # Errors
+    ///
+    /// When the formatter fails.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Tray")
     }
 }
 
 impl Tray {
-    /// Registers the item with `menu`, the menu's entries, and reports to
-    /// `events` whether it shows and what the user does with it.
-    pub(in crate::system) fn start(
-        menu: Vec<Option<(&'static str, TrayItem)>>,
-        events: Sender<Event>,
-        cx: &App,
-    ) -> Self {
+    /// Registers the item with [`MENU`] and reports to `events` whether it
+    /// shows and what the user does with it.
+    pub(in crate::system) fn start(events: Sender<Event>, cx: &App) -> Self {
         let handle = Arc::new(Mutex::new(None));
         let shared = Arc::clone(&handle);
         let executor = cx.background_executor().clone();
@@ -69,7 +70,6 @@ impl Tray {
             for attempt in 1..=ATTEMPTS {
                 let tray = NumeroTray {
                     events: events.clone(),
-                    menu: menu.clone(),
                     glyph,
                 };
                 match tray.spawn().await {
@@ -98,6 +98,8 @@ impl Tray {
 }
 
 impl Drop for Tray {
+    /// Asks the service to take the item down, if it came up; the service does
+    /// so on its own executor.
     fn drop(&mut self) {
         let handle = self
             .handle
@@ -105,17 +107,10 @@ impl Drop for Tray {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(handle) = handle {
-            // Asks the service to take the item down; it does so on its own
-            // executor.
             drop(handle.shutdown());
             tracing::info!("took the tray item down");
         }
     }
-}
-
-fn send(events: &Sender<Event>, event: TrayEvent) {
-    // The app quitting closes the channel; the item goes with it.
-    let _gone = events.try_send(Event::Tray(event));
 }
 
 /// The colour the tray draws the glyph in, one that reads on the panel.
@@ -160,6 +155,7 @@ impl Glyph {
         Self::for_panel(scheme, &desktop, &look_and_feel)
     }
 
+    /// The colour as `[red, green, blue]`.
     const fn rgb(self) -> [u8; 3] {
         match self {
             Self::Light => [0xff, 0xff, 0xff],
@@ -170,19 +166,21 @@ impl Glyph {
 
 struct NumeroTray {
     events: Sender<Event>,
-    menu: Vec<Option<(&'static str, TrayItem)>>,
     glyph: Glyph,
 }
 
 impl ksni::Tray for NumeroTray {
+    /// The item's id: the app's.
     fn id(&self) -> String {
         crate::app::APP_ID.to_owned()
     }
 
+    /// The item's title.
     fn title(&self) -> String {
         TITLE.to_owned()
     }
 
+    /// A tooltip holding only the title.
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
             title: TITLE.to_owned(),
@@ -196,6 +194,7 @@ impl ksni::Tray for NumeroTray {
         ICON_NAME.to_owned()
     }
 
+    /// The glyph in this tray's colour, at each of [`ICON_SIZES`].
     fn icon_pixmap(&self) -> Vec<Icon> {
         ICON_SIZES
             .iter()
@@ -203,13 +202,14 @@ impl ksni::Tray for NumeroTray {
             .collect()
     }
 
+    /// Reports a toggle when the item is activated, wherever the click was.
     fn activate(&mut self, _x: i32, _y: i32) {
         send(&self.events, TrayEvent::Toggle);
     }
 
+    /// The menu built from [`MENU`]; choosing an entry reports its command.
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        self.menu
-            .iter()
+        MENU.iter()
             .map(|entry| match *entry {
                 Some((label, item)) => StandardItem {
                     label: label.to_owned(),
@@ -224,8 +224,9 @@ impl ksni::Tray for NumeroTray {
             .collect()
     }
 
-    // The panel restarting takes the item away until it comes back; keep
-    // the service, and say so meanwhile.
+    /// Reports the tray unavailable when its host goes away for `reason`, and
+    /// returns `true` to keep the service: a restarting panel takes the item
+    /// away only until it comes back.
     fn watcher_offline(&self, reason: OfflineReason) -> bool {
         tracing::warn!(?reason, "the tray's host went away");
         send(
@@ -235,6 +236,7 @@ impl ksni::Tray for NumeroTray {
         true
     }
 
+    /// Reports the item shown again once its host is back.
     fn watcher_online(&self) {
         tracing::info!("the tray's host is back");
         send(&self.events, TrayEvent::Shown);

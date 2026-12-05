@@ -18,6 +18,7 @@ use gpui_component::{Icon, IconName, Sizable as _, h_flex};
 use super::Preferences;
 use super::controls::hint;
 use super::look::Look;
+use crate::system::Hotkey;
 
 /// The system this build runs on, whose names for the modifiers keystrokes
 /// are read and written in.
@@ -32,7 +33,7 @@ const HOST_OS: OperatingSystem = if cfg!(target_os = "macos") {
 pub(crate) enum Outcome {
     /// Esc: stop, keeping the shortcut as it was.
     Cancel,
-    /// A key that can't be a global shortcut, such as a plain letter.
+    /// Keys that can't be a global shortcut, such as a plain letter.
     Refuse,
     /// A modifier on its own: wait for the rest.
     Wait,
@@ -40,7 +41,8 @@ pub(crate) enum Outcome {
     Take(String),
 }
 
-/// What `keystroke` does to a recording.
+/// What `keystroke` does to a recording: a chord is taken only when
+/// [`Hotkey::parse`] accepts it as a global shortcut.
 pub(crate) fn outcome(keystroke: &Keystroke) -> Outcome {
     let held = &keystroke.modifiers;
     let key = keystroke.key.as_str();
@@ -50,16 +52,17 @@ pub(crate) fn outcome(keystroke: &Keystroke) -> Outcome {
     if key.is_empty() || matches!(key, "shift" | "control" | "alt" | "platform" | "function") {
         return Outcome::Wait;
     }
-    let function_key = key.len() > 1 && key.starts_with('f') && key[1..].parse::<u8>().is_ok();
-    if !(held.control || held.alt || held.platform || function_key) {
-        return Outcome::Refuse;
-    }
     let pressed = Keystroke {
         modifiers: *held,
         key: key.to_owned(),
         key_char: None,
     };
-    Outcome::Take(pressed.unparse(HOST_OS))
+    let chord = pressed.unparse(HOST_OS);
+    if Hotkey::parse(&chord).is_ok() {
+        Outcome::Take(chord)
+    } else {
+        Outcome::Refuse
+    }
 }
 
 /// A shortcut as the platform writes one: `⌃⌥Space` on macOS,
@@ -100,6 +103,7 @@ pub(crate) fn describe(hotkey: &str) -> String {
     }
 }
 
+/// `key` with its first character in upper case.
 fn key_name(key: &str) -> String {
     let mut chars = key.chars();
     match chars.next() {
@@ -120,6 +124,7 @@ struct Recording {
 }
 
 impl Recorder {
+    /// Whether a recording is under way.
     pub(super) fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
@@ -262,11 +267,11 @@ impl Preferences {
     }
 }
 
-/// Why a key on its own can't be the shortcut, in the platform's words.
+/// What to press instead of refused keys, in the platform's words.
 const REFUSED: &str = if cfg!(target_os = "macos") {
-    "Hold ⌃, ⌥ or ⌘ with the key"
+    "Try ⌃, ⌥ or ⌘ with a plain letter, digit or Space"
 } else {
-    "Hold Ctrl, Alt or Super with the key"
+    "Try Ctrl, Alt or Super with a plain letter, digit or Space"
 };
 
 #[cfg(test)]
@@ -293,6 +298,12 @@ mod tests {
         assert_eq!(press("escape"), Outcome::Cancel);
         assert_eq!(press("k"), Outcome::Refuse);
         assert_eq!(press("shift-k"), Outcome::Refuse);
+    }
+
+    #[test]
+    fn a_key_no_global_shortcut_can_be_on_is_refused() {
+        assert_eq!(press("ctrl-alt-é"), Outcome::Refuse);
+        assert_eq!(press("ctrl-volumeup"), Outcome::Refuse);
     }
 
     #[test]

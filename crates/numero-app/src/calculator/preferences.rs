@@ -68,7 +68,7 @@ impl Calculator {
             self.in_window(cx, Self::apply_appearance);
         }
         let new = self.settings.clone();
-        cx.defer(move |cx| crate::system::settings_changed(&old, &new, cx));
+        cx.defer(move |cx| crate::system::settings_changed(&new, cx));
         self.evaluate(cx);
     }
 

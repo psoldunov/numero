@@ -1,5 +1,7 @@
 use super::*;
 
+/// A desktop font of `family` at `size_px`, wrapped as the parsers return
+/// it.
 fn font(family: &str, size_px: Option<f32>) -> Option<DesktopFont> {
     Some(DesktopFont {
         family: family.to_owned(),
@@ -92,18 +94,42 @@ fn labels_come_out_at_the_desktop_size() {
     };
     let rem = ten_points.rem_px().unwrap();
     assert!((rem * LABEL_REMS - 10. * PX_PER_PT).abs() < 0.001);
-    // No size: the theme keeps its own.
     let no_size = DesktopFont {
         size_px: None,
         ..ten_points.clone()
     };
-    assert_eq!(no_size.rem_px(), None);
-    // A broken size is clamped.
+    assert_eq!(no_size.rem_px(), None, "no size: the theme keeps its own");
     let huge = DesktopFont {
         size_px: Some(400.),
         ..ten_points
     };
-    assert_eq!(huge.rem_px(), Some(TEXT_PX.1 / LABEL_REMS));
+    assert_eq!(
+        huge.rem_px(),
+        Some(TEXT_PX.1 / LABEL_REMS),
+        "a broken size is clamped"
+    );
+}
+
+#[test]
+fn a_kde_family_that_isnt_installed_gives_way_to_fontconfigs() {
+    let names = vec!["Noto Sans".to_owned()];
+    let generic = || Some("Noto Sans".to_owned());
+    assert_eq!(
+        starting_font(font("Gone Sans", Some(12.)), &names, generic),
+        font("Noto Sans", Some(12.))
+    );
+    assert_eq!(
+        starting_font(font("noto sans", Some(12.)), &names, || None),
+        font("noto sans", Some(12.))
+    );
+    assert_eq!(
+        starting_font(None, &names, generic),
+        font("Noto Sans", None)
+    );
+    assert_eq!(
+        starting_font(font("Gone Sans", Some(12.)), &names, || None),
+        font("Gone Sans", Some(12.))
+    );
 }
 
 #[test]

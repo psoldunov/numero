@@ -124,6 +124,12 @@ fn upgraded(content: &str) -> Option<String> {
     })
 }
 
+/// Replaces the file at `path` with `content`, creating its folder, by
+/// writing a temporary file beside it and renaming that over it.
+///
+/// # Errors
+///
+/// When the folder or file can't be created, written or renamed.
 fn write(path: &Path, content: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -255,10 +261,10 @@ mod tests {
         assert!(!enabled(
             "[Desktop Entry]\nExec=numero\nX-GNOME-Autostart-enabled=false\n"
         ));
-        // Keys of another group don't count.
-        assert!(enabled(
-            "[Desktop Entry]\nExec=numero\n[Desktop Action new]\nHidden=true\n"
-        ));
+        assert!(
+            enabled("[Desktop Entry]\nExec=numero\n[Desktop Action new]\nHidden=true\n"),
+            "keys of another group don't count"
+        );
     }
 
     #[test]
@@ -286,10 +292,10 @@ mod tests {
             None
         );
         assert_eq!(upgraded("[Desktop Entry]\nType=Application\n"), None);
-        // Only the entry's own command counts.
         assert_eq!(
             upgraded("[Desktop Entry]\nType=Application\n[Desktop Action new]\nExec=numero-app\n"),
-            None
+            None,
+            "only the entry's own command counts"
         );
     }
 

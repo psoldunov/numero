@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 
 #[test]
@@ -51,6 +53,21 @@ fn missing_or_broken_settings_are_the_defaults() {
 }
 
 #[test]
+fn a_file_that_doesnt_parse_is_copied_aside_before_a_save_can_replace_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = SettingsFile::in_dir(dir.path());
+    fs::create_dir_all(dir.path().join("numero")).unwrap();
+    let written = r#"{"calculations_dir": "/synced", "precision": -1}"#;
+    fs::write(dir.path().join(FILE), written).unwrap();
+
+    assert_eq!(file.load(), Settings::default());
+    file.save(&Settings::default()).unwrap();
+
+    let kept = fs::read_to_string(dir.path().join("numero/settings.json.bad")).unwrap();
+    assert_eq!(kept, written);
+}
+
+#[test]
 fn a_partial_file_keeps_the_rest_at_their_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let file = SettingsFile::in_dir(dir.path());
@@ -95,8 +112,10 @@ fn values_out_of_range_take_their_defaults() {
 
     assert_eq!(settings.precision, MAX_PRECISION);
     assert_eq!(settings.decimal_separator, '.');
-    // Equal to the decimal separator, so dropped.
-    assert_eq!(settings.grouping_separator, None);
+    assert_eq!(
+        settings.grouping_separator, None,
+        "equal to the decimal separator, so dropped"
+    );
     assert_eq!(settings.ppi, Settings::default().ppi);
     assert_eq!(settings.em_px, Settings::default().em_px);
     assert_eq!(settings.zoom, MAX_ZOOM);

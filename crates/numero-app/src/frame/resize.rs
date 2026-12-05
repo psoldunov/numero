@@ -83,6 +83,7 @@ pub(super) fn zones(size: Size<Pixels>, insets: Edges<Pixels>, tiling: Tiling) -
     zones
 }
 
+/// The pointer shown over `edge`'s resize band.
 const fn cursor(edge: ResizeEdge) -> CursorStyle {
     match edge {
         ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,

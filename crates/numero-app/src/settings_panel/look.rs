@@ -8,10 +8,10 @@
 //! them on tracks a step back. The calculator's result green is the one
 //! accent, for what is switched on and the one button that moves files.
 
-use gpui::{App, Hsla, rgb};
+use gpui::{App, Hsla};
 use gpui_component::ActiveTheme as _;
 
-use crate::theme::Palette;
+use crate::theme::{Palette, color};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Look {
@@ -87,10 +87,6 @@ impl Look {
     }
 }
 
-fn color(hex: u32) -> Hsla {
-    Hsla::from(rgb(hex))
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::{Rgba, hsla};
@@ -114,6 +110,7 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    /// The dark and light looks, both with the same danger colour.
     fn looks() -> [Look; 2] {
         let danger = hsla(0., 0.8, 0.5, 1.);
         [Look::night(danger), Look::light(danger)]

@@ -194,7 +194,6 @@ fn an_unsaved_calculation_deleted_elsewhere_is_written_back(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-#[ignore = "needs the library to keep its baseline across a removal (XS6)"]
 fn a_calculation_removed_and_restored_by_sync_keeps_the_restored_text(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));

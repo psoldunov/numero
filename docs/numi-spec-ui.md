@@ -136,6 +136,10 @@ constants are doubles at `UI@0x107bd8`, `0x108e30` and nearby [obs].
   the shipped app behaves differently through something outside the bundle.
 - Behaviour [inf]: `AppController.hotkey:` runs the same toggle as a status-item left click. It
   shows the window and activates the app, or hides it if it is already frontmost.
+- Where Numero differs: any key but F1 to F20 needs Ctrl, Alt or ⌘ (Super on Linux), and the
+  recorder refuses it without one. A global shortcut takes its keys from every other app, so a
+  bare `a`, or Shift with it, would stop that letter from reaching the app you are typing in. The
+  recorder also refuses keys Numero can't register with the system, such as `é`.
 
 ---------------------------------------------------------------------------------------------
 

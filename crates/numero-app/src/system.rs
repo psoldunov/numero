@@ -40,12 +40,14 @@ use std::path::PathBuf;
 use async_channel::{Receiver, Sender};
 use gpui::{App, Application, Global, Subscription, Task, WindowId};
 
+pub(crate) use self::hotkey::Hotkey;
 use self::opening::Link;
 pub(crate) use self::opening::Opening;
 pub(crate) use self::saved_frame::MIN_SIZE as MIN_WINDOW_SIZE;
 use self::saved_frame::{FrameFile, SavedFrame};
 use self::tray::{TrayEvent, TrayItem};
 use crate::calculator::main_window;
+use crate::library::CalculationId;
 use crate::menus;
 use crate::settings::Settings;
 
@@ -80,7 +82,7 @@ pub(crate) fn launch() -> Option<Launch> {
     let openings = opening::from_args(args.iter().cloned(), &cwd);
     match instance::claim(&openings) {
         instance::Claim::Forwarded => {
-            tracing::info!("Numero is running already; showed it");
+            tracing::info!("Numero is running already; leaving it to it");
             None
         }
         instance::Claim::First(instance) => {
@@ -153,6 +155,12 @@ impl Global for Desktop {}
 /// Starts it all: listens for second launches, applies `settings`, opens
 /// the window, unless the launch starts in the tray, and what the launch
 /// asked to open. Call it while the app finishes launching.
+///
+/// # Remarks
+///
+/// Whether the login started the app is asked first, while macOS's launch
+/// event is still the current one. Every window the app opens, the
+/// preferences' too, is kept on top when that setting is on, as Numi does.
 pub(crate) fn start(launch: Launch, settings: &Settings, cx: &mut App) {
     let Launch {
         openings,
@@ -161,12 +169,10 @@ pub(crate) fn start(launch: Launch, settings: &Settings, cx: &mut App) {
         events,
         received,
     } = launch;
-    // First, while macOS's launch event is still the current one.
     let at_login = autostarted || login::launched_as_login_item();
     let socket = instance.map(|instance| instance.serve(events.clone()));
     let subscriptions = vec![
         cx.on_window_closed(windows::closed),
-        // Every window the app opens, the preferences' too, as Numi does.
         cx.observe_new(|_: &mut gpui::base::Root, window, cx| {
             if let Some(window) = window
                 && cx
@@ -225,6 +231,9 @@ const fn starts_in_tray(at_login: bool, menu_bar_mode: bool, openings: &[Opening
     at_login && menu_bar_mode && openings.is_empty()
 }
 
+/// Acts on `event` from the desktop: toggles the window, opens what was
+/// asked for, runs a tray command, or tracks whether the tray item shows. A
+/// launch waiting for a tray that isn't available opens the window.
 fn handle(event: Event, cx: &mut App) {
     match event {
         Event::Toggle | Event::Tray(TrayEvent::Toggle) => windows::toggle(cx),
@@ -247,9 +256,9 @@ fn handle(event: Event, cx: &mut App) {
     }
 }
 
-/// Apply the parts of the settings this module owns (menu-bar mode, always
-/// on top, the global shortcut) after they changed.
-pub(crate) fn settings_changed(_old: &Settings, new: &Settings, cx: &mut App) {
+/// Applies the parts of `new`, the settings after a change, that this module
+/// owns: menu-bar mode, always on top and the global shortcut.
+pub(crate) fn settings_changed(new: &Settings, cx: &mut App) {
     if cx.has_global::<Desktop>() {
         apply(new, cx);
     }
@@ -284,7 +293,7 @@ fn set_menu_bar_mode(on: bool, cx: &mut App) {
     desktop.tray_shown = false;
     if on {
         let events = desktop.events.clone();
-        let tray = tray::Tray::start(tray::menu(offered), events, cx);
+        let tray = tray::Tray::start(events, cx);
         cx.global_mut::<Desktop>().tray = Some(tray);
     }
     #[cfg(target_os = "macos")]
@@ -302,50 +311,42 @@ fn set_menu_bar_mode(on: bool, cx: &mut App) {
     tracing::info!(on, "menu-bar mode");
 }
 
-/// Whether the tray offers `item`: everything the app has a command for.
-const fn offered(item: TrayItem) -> bool {
-    // Numero has no printing yet.
-    !matches!(item, TrayItem::Print)
-}
-
-/// Binds the global shortcut, or unbinds it.
+/// Binds the global shortcut `keystroke`, or unbinds it with `None`. Keys
+/// that can't be bound leave the shortcut bound before in place, and say so
+/// in the log.
 fn set_hotkey(keystroke: Option<&str>, cx: &mut App) {
-    // The old binding goes first: on macOS it unregisters its handler.
-    let events = {
-        let desktop = cx.global_mut::<Desktop>();
-        desktop.hotkey = None;
-        desktop.events.clone()
-    };
     let Some(keystroke) = keystroke else {
+        cx.global_mut::<Desktop>().hotkey = None;
         tracing::info!("no global shortcut");
         return;
     };
-    match hotkey::Hotkey::parse(keystroke) {
+    match Hotkey::parse(keystroke) {
         Ok(parsed) => {
-            let binding = hotkey::Binding::bind(parsed, events, cx);
-            cx.global_mut::<Desktop>().hotkey = Some(binding);
+            let desktop = cx.global_mut::<Desktop>();
+            let previous = desktop.hotkey.take();
+            let events = desktop.events.clone();
+            let binding = hotkey::Binding::bind(parsed, previous, events, cx);
+            cx.global_mut::<Desktop>().hotkey = binding;
         }
         Err(reason) => tracing::warn!(%reason, keystroke, "can't bind the global shortcut"),
     }
 }
 
 /// Runs the command `item` stands for: the same actions the menus run.
+/// Every item but Quit shows the calculator's window first: import, export,
+/// copy and docs act on the calculator, and Preferences needs one to exist.
 fn choose(item: TrayItem, cx: &mut App) {
     match item {
         TrayItem::Quit => cx.dispatch_action(&crate::app::Quit),
-        TrayItem::Preferences => {
-            cx.activate(true);
-            cx.dispatch_action(&menus::OpenPreferences);
-        }
-        // Each acts on the calculator, which needs its window.
+        TrayItem::Preferences => on_calculator(&menus::OpenPreferences, cx),
         TrayItem::Import => on_calculator(&menus::ImportFile, cx),
         TrayItem::Export => on_calculator(&menus::ExportFile, cx),
         TrayItem::CopyToClipboard => on_calculator(&menus::CopyToClipboard, cx),
         TrayItem::Docs => on_calculator(&menus::OpenDocs, cx),
-        TrayItem::Print => tracing::warn!("Numero can't print yet"),
     }
 }
 
+/// Shows the window, then dispatches `action` to it.
 fn on_calculator(action: &dyn gpui::Action, cx: &mut App) {
     windows::show(cx);
     cx.dispatch_action(action);
@@ -371,37 +372,44 @@ fn open(openings: Vec<Opening>, cx: &mut App) {
     }
 }
 
+/// Opens a new calculation holding `text` in the main window.
 fn open_new_with(text: String, cx: &mut App) {
     main_window::with_calculator(cx, move |calculator, window, cx| {
         calculator.open_new_with(&text, window, cx);
     });
 }
 
-/// Opens the calculation whose file is called `name`, with or without its
-/// `.txt`; failing that, the one whose name matches ignoring case.
+/// Opens the calculation [`named`] `name`, if there is one.
 fn open_named(name: String, cx: &mut App) {
     main_window::with_calculator(cx, move |calculator, window, cx| {
         calculator.refresh_entries(cx);
         let ids = calculator.entries.iter().map(|entry| &entry.id);
-        let exact = ids
-            .clone()
-            .find(|id| id.as_str() == name || id.stem() == name);
-        let found = exact
-            .or_else(|| {
-                ids.clone().find(|id| {
-                    id.as_str().eq_ignore_ascii_case(&name) || id.stem().eq_ignore_ascii_case(&name)
-                })
-            })
-            .cloned();
-        match found {
+        match named(ids, &name).cloned() {
             Some(id) => calculator.open_calculation(&id, window, cx),
             None => tracing::warn!(name, "numero://open: no calculation of that name"),
         }
     });
 }
 
-/// Notes the window's frame after it moved or changed size, and saves it a
-/// moment later.
+/// The one of `ids` that `name` means: the file called exactly that, else
+/// the one called that without its `.txt`, else either of the two ignoring
+/// ASCII case. Among equals, the first in `ids`.
+fn named<'a>(
+    ids: impl Iterator<Item = &'a CalculationId> + Clone,
+    name: &str,
+) -> Option<&'a CalculationId> {
+    ids.clone()
+        .find(|id| id.as_str() == name)
+        .or_else(|| ids.clone().find(|id| id.stem() == name))
+        .or_else(|| {
+            ids.clone()
+                .find(|id| id.as_str().eq_ignore_ascii_case(name))
+        })
+        .or_else(|| ids.clone().find(|id| id.stem().eq_ignore_ascii_case(name)))
+}
+
+/// Notes the frame of `window` after it moved or changed size, and saves it
+/// a moment later.
 pub(crate) fn frame_changed(window: &gpui::Window, cx: &mut App) {
     let frame = windows::frame_of(window, cx);
     let desktop = cx.global_mut::<Desktop>();
@@ -409,37 +417,38 @@ pub(crate) fn frame_changed(window: &gpui::Window, cx: &mut App) {
         return;
     }
     desktop.unsaved_frame = Some(frame);
-    let Some(file) = desktop.frame_file.clone() else {
-        return;
-    };
     let save = cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(windows::SAVE_FRAME_AFTER)
             .await;
-        let Some(frame) = cx.update(|cx| cx.global_mut::<Desktop>().unsaved_frame.take()) else {
-            return;
-        };
-        let saved = cx
-            .background_executor()
-            .spawn(async move { file.save(&frame) })
-            .await;
-        if let Err(error) = saved {
-            tracing::warn!(%error, "couldn't save the window's frame");
-        }
+        cx.update(|cx| save_frame(cx.global_mut::<Desktop>()));
     });
-    // Replacing the task drops, and so cancels, the one before.
     cx.global_mut::<Desktop>().frame_save = Some(save);
 }
 
-/// Saves the frame not yet saved, at once: on quitting.
+/// Writes the frame not yet saved, which stays pending until it is written.
+///
+/// # Remarks
+///
+/// The file is a few lines, written here on the main thread, so that two
+/// saves never share the temporary file and quitting can't fall between
+/// taking a frame and writing it.
+fn save_frame(desktop: &mut Desktop) {
+    let (Some(frame), Some(file)) = (desktop.unsaved_frame, &desktop.frame_file) else {
+        return;
+    };
+    match file.save(&frame) {
+        Ok(()) => desktop.unsaved_frame = None,
+        Err(error) => tracing::warn!(%error, "couldn't save the window's frame"),
+    }
+}
+
+/// Saves the frame not yet saved, at once, and drops the save scheduled for
+/// it: on quitting.
 fn flush_frame(cx: &mut App) {
     let desktop = cx.global_mut::<Desktop>();
     desktop.frame_save = None;
-    if let (Some(frame), Some(file)) = (desktop.unsaved_frame.take(), &desktop.frame_file)
-        && let Err(error) = file.save(&frame)
-    {
-        tracing::warn!(%error, "couldn't save the window's frame");
-    }
+    save_frame(desktop);
 }
 
 /// Whether Numero opens when the user logs in.
@@ -456,12 +465,73 @@ pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// A desktop with nothing up, keeping the window's frame in `frame_file`.
+    fn desktop(frame_file: FrameFile) -> Desktop {
+        Desktop {
+            events: async_channel::unbounded().0,
+            applied: None,
+            tray: None,
+            tray_shown: false,
+            waiting_for_tray: false,
+            hotkey: None,
+            main_window: None,
+            hiding: false,
+            frame_file: Some(frame_file),
+            unsaved_frame: None,
+            frame_save: None,
+            socket: None,
+            _subscriptions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_frame_stays_pending_until_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_the_way = dir.path().join("config");
+        std::fs::write(&in_the_way, "").unwrap();
+        let frame = SavedFrame {
+            width: 500.,
+            height: 420.,
+            x: None,
+            y: None,
+            display: None,
+            maximized: false,
+        };
+        let mut desktop = desktop(FrameFile::in_dir(&in_the_way));
+        desktop.unsaved_frame = Some(frame);
+
+        save_frame(&mut desktop);
+        assert_eq!(desktop.unsaved_frame, Some(frame));
+
+        std::fs::remove_file(&in_the_way).unwrap();
+        save_frame(&mut desktop);
+        assert_eq!(desktop.unsaved_frame, None);
+        assert_eq!(FrameFile::in_dir(&in_the_way).load(), Some(frame));
+    }
+
+    #[test]
+    fn a_whole_file_name_wins_over_a_stem_and_case_comes_last() {
+        let ids: Vec<CalculationId> = ["Trip.txt.txt", "trip.txt", "Trip.txt", "Rent.txt"]
+            .into_iter()
+            .map(|name| CalculationId::try_from(name.to_owned()).unwrap())
+            .collect();
+        let found = |name| named(ids.iter(), name).map(CalculationId::as_str);
+
+        assert_eq!(found("Trip.txt"), Some("Trip.txt"));
+        assert_eq!(found("Trip"), Some("Trip.txt"));
+        assert_eq!(found("TRIP.TXT"), Some("trip.txt"));
+        assert_eq!(found("rent"), Some("Rent.txt"));
+        assert_eq!(found("Taxes"), None);
+    }
+
     #[test]
     fn only_a_launch_at_login_in_menu_bar_mode_starts_in_the_tray() {
         assert!(starts_in_tray(true, true, &[]));
         assert!(!starts_in_tray(true, false, &[]));
         assert!(!starts_in_tray(false, true, &[]));
-        // What the launch asks to open needs the window.
-        assert!(!starts_in_tray(true, true, &[Opening::Link(Link::Show)]));
+        assert!(
+            !starts_in_tray(true, true, &[Opening::Link(Link::Show)]),
+            "what the launch asks to open needs the window"
+        );
     }
 }

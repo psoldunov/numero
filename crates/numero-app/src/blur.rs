@@ -26,12 +26,15 @@ pub(crate) use none::{Blur, available, connect, refresh};
 mod none {
     use gpui::{App, Bounds, Corners, Pixels, Window};
 
+    /// Does nothing with the window or app: there is no blur to join.
     pub(crate) const fn connect(_: &Window, _: &mut App) {}
 
+    /// Always `false`, whatever the app: nothing blurs here.
     pub(crate) const fn available(_: &App) -> bool {
         false
     }
 
+    /// Always `false`: [`available`] never changes here, whatever the app.
     pub(crate) const fn refresh(_: &mut App) -> bool {
         false
     }
@@ -40,10 +43,13 @@ mod none {
     pub(crate) struct Blur;
 
     impl Blur {
+        /// Always `None`: no window, in any app, can have a blur here.
         pub(crate) const fn attach(_: &Window, _: &mut App) -> Option<Self> {
             None
         }
 
+        /// Does nothing with the bounds, corners or app: [`Blur::attach`] never
+        /// makes a blur to set.
         pub(crate) const fn set(&mut self, _: Bounds<Pixels>, _: Corners<Pixels>, _: &App) {}
     }
 }
@@ -145,7 +151,10 @@ mod window_server {
     fn blur_behind(window: isize) -> i32 {
         #[link(name = "CoreGraphics", kind = "framework")]
         unsafe extern "C" {
+            /// The window server connection of this process: no input, returns its id.
             fn CGSMainConnectionID() -> isize;
+            /// Blurs what is behind the window numbered `window`, on `connection`,
+            /// by `radius` points. Returns an error code, 0 on success.
             fn CGSSetWindowBackgroundBlurRadius(
                 connection: isize,
                 window: isize,

@@ -47,6 +47,7 @@ fn leading_padding<E: Styled>(bar: E) -> E {
     bar.pl(TRAFFIC_LIGHTS.x * 2. + px(TRAFFIC_LIGHTS_WIDTH))
 }
 
+/// `bar` with 20 px of padding on its left.
 #[cfg(not(target_os = "macos"))]
 fn leading_padding<E: Styled>(bar: E) -> E {
     bar.pl(px(20.))
@@ -56,6 +57,16 @@ fn leading_padding<E: Styled>(bar: E) -> E {
 const CONTROL_SIZE: f32 = 24.;
 
 impl Calculator {
+    /// The calculator's title bar: the name and the buttons. A drag moves the
+    /// window, a double click is handled as the title bar's, and with client
+    /// decorations a right press shows the window menu and the window controls
+    /// appear. Takes the window and this view's context.
+    ///
+    /// # Remarks
+    ///
+    /// The name is centred in the space the buttons leave, so it never runs under
+    /// them in a narrow window with Linux's window controls. A press on the
+    /// buttons stops there rather than starting a window move.
     pub(crate) fn title_bar(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let decorated = matches!(window.window_decorations(), Decorations::Client { .. });
         leading_padding(no_text_selection(h_flex().id("title-bar")))
@@ -88,8 +99,6 @@ impl Calculator {
                     window.show_window_menu(event.position);
                 })
             })
-            // Centred in the space the buttons leave, so it never runs under
-            // them in a narrow window with Linux's window controls.
             .child(
                 div()
                     .flex_1()
@@ -104,7 +113,6 @@ impl Calculator {
                 h_flex()
                     .flex_none()
                     .gap_0p5()
-                    // A press here belongs to the buttons, not to the move.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         corner_button("new-calculation", IconName::Plus, "New calculation", cx)
@@ -119,7 +127,9 @@ impl Calculator {
     }
 }
 
-/// Minimize and maximize where the desktop offers them, and close.
+/// Minimize and maximize where the desktop offers them, and close, which
+/// leaves a window whose calculation can't be saved open. Takes the window
+/// and the app they are drawn for; returns the row of buttons.
 fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
     let offered = window.window_controls();
     h_flex()
@@ -155,8 +165,9 @@ fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
             IconName::WindowClose,
             true,
             |window, cx| {
-                crate::calculator::main_window::save(cx);
-                window.remove_window();
+                if crate::calculator::main_window::save(cx) {
+                    window.remove_window();
+                }
             },
             cx,
         ))
@@ -197,7 +208,6 @@ fn control(
         .text_color(theme.muted_foreground)
         .hover(move |style| style.bg(hover).text_color(hover_text))
         .active(|style| style.opacity(0.8))
-        // The press belongs to the control, not to the title bar's move.
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();

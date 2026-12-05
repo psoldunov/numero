@@ -19,6 +19,13 @@ use crate::results;
 const GRIP_WIDTH: f32 = 6.;
 
 impl Render for Calculator {
+    /// The whole window: title bar, the editor beside its results, and footer,
+    /// with the zoom actions and divider drag handled on the root.
+    ///
+    /// # Remarks
+    ///
+    /// The results come after the editor, so they follow the scroll the editor
+    /// settled on this frame.
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
         self.set_viewport_width(width);
@@ -60,8 +67,6 @@ impl Render for Calculator {
                                 .text_size(self.text_size()),
                         ),
                     )
-                    // After the editor, so it follows the scroll the editor
-                    // settled on this frame.
                     .child(self.results_pane(width, line_height, cx)),
             )
             .child(self.footer(cx))

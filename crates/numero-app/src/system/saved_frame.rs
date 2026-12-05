@@ -5,15 +5,17 @@
 //!
 //! Wayland doesn't tell a window where it is, nor let it choose, so there
 //! only the size is kept. A place is given back only while some part of
-//! the window would still be on its display: a monitor unplugged since
-//! leaves the window centred on the main one instead.
+//! the window would still be on its display, and never with the title bar
+//! above it. A monitor unplugged since leaves the window centred on the main
+//! one instead, cut to its size.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 use serde::{Deserialize, Serialize};
+
+use crate::json_file;
 
 const FILE: &str = "numero/window.json";
 
@@ -80,8 +82,11 @@ pub(crate) enum Frame {
 }
 
 /// Where the window opens, given what was saved and the displays there are
-/// now: the saved size, cut to the display, and the saved place when the
-/// window would still show on its display; else Numi's default, centred.
+/// now, `screens`, the main one first: the saved size, cut to its display or,
+/// that one gone, to the main one, and the saved place when the window would
+/// still show on its display, moved down if its title bar would be above it.
+/// A window that wouldn't show is centred; with nothing usable saved, the
+/// window is Numi's default, centred.
 pub(crate) fn place(saved: Option<&SavedFrame>, screens: &[Screen]) -> Placement {
     let Some(saved) = saved.filter(|saved| saved.is_sane()) else {
         return Placement {
@@ -94,7 +99,7 @@ pub(crate) fn place(saved: Option<&SavedFrame>, screens: &[Screen]) -> Placement
         .display
         .and_then(|id| screens.iter().find(|screen| screen.id == id));
     let mut window_size = size(px(saved.width), px(saved.height));
-    if let Some(screen) = screen {
+    if let Some(screen) = screen.or_else(|| screens.first()) {
         window_size.width = window_size.width.min(screen.bounds.size.width);
         window_size.height = window_size.height.min(screen.bounds.size.height);
     }
@@ -105,7 +110,8 @@ pub(crate) fn place(saved: Option<&SavedFrame>, screens: &[Screen]) -> Placement
     let origin = match (saved.x, saved.y, screen) {
         (Some(x), Some(y), Some(screen)) => {
             let frame = Bounds::new(point(px(x), px(y)), window_size);
-            shows_on(&frame, &screen.bounds).then_some(frame.origin)
+            shows_on(&frame, &screen.bounds)
+                .then(|| point(frame.origin.x, frame.origin.y.max(screen.bounds.origin.y)))
         }
         _ => None,
     };
@@ -144,10 +150,13 @@ pub(crate) struct FrameFile {
 }
 
 impl FrameFile {
+    /// The frame file under the user's config directory, or `None` where the
+    /// system names none.
     pub(crate) fn from_env() -> Option<Self> {
         dirs::config_dir().map(|dir| Self::in_dir(&dir))
     }
 
+    /// The frame file inside `dir`.
     pub(crate) fn in_dir(dir: &Path) -> Self {
         Self {
             path: dir.join(FILE),
@@ -156,34 +165,23 @@ impl FrameFile {
 
     /// The frame saved last, if there is a readable one.
     pub(crate) fn load(&self) -> Option<SavedFrame> {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                tracing::warn!(%error, path = %self.path.display(), "couldn't read the window's frame");
-                return None;
-            }
-        };
-        serde_json::from_slice(&bytes)
-            .inspect_err(|error| {
-                tracing::warn!(%error, path = %self.path.display(), "the window's frame is unreadable");
-            })
-            .ok()
+        json_file::load(&self.path)
     }
 
+    /// Writes `frame` to the file.
+    ///
+    /// # Errors
+    ///
+    /// When the file or its folder can't be written.
     pub(crate) fn save(&self, frame: &SavedFrame) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let json = serde_json::to_vec_pretty(frame).map_err(io::Error::other)?;
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, json)?;
-        fs::rename(&temporary, &self.path)
+        json_file::save(&self.path, frame)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     const MAIN: Screen = Screen {
@@ -200,6 +198,7 @@ mod tests {
         },
     };
 
+    /// A 500 by 420 frame on display 1, not maximized, at `x` and `y`.
     fn saved(x: Option<f32>, y: Option<f32>) -> SavedFrame {
         SavedFrame {
             width: 500.,
@@ -261,9 +260,11 @@ mod tests {
     fn a_frame_off_its_display_is_centred_at_its_size() {
         let placement = place(Some(&saved(Some(5000.), Some(80.))), &[MAIN]);
         assert_eq!(placement.frame, Frame::Centered(size(px(500.), px(420.))));
-        // Hanging off the edge but mostly on screen is fine.
         let placement = place(Some(&saved(Some(1800.), Some(-20.))), &[MAIN]);
-        assert!(matches!(placement.frame, Frame::At(_)));
+        assert!(
+            matches!(placement.frame, Frame::At(_)),
+            "hanging off the edge but mostly on screen is fine"
+        );
     }
 
     #[test]
@@ -273,6 +274,27 @@ mod tests {
         let placement = place(Some(&frame), &[MAIN]);
         assert_eq!(placement.display, None);
         assert_eq!(placement.frame, Frame::Centered(size(px(500.), px(420.))));
+    }
+
+    #[test]
+    fn a_title_bar_above_its_display_comes_back_onto_it() {
+        let placement = place(Some(&saved(Some(40.), Some(-300.))), &[MAIN]);
+        assert_eq!(
+            placement.frame,
+            Frame::At(Bounds::new(
+                point(px(40.), px(0.)),
+                size(px(500.), px(420.))
+            ))
+        );
+    }
+
+    #[test]
+    fn a_window_from_a_larger_display_since_gone_fits_the_main_one() {
+        let mut frame = saved(Some(40.), Some(80.));
+        frame.display = Some(7);
+        (frame.width, frame.height) = (3000., 1900.);
+        let placement = place(Some(&frame), &[MAIN]);
+        assert_eq!(placement.frame, Frame::Centered(MAIN.bounds.size));
     }
 
     #[test]

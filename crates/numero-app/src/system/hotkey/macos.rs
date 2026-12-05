@@ -2,6 +2,12 @@
 //! `RegisterEventHotKey`, which `global-hotkey` wraps and which needs no
 //! Accessibility permission. The system hands presses to the main thread's
 //! event loop, so the binding is made there and lives in the app's state.
+//!
+//! `global-hotkey` takes one event handler per process and ignores every
+//! later one, so the handler is installed once. It tells no shortcuts apart:
+//! the one registered is the only one that can fire.
+
+use std::sync::Once;
 
 use async_channel::Sender;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
@@ -11,67 +17,127 @@ use gpui::App;
 use super::Hotkey;
 use crate::system::Event;
 
-/// The shortcut, registered for as long as this lives.
+/// The shortcut, registered for as long as this lives: dropping the manager
+/// unregisters it.
 pub(in crate::system) struct Binding {
-    manager: Option<GlobalHotKeyManager>,
-    hotkey: Option<HotKey>,
+    manager: GlobalHotKeyManager,
+    hotkey: HotKey,
 }
 
 impl std::fmt::Debug for Binding {
+    /// Writes only the type's name. Takes the formatter and returns what
+    /// writing to it gave.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Binding")
     }
 }
 
 impl Binding {
-    /// Registers `hotkey` and sends [`Event::Toggle`] on every press. A key
-    /// another app holds leaves the shortcut unbound, and says so in the
-    /// log.
-    pub(in crate::system) fn bind(hotkey: Hotkey, events: Sender<Event>, _cx: &App) -> Self {
-        match register(hotkey) {
-            Ok((manager, registered)) => {
-                let id = registered.id();
-                GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-                    if event.id() == id && event.state() == HotKeyState::Pressed {
-                        // The app quitting closes the channel.
-                        let _gone = events.try_send(Event::Toggle);
-                    }
-                }));
-                tracing::info!(keys = hotkey.keystroke(), "registered the global shortcut");
-                Self {
-                    manager: Some(manager),
-                    hotkey: Some(registered),
-                }
-            }
+    /// Registers `hotkey` in place of `previous` and sends [`Event::Toggle`]
+    /// to `events` on every press. Returns what is bound afterwards: the new
+    /// shortcut or, when the system refuses it (another app holds the keys),
+    /// `previous`, if there was one. A refusal is logged.
+    pub(in crate::system) fn bind(
+        hotkey: Hotkey,
+        previous: Option<Self>,
+        events: Sender<Event>,
+        _cx: &App,
+    ) -> Option<Self> {
+        listen(events);
+        let wanted = match system_hotkey(hotkey) {
+            Ok(wanted) => wanted,
             Err(reason) => {
+                tracing::warn!(%reason, "couldn't register the global shortcut");
+                return previous;
+            }
+        };
+        if previous.as_ref().is_some_and(|held| held.hotkey == wanted) {
+            return previous;
+        }
+        let registered = match previous {
+            Some(held) => held.replaced_by(wanted),
+            None => Self::first(wanted).map_err(|reason| (reason, None)),
+        };
+        match registered {
+            Ok(binding) => {
+                tracing::info!(keys = hotkey.keystroke(), "registered the global shortcut");
+                Some(binding)
+            }
+            Err((reason, kept)) => {
                 tracing::warn!(%reason, keys = hotkey.keystroke(), "couldn't register the global shortcut");
-                Self {
-                    manager: None,
-                    hotkey: None,
-                }
+                kept
             }
         }
     }
-}
 
-impl Drop for Binding {
-    fn drop(&mut self) {
-        if let (Some(manager), Some(hotkey)) = (&self.manager, self.hotkey)
-            && let Err(error) = manager.unregister(hotkey)
-        {
+    /// Starts watching for hotkeys and registers `wanted`. Returns the
+    /// binding.
+    ///
+    /// # Errors
+    ///
+    /// Why the system wouldn't watch or register, in words.
+    fn first(wanted: HotKey) -> Result<Self, String> {
+        let manager = GlobalHotKeyManager::new()
+            .map_err(|error| format!("the system refused to watch for hotkeys ({error})"))?;
+        register(&manager, wanted)?;
+        Ok(Self {
+            manager,
+            hotkey: wanted,
+        })
+    }
+
+    /// Registers `wanted` and then lets this binding's own shortcut go.
+    /// Returns the new binding.
+    ///
+    /// # Errors
+    ///
+    /// Why the system refused `wanted`, with this binding, unchanged.
+    fn replaced_by(self, wanted: HotKey) -> Result<Self, (String, Option<Self>)> {
+        if let Err(reason) = register(&self.manager, wanted) {
+            return Err((reason, Some(self)));
+        }
+        if let Err(error) = self.manager.unregister(self.hotkey) {
             tracing::debug!(%error, "couldn't unregister the global shortcut");
         }
-        GlobalHotKeyEvent::set_event_handler(None::<fn(GlobalHotKeyEvent)>);
+        Ok(Self {
+            hotkey: wanted,
+            ..self
+        })
     }
 }
 
-/// Registers `hotkey` with the system. Returns the manager that holds the
-/// registration, and the key as registered.
+/// Sends [`Event::Toggle`] to `events` on every press of a registered
+/// hotkey. Only the first call installs the handler: the library keeps the
+/// first one it gets, and `events` is the app's one channel. An app that is
+/// quitting has closed it.
+fn listen(events: Sender<Event>) {
+    static LISTENING: Once = Once::new();
+    LISTENING.call_once(|| {
+        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+            if event.state() == HotKeyState::Pressed {
+                let _gone = events.try_send(Event::Toggle);
+            }
+        }));
+    });
+}
+
+/// Registers `hotkey` with `manager`.
 ///
 /// # Errors
 ///
-/// Why the shortcut couldn't be registered, in words.
-fn register(hotkey: Hotkey) -> Result<(GlobalHotKeyManager, HotKey), String> {
+/// The system's refusal, in words.
+fn register(manager: &GlobalHotKeyManager, hotkey: HotKey) -> Result<(), String> {
+    manager
+        .register(hotkey)
+        .map_err(|error| format!("another app holds the keys ({error})"))
+}
+
+/// `hotkey` as the system registers it.
+///
+/// # Errors
+///
+/// When macOS has no such key.
+fn system_hotkey(hotkey: Hotkey) -> Result<HotKey, String> {
     let code = hotkey
         .key
         .code()
@@ -88,11 +154,5 @@ fn register(hotkey: Hotkey) -> Result<(GlobalHotKeyManager, HotKey), String> {
             modifiers |= modifier;
         }
     }
-    let registered = HotKey::new(Some(modifiers), code);
-    let manager = GlobalHotKeyManager::new()
-        .map_err(|error| format!("the system refused to watch for hotkeys ({error})"))?;
-    manager
-        .register(registered)
-        .map_err(|error| format!("another app holds the keys ({error})"))?;
-    Ok((manager, registered))
+    Ok(HotKey::new(Some(modifiers), code))
 }

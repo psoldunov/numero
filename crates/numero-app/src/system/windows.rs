@@ -45,10 +45,13 @@ pub(super) fn toggle(cx: &mut App) {
 }
 
 /// Brings the window forward, opening it if it is closed.
+///
+/// # Remarks
+///
+/// The app is activated first: on macOS a window comes forward only in the
+/// active app, and the tray, the shortcut and a second launch reach Numero
+/// while another app is active. Activating also undoes hiding.
 pub(crate) fn show(cx: &mut App) {
-    // On macOS a window comes forward only in the active app, and the
-    // tray, the shortcut and a second launch reach Numero while another
-    // app is active; activating also undoes hiding.
     cx.activate(true);
     if let Some(window) = main_window::window(cx)
         && window
@@ -61,7 +64,10 @@ pub(crate) fn show(cx: &mut App) {
     open(cx);
 }
 
-/// Hides the window and hands the front back to the app before it.
+/// Hides the window and hands the front back to the app before it. Off
+/// macOS that closes the window, saving the calculation first: closing drops
+/// the calculator with the save it had scheduled. A window whose calculation
+/// can't be saved stays.
 fn hide(cx: &mut App) {
     if cfg!(target_os = "macos") {
         cx.hide();
@@ -70,9 +76,10 @@ fn hide(cx: &mut App) {
     let Some(window) = main_window::window(cx) else {
         return;
     };
-    // Closing drops the calculator with the save it had scheduled.
-    if let Some(calculator) = main_window::calculator(cx) {
-        calculator.update(cx, |calculator, cx| calculator.save_now(cx));
+    if let Some(calculator) = main_window::calculator(cx)
+        && !calculator.update(cx, |calculator, cx| calculator.save_now(cx))
+    {
+        return;
     }
     cx.global_mut::<Desktop>().hiding = true;
     let closed = window.update(cx, |_, window, _| window.remove_window());
@@ -88,8 +95,10 @@ fn open(cx: &mut App) {
         .frame_file
         .as_ref()
         .and_then(saved_frame::FrameFile::load);
-    let screens: Vec<Screen> = cx
-        .displays()
+    let main = cx.primary_display().map(|display| display.id());
+    let mut displays = cx.displays();
+    displays.sort_by_key(|display| Some(display.id()) != main);
+    let screens: Vec<Screen> = displays
         .iter()
         .map(|display| Screen {
             id: u64::from(display.id()),
@@ -199,6 +208,7 @@ pub(super) fn frame_of(window: &Window, cx: &App) -> SavedFrame {
     }
 }
 
+/// The rectangle inside `bounds`, and whether the window is maximized.
 fn unpack(bounds: WindowBounds) -> (Bounds<Pixels>, bool) {
     match bounds {
         WindowBounds::Windowed(bounds) | WindowBounds::Fullscreen(bounds) => (bounds, false),
