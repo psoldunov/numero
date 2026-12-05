@@ -222,3 +222,57 @@ fn an_invalid_literal_displays_an_error_and_breaks_the_total() {
         ["100", "⚠", "3"]
     );
 }
+
+/// Checks the same size limit for streamed and named input.
+#[test]
+fn oversized_documents_are_rejected_from_a_file_or_stdin() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("oversized.txt");
+    let mut file = std::fs::File::create(&path).expect("create input");
+    file.write_all(b"#").expect("write header");
+    file.set_len(8 * 1024 * 1024 + 1).expect("set input size");
+    drop(file);
+    let from_file = Command::new(env!("CARGO_BIN_EXE_numero"))
+        .args(["--no-extensions"])
+        .arg(&path)
+        .output()
+        .expect("run with input file");
+    let from_stdin = Command::new(env!("CARGO_BIN_EXE_numero"))
+        .args(["--no-extensions"])
+        .stdin(std::fs::File::open(&path).expect("open input"))
+        .output()
+        .expect("run with stdin");
+    std::fs::remove_file(path).expect("remove input");
+    for output in [from_file, from_stdin] {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("8388608 bytes"));
+    }
+}
+
+/// Checks loader diagnostics and the first unit’s conversion after a conflict.
+#[test]
+fn extension_loading_reports_conflicting_unit_phrases() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("unit-conflict");
+    std::fs::create_dir_all(&dir).expect("create extension directory");
+    std::fs::write(
+        dir.join("a.js"),
+        "numi.addUnit({id: 'carton', phrases: 'cratesize', baseUnitId: 'm', ratio: 2});",
+    )
+    .expect("write first extension");
+    std::fs::write(
+        dir.join("b.js"),
+        "numi.addUnit({id: 'crate', phrases: 'cratesize', baseUnitId: 'm', ratio: 5});",
+    )
+    .expect("write conflicting extension");
+    let mut engine = numero_engine::Engine::default();
+    let log = numero_extensions::load(&dir, &mut engine);
+    std::fs::remove_dir_all(dir).expect("remove test extensions");
+    assert!(
+        log.errors()
+            .any(|message| message.contains("addUnit \"crate\"")
+                && message.contains("unit phrase conflicts with unit")),
+        "{log:?}"
+    );
+    let lines = engine.evaluate("1 cratesize in m");
+    assert_eq!(lines[0].display.as_deref(), Some("2 m"));
+}

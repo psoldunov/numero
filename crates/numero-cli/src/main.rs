@@ -16,6 +16,9 @@ use unicode_width::UnicodeWidthStr;
 
 const USAGE: &str = "usage: numero [--fetch] [--no-extensions] [FILE]\n\nEvaluates FILE (or stdin) line by line.\n  --fetch           refresh currency rates before evaluating\n  --no-extensions   skip the JavaScript extensions folder";
 
+/// The document size limit in bytes, matching the desktop calculation library.
+const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
+
 struct Args {
     fetch: bool,
     extensions: bool,
@@ -56,16 +59,27 @@ fn parse_args(args_os: impl IntoIterator<Item = OsString>) -> Result<Option<Args
 ///
 /// # Errors
 ///
-/// Returns any read or UTF-8 decoding error.
+/// Returns an error for oversized documents, read failures or invalid UTF-8.
 fn read_document(path: Option<&Path>) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    let limit = MAX_DOCUMENT_BYTES + 1;
     match path {
-        Some(path) if path != Path::new("-") => std::fs::read_to_string(path),
+        Some(path) if path != Path::new("-") => {
+            std::fs::File::open(path)?
+                .take(limit)
+                .read_to_end(&mut bytes)?;
+        }
         _ => {
-            let mut document = String::new();
-            std::io::stdin().read_to_string(&mut document)?;
-            Ok(document)
+            io::stdin().lock().take(limit).read_to_end(&mut bytes)?;
         }
     }
+    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("document exceeds the limit of {MAX_DOCUMENT_BYTES} bytes"),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// Returns fresh rates when requested and available, or falls back to the cache.
