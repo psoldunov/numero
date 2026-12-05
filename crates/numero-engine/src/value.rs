@@ -2,7 +2,6 @@
 
 use std::fmt::Write;
 
-use chrono::format::{Fixed, Item, Numeric, Pad, StrftimeItems};
 use chrono::{DateTime, Locale, NaiveDateTime, Offset, Timelike};
 use chrono_tz::Tz;
 
@@ -200,11 +199,18 @@ fn compound_duration(q: &Quantity, vocab: &Vocab, config: &Config) -> Option<Str
 
 /// Format the moment with the configured short styles. Noon shows its date,
 /// other times today show their time, and other days show both.
+///
+/// Prefer numeric regional dates. When Chrono only provides a date with words
+/// and no regional short form is listed here, use the ISO date.
 fn display_moment(m: &Moment, ctx: &EvalContext, locale: Option<Locale>) -> String {
     let date = || {
         let pattern = match locale {
-            None | Some(Locale::en_US) => "%-m/%-d/%y",
+            None | Some(Locale::en_US | Locale::en_PH) => "%-m/%-d/%y",
             Some(Locale::de_DE | Locale::de_DE_euro) => "%d.%m.%y",
+            Some(Locale::ja_JP | Locale::zh_CN | Locale::zh_TW) => "%Y/%-m/%-d",
+            Some(Locale::ko_KR) => "%y. %-m. %-d.",
+            Some(Locale::ar_SA) => "%-d/%-m/%Y",
+            Some(Locale::nb_NO | Locale::nn_NO) => "%d.%m.%Y",
             Some(_) => "%x",
         };
         let mut out = String::new();
@@ -214,6 +220,8 @@ fn display_moment(m: &Moment, ctx: &EvalContext, locale: Option<Locale>) -> Stri
             m.at.format_localized(pattern, locale.unwrap_or(Locale::en_US))
         )
         .is_ok()
+            && out.chars().any(|c| c.is_ascii_digit())
+            && !out.chars().any(char::is_alphabetic)
         {
             out
         } else {
@@ -237,45 +245,10 @@ fn display_moment(m: &Moment, ctx: &EvalContext, locale: Option<Locale>) -> Stri
 
 /// Format a moment's local time to the minute using the given regional style.
 fn short_time(m: &Moment, locale: Option<Locale>) -> String {
-    let Some(locale) = locale.filter(|locale| *locale != Locale::en_US) else {
-        return m.at.format("%-I:%M %p").to_string();
+    let pattern = match locale {
+        None => "%-I:%M %p",
+        Some(Locale::fi_FI) => "%H.%M",
+        Some(_) => "%H:%M",
     };
-    let mut items = Vec::new();
-    let mut source = StrftimeItems::new_with_locale("%X", locale).peekable();
-    while let Some(item) = source.next() {
-        match item {
-            Item::Numeric(Numeric::Second, _) => {
-                if matches!(
-                    items.last(),
-                    Some(Item::Literal(":" | "." | "ཀསར་ཆ") | Item::Space(_))
-                ) {
-                    items.pop();
-                }
-                if matches!(source.peek(), Some(Item::Literal("秒" | "초"))) {
-                    source.next();
-                }
-            }
-            Item::Fixed(Fixed::TimezoneName | Fixed::TimezoneOffset) => {
-                if matches!(items.last(), Some(Item::Space(_))) {
-                    items.pop();
-                }
-            }
-            Item::Numeric(Numeric::Hour12, _) => {
-                items.push(Item::Numeric(Numeric::Hour12, Pad::None))
-            }
-            _ => items.push(item),
-        }
-    }
-    let mut out = String::new();
-    if write!(
-        out,
-        "{}",
-        m.at.format_localized_with_items(items.iter(), locale)
-    )
-    .is_ok()
-    {
-        out.trim().to_owned()
-    } else {
-        m.at.format("%H:%M").to_string()
-    }
+    m.at.format(pattern).to_string()
 }

@@ -183,6 +183,7 @@ fn expand_tabs(line: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Writes each document line beside its result and appends the grand total.
+/// Lines wider than the alignment limit get the minimum gap before their result.
 ///
 /// # Errors
 ///
@@ -197,9 +198,11 @@ fn write_evaluation(
         .map(|line| expand_tabs(line.strip_suffix('\r').unwrap_or(line)))
         .collect::<Vec<_>>();
     const TOTAL_LABEL: &str = "Total";
+    const MAX_ALIGNED: usize = 120;
     let width = lines
         .iter()
         .map(|line| line.width())
+        .filter(|&width| width <= MAX_ALIGNED)
         .chain(evaluation.grand_total.as_ref().map(|_| TOTAL_LABEL.len()))
         .max()
         .unwrap_or(0);
@@ -208,7 +211,7 @@ fn write_evaluation(
             LineKind::Error => "⚠".to_string(),
             _ => result.display.unwrap_or_default(),
         };
-        let padding = width - line.width() + 2;
+        let padding = width.saturating_sub(line.width()) + 2;
         writeln!(output, "{line}{:padding$}│ {shown}", "")?;
     }
     if let Some(total) = evaluation.grand_total {
@@ -243,5 +246,25 @@ mod tests {
             .expect("valid path")
             .expect("evaluate");
         assert_eq!(args.path, Some(PathBuf::from(path)));
+    }
+    #[test]
+    fn long_lines_do_not_widen_the_result_column() {
+        let long = format!("# {}", "文字".repeat(2_000));
+        let document = format!("{long}\n1");
+        let evaluation = Engine::default().evaluate_document(&document, &EvalContext::system());
+        let mut output = Vec::new();
+        write_evaluation(&mut output, &document, evaluation).expect("write evaluation");
+        let output = String::from_utf8(output).expect("UTF-8");
+        let mut lines = output.lines();
+        let (header, result) = lines
+            .next()
+            .expect("header")
+            .split_once('│')
+            .expect("column");
+        assert!(header == format!("{long}  "));
+        assert_eq!(result, " ");
+        assert_eq!(lines.next(), Some("1      │ 1"));
+        assert_eq!(lines.next(), Some("Total  │ 1"));
+        assert_eq!(lines.next(), None);
     }
 }

@@ -124,10 +124,9 @@ fn apply(host: Host, engine: &mut Engine, log: &mut LoadLog) {
             Event::AddUnit(spec) => engine
                 .add_unit(spec.clone())
                 .map_err(|e| format!("addUnit {:?}: {e}", spec.id)),
-            Event::AddFunction(spec, index) => {
-                engine.add_function(spec.clone(), host.function(*index));
-                Ok(())
-            }
+            Event::AddFunction(spec, index) => engine
+                .add_function(spec.clone(), host.function(*index))
+                .map_err(|e| format!("addFunction {:?}: {e}", spec.id)),
         };
         if let Err(message) = outcome {
             log.push_error(format!("Error: {message}"));

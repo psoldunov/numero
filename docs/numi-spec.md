@@ -365,7 +365,8 @@ available and uses built-in defaults otherwise. Phrase lookup uses
 - Comments: `//` to end of line, and `"quoted text"` anywhere in a line [obs]. A comment-only line has no result.
 
 Numero marks a line as an error if its calculation contains an out-of-range
-number or exceeds a parser limit. The line breaks the grand total.
+number or exceeds a parser limit. The line breaks the grand total. A note
+whose only calculation token is an out-of-range literal is skipped.
 
 ---
 
@@ -441,8 +442,10 @@ number or exceeds a parser limit. The line breaks the grand total.
 Selection [inf from the branch structure, which calls two calendar predicates `FUN_00095c10`/`FUN_00095d40`]: a value whose time falls on the current day uses B (`now`, `time`, `2:30 pm HKT in Berlin`); any other day uses A for `regular` and C for `short`. [oracle] The two predicates are "time is 12:00" and "date is today": a value at 12:00 (seconds ignored) shows only its date, which is how `today`, `tomorrow`, `12:00` and `today + 1 week` read; otherwise a value whose date, in the zone it is shown in, equals today's local date shows only the time; anything else shows both (`now in JST` → `10/15/26, 4:22 AM` in the evening in Berlin). macOS 27 puts U+202F before AM/PM; Numero uses a plain space (Deliberate deviations).
 
 The Numero CLI selects date and time formats using the first nonempty value
-of `LC_ALL`, `LC_TIME`, and `LANG`. Unknown locales use the same US formatting
-as the default engine configuration.
+of `LC_ALL`, `LC_TIME`, and `LANG`. A configured locale uses numeric dates and
+24-hour times. Dates fall back to year-month-day when Chrono's date pattern
+includes words and Numero has no numeric pattern for that locale. Tags
+that cannot be mapped use the engine's default US formatting.
 
 ---
 

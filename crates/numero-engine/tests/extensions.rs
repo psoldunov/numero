@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{check_with, ctx, engine, shown};
-use numero_engine::{ExtensionError, FunctionSpec, ScriptValue, UnitSpec};
+use numero_engine::{Engine, ExtensionError, FunctionSpec, ScriptValue, UnitSpec};
 
 /// Returns a test unit worth 2.4 metres.
 fn horse() -> UnitSpec {
@@ -103,36 +103,42 @@ fn custom_units_validate() {
 #[test]
 fn custom_functions() {
     let mut engine = engine();
-    engine.add_function(
-        FunctionSpec {
-            id: "zum".into(),
-            phrases: "zum".into(),
-        },
-        Arc::new(|values: &[ScriptValue]| {
-            Ok(ScriptValue::from(
-                values.iter().map(|v| v.number).sum::<f64>(),
-            ))
-        }),
-    );
-    engine.add_function(
-        FunctionSpec {
-            id: "echo".into(),
-            phrases: "echo, same".into(),
-        },
-        Arc::new(|values: &[ScriptValue]| {
-            values
-                .first()
-                .cloned()
-                .ok_or_else(|| "no argument".to_string())
-        }),
-    );
-    engine.add_function(
-        FunctionSpec {
-            id: "boom".into(),
-            phrases: "boom".into(),
-        },
-        Arc::new(|_: &[ScriptValue]| Err("always fails".to_string())),
-    );
+    engine
+        .add_function(
+            FunctionSpec {
+                id: "zum".into(),
+                phrases: "zum".into(),
+            },
+            Arc::new(|values: &[ScriptValue]| {
+                Ok(ScriptValue::from(
+                    values.iter().map(|v| v.number).sum::<f64>(),
+                ))
+            }),
+        )
+        .expect("valid function");
+    engine
+        .add_function(
+            FunctionSpec {
+                id: "echo".into(),
+                phrases: "echo, same".into(),
+            },
+            Arc::new(|values: &[ScriptValue]| {
+                values
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| "no argument".to_string())
+            }),
+        )
+        .expect("valid function");
+    engine
+        .add_function(
+            FunctionSpec {
+                id: "boom".into(),
+                phrases: "boom".into(),
+            },
+            Arc::new(|_: &[ScriptValue]| Err("always fails".to_string())),
+        )
+        .expect("valid function");
     check_with(
         &engine,
         &[
@@ -151,17 +157,19 @@ fn custom_functions() {
 fn extensions_survive_a_locale_change() {
     let mut engine = engine();
     engine.add_unit(horse()).expect("valid unit");
-    engine.add_function(
-        FunctionSpec {
-            id: "zum".into(),
-            phrases: "zum".into(),
-        },
-        Arc::new(|values: &[ScriptValue]| {
-            Ok(ScriptValue::from(
-                values.iter().map(|v| v.number).sum::<f64>(),
-            ))
-        }),
-    );
+    engine
+        .add_function(
+            FunctionSpec {
+                id: "zum".into(),
+                phrases: "zum".into(),
+            },
+            Arc::new(|values: &[ScriptValue]| {
+                Ok(ScriptValue::from(
+                    values.iter().map(|v| v.number).sum::<f64>(),
+                ))
+            }),
+        )
+        .expect("valid function");
     engine.set_locale("fr").expect("French tables");
     check_with(&engine, &[("2 horses in m", "4.8 m"), ("zum(1;1)", "2")]);
 }
@@ -170,19 +178,21 @@ fn extensions_survive_a_locale_change() {
 #[test]
 fn dates_cross_as_unix_seconds() {
     let mut engine = engine();
-    engine.add_function(
-        FunctionSpec {
-            id: "later".into(),
-            phrases: "later".into(),
-        },
-        Arc::new(|values: &[ScriptValue]| {
-            let date = values.first().ok_or("no date")?;
-            Ok(ScriptValue::new(
-                date.number + 3600.0,
-                date.unit_id.as_deref(),
-            ))
-        }),
-    );
+    engine
+        .add_function(
+            FunctionSpec {
+                id: "later".into(),
+                phrases: "later".into(),
+            },
+            Arc::new(|values: &[ScriptValue]| {
+                let date = values.first().ok_or("no date")?;
+                Ok(ScriptValue::new(
+                    date.number + 3600.0,
+                    date.unit_id.as_deref(),
+                ))
+            }),
+        )
+        .expect("valid function");
     let results = engine.evaluate_with("later(now)", &ctx());
     assert_eq!(shown(&results[0]), "3:00 PM");
 }
@@ -197,19 +207,21 @@ fn english_prefixed_units_keep_their_ids_in_russian() {
             ..horse()
         })
         .expect("valid unit");
-    engine.add_function(
-        FunctionSpec {
-            id: "checkid".into(),
-            phrases: "checkid".into(),
-        },
-        Arc::new(|values| {
-            let value = values.first().ok_or("no argument")?;
-            if value.unit_id.as_deref() != Some("km") {
-                return Err("expected the canonical km id".into());
-            }
-            Ok(value.clone())
-        }),
-    );
+    engine
+        .add_function(
+            FunctionSpec {
+                id: "checkid".into(),
+                phrases: "checkid".into(),
+            },
+            Arc::new(|values| {
+                let value = values.first().ok_or("no argument")?;
+                if value.unit_id.as_deref() != Some("km") {
+                    return Err("expected the canonical km id".into());
+                }
+                Ok(value.clone())
+            }),
+        )
+        .expect("valid function");
     engine.set_locale("ru").expect("Russian vocabulary");
     check_with(
         &engine,
@@ -290,4 +302,62 @@ fn global_ppi_sets_both_the_variable_and_css_conversion() {
         .set_global_variable("ppi", ScriptValue::new(192.0, Some("m")))
         .expect("valid quantity");
     check_with(&invalid, &[("ppi", "96"), ("1 inch in px", "96 px")]);
+}
+
+#[test]
+fn duplicate_extension_function_ids_are_reported() {
+    let mut engine = engine();
+    let register = |engine: &mut Engine, id: &str, phrases: &str| {
+        engine.add_function(
+            FunctionSpec {
+                id: id.into(),
+                phrases: phrases.into(),
+            },
+            Arc::new(|_| Ok(10.0.into())),
+        )
+    };
+    for id in ["round", "TOTAL", "e", "m", "("] {
+        assert_eq!(
+            register(&mut engine, id, ""),
+            Err(ExtensionError::Invalid("duplicate function id"))
+        );
+    }
+    assert_eq!(
+        register(&mut engine, "customround", "fresh, total"),
+        Err(ExtensionError::Invalid("duplicate function phrase"))
+    );
+    register(&mut engine, "fresh", "custom alias").expect("unused spellings");
+    assert_eq!(
+        register(&mut engine, "fresh", ""),
+        Err(ExtensionError::Invalid("duplicate function id"))
+    );
+    assert_eq!(
+        register(&mut engine, "unused", "CUSTOM  alias"),
+        Err(ExtensionError::Invalid("duplicate function phrase"))
+    );
+    assert_eq!(
+        engine.add_unit(UnitSpec {
+            phrases: "custom alias".into(),
+            ..horse()
+        }),
+        Err(ExtensionError::Invalid(
+            "unit phrase conflicts with function"
+        ))
+    );
+    engine.set_locale("en").expect("existing functions replay");
+    register(&mut engine, "summe", "").expect("unknown in English");
+    assert_eq!(
+        engine.set_locale("de"),
+        Err(ExtensionError::Invalid("duplicate function id"))
+    );
+    check_with(&engine, &[("round(12)", "12"), ("summe(12)", "10")]);
+}
+
+#[test]
+fn global_em_sets_the_css_conversion_without_shadowing_the_unit() {
+    let mut engine = engine();
+    for em in [20.0.into(), ScriptValue::new(20.0, Some("pixel"))] {
+        engine.set_global_variable("em", em).expect("valid em");
+        check_with(&engine, &[("2 em in px", "40 px")]);
+    }
 }

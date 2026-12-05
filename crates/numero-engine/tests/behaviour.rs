@@ -811,7 +811,13 @@ fn overflowing_decimal_literals_have_no_result() {
     assert_eq!(result.lines[1].spans[0].class, TokenClass::Number);
     assert_eq!(shown(&result.lines[2]), "7");
     assert_eq!(result.grand_total, None);
-    check(&[("x = 1e309", "ERR"), ("1 // 1e309", "1")]);
+    let note = engine().evaluate_document(
+        "100\nWallet 0x742d35Cc6634C0532925a3b844Bc454e4438f44e\n7",
+        &ctx(),
+    );
+    assert_eq!(note.lines[1].kind, LineKind::Comment);
+    assert_eq!(note.grand_total.as_deref(), Some("107"));
+    check(&[("x = 1e309", "ERR"), ("1e309", "ERR"), ("1 // 1e309", "1")]);
 }
 
 /// Restarts the grand total after a call missing the radicand.
@@ -898,4 +904,78 @@ fn short_date_and_time_formats_preserve_the_value_selection() {
         cases.iter().map(shown).collect::<Vec<_>>(),
         ["14.10.26", "14:00", "01.01.70, 01:00"]
     );
+}
+
+#[test]
+fn configured_short_dates_and_times_are_numeric() {
+    for tag in [
+        "af", "ar", "bs-BA", "cs", "da", "de", "de-AT", "de-CH", "el", "en", "he-IL", "en-GB",
+        "en-PH", "es", "fi", "fr", "it", "ja", "ko", "nb", "nl", "nl-BE", "nn", "no", "pl", "pt",
+        "pt-BR", "pt-PT", "ro", "ru", "sv", "tr", "uk", "zh-Hans", "zh-Hant",
+    ] {
+        let locale = numero_engine::date_time_locale(tag).expect(tag);
+        let engine = Engine::new(Config {
+            date_time: Some(locale),
+            ..Config::default()
+        });
+        let lines = engine.evaluate_with("today\nnow", &ctx());
+        if tag == "en-PH" {
+            assert_eq!(
+                lines.iter().map(shown).collect::<Vec<_>>(),
+                ["10/14/26", "14:00"]
+            );
+        }
+        for line in lines {
+            let display = line.display.expect(tag);
+            assert!(
+                display.chars().any(|c| c.is_ascii_digit())
+                    && !display.chars().any(char::is_alphabetic),
+                "{tag}: {display}"
+            );
+        }
+    }
+}
+
+#[test]
+fn quoted_label_text_does_not_hide_the_label_colon() {
+    check(&[
+        ("USD \"estimate\": 5", "5"),
+        ("USD \"estimate: // draft\": 5 // note: 99", "5"),
+        ("USD \"estimate: draft\" 5", "$5"),
+    ]);
+}
+
+#[test]
+fn glued_quantities_reach_the_parser_limit() {
+    let line = "1m".repeat(50_000);
+    let start = std::time::Instant::now();
+    check(&[(&line, "ERR")]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn large_integer_powers_preserve_decimal_precision() {
+    check(&[
+        (
+            "(1.0000000000000000000000000001 ^ 257 - 1) * 10000000000000000000000000000",
+            "257",
+        ),
+        ("0.4 ^ -322 in sci", "1.37E128"),
+    ]);
+}
+
+#[test]
+fn wide_decimals_use_the_mantissa_above_the_maximum_exponent() {
+    check(&[
+        ("(1e128 + 1e90) - 1e128", "1E90"),
+        ("(1e127 * 10 + 1e90) - 1e128", "1E90"),
+    ]);
+}
+
+#[test]
+fn rounding_a_float_beyond_its_precision_keeps_it_finite() {
+    check(&[
+        ("round(1e200 / 3e200; 309) in dec", "0.33"),
+        ("round(1.49 / 1e308; 309) * 1e308", "1.5E0"),
+    ]);
 }

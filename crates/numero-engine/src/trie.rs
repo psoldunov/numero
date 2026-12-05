@@ -109,6 +109,31 @@ impl Trie {
             .is_some_and(|m| m.end == phrase.len())
     }
 
+    /// Return whether a whitespace-normalized phrase overlaps a registered spelling
+    /// with a meaning accepted by the predicate. Case-sensitive spellings can
+    /// coexist when their cases differ.
+    pub fn conflicts(
+        &self,
+        phrase: &str,
+        case_sensitive: bool,
+        accepts: impl Fn(Meaning) -> bool,
+    ) -> bool {
+        let node = phrase.chars().map(fold).try_fold(0, |node, key| {
+            self.nodes[node]
+                .children
+                .iter()
+                .find(|&&(c, _)| c == key)
+                .map(|&(_, child)| child as usize)
+        });
+        node.is_some_and(|node| {
+            self.nodes[node].entries.iter().any(|&index| {
+                let entry = &self.entries[index as usize];
+                accepts(entry.meaning)
+                    && (!case_sensitive || !entry.case_sensitive || entry.phrase == phrase)
+            })
+        })
+    }
+
     /// Insert the missing nodes for a phrase and return its terminal node index.
     fn walk_insert(&mut self, phrase: &str) -> usize {
         let mut node = 0usize;

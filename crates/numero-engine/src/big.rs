@@ -123,14 +123,14 @@ impl Big {
                 return Some(Self::ZERO);
             }
             (mantissa, dropped) = mantissa.div_small(10);
-            exponent += 1;
+            exponent = exponent.checked_add(1)?;
         }
         let mut mantissa = mantissa.lo;
         if dropped >= 5 {
             mantissa = match mantissa.checked_add(1) {
                 Some(m) => m,
                 None => {
-                    exponent += 1;
+                    exponent = exponent.checked_add(1)?;
                     mantissa / 10 + 1
                 }
             };
@@ -138,16 +138,21 @@ impl Big {
         Self::normal(negative, mantissa, exponent)
     }
 
-    /// Strip trailing zeros and check the exponent range.
+    /// Normalize the given signed magnitude within the exponent range,
+    /// shifting excess positive exponent into the mantissa when it fits.
     fn normal(negative: bool, mut mantissa: u128, mut exponent: i32) -> Option<Self> {
         if mantissa == 0 {
             return Some(Self::ZERO);
         }
-        while mantissa.is_multiple_of(10) {
+        while exponent > MAX_EXPONENT {
+            mantissa = mantissa.checked_mul(10)?;
+            exponent -= 1;
+        }
+        while exponent < MAX_EXPONENT && mantissa.is_multiple_of(10) {
             mantissa /= 10;
             exponent += 1;
         }
-        (exponent <= MAX_EXPONENT).then_some(Self {
+        Some(Self {
             negative,
             mantissa,
             exponent,
@@ -226,9 +231,6 @@ impl Big {
         let round_up = digits.as_bytes().get(keep).is_some_and(|b| *b >= b'5');
         let mantissa = Wide::from(mantissa).checked_add(Wide::from(u128::from(round_up)))?;
         let exponent = i32::try_from(exponent + dropped).ok()?;
-        if exponent > MAX_EXPONENT {
-            return None;
-        }
         Self::from_wide(negative, mantissa, exponent)
     }
 
