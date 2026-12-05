@@ -106,25 +106,26 @@ fn labels_come_out_at_the_desktop_size() {
     assert_eq!(huge.rem_px(), Some(TEXT_PX.1 / LABEL_REMS));
 }
 
-#[gpui::test]
-fn probe_theme_reload(cx: &mut gpui::TestAppContext) {
-    use gpui_component::{Theme, ThemeMode};
-    cx.update(|cx| {
-        gpui::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
-        Theme::update(cx, |theme| {
-            theme.font_family = "Desk Sans".into();
-            theme.mono_font_family = "Desk Mono".into();
-            theme.font_size = gpui::px(19.);
-        });
-        for mode in [ThemeMode::Light, ThemeMode::Light, ThemeMode::Dark] {
-            Theme::change(mode, None, cx);
-            let theme = Theme::global(cx);
-            assert_eq!(theme.font_family.as_ref(), "Desk Sans");
-            assert_eq!(theme.mono_font_family.as_ref(), "Desk Mono");
-            assert_eq!(theme.font_size, gpui::px(19.));
-        }
-    });
+#[test]
+fn a_kde_family_that_isnt_installed_gives_way_to_fontconfigs() {
+    let names = vec!["Noto Sans".to_owned()];
+    let generic = || Some("Noto Sans".to_owned());
+    assert_eq!(
+        starting_font(font("Gone Sans", Some(12.)), &names, generic),
+        font("Noto Sans", Some(12.))
+    );
+    assert_eq!(
+        starting_font(font("noto sans", Some(12.)), &names, || None),
+        font("noto sans", Some(12.))
+    );
+    assert_eq!(
+        starting_font(None, &names, generic),
+        font("Noto Sans", None)
+    );
+    assert_eq!(
+        starting_font(font("Gone Sans", Some(12.)), &names, || None),
+        font("Gone Sans", Some(12.))
+    );
 }
 
 #[test]
