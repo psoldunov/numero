@@ -253,7 +253,6 @@ impl Settings {
             ppi: self.ppi,
             em_px: self.em_px,
             date_time: system_locale::date_time(),
-            ..Config::default()
         }
     }
 

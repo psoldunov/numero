@@ -480,9 +480,8 @@ pub(crate) fn frame_changed(window: &gpui::Window, cx: &mut App) {
 ///
 /// # Remarks
 ///
-/// The file is a few lines, written here on the main thread, so that two
-/// saves never share the temporary file and quitting can't fall between
-/// taking a frame and writing it.
+/// The file is a few lines, written here on the main thread, so that
+/// quitting can't fall between taking a frame and writing it.
 fn save_frame(desktop: &mut Desktop) {
     let (Some(frame), Some(file)) = (desktop.unsaved_frame, &desktop.frame_file) else {
         return;
