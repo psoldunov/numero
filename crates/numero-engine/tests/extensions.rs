@@ -156,7 +156,12 @@ fn custom_functions() {
 #[test]
 fn extensions_survive_a_locale_change() {
     let mut engine = engine();
-    engine.add_unit(horse()).expect("valid unit");
+    engine
+        .add_unit(UnitSpec {
+            phrases: "horse, horses".into(),
+            ..horse()
+        })
+        .expect("valid unit");
     engine
         .add_function(
             FunctionSpec {
@@ -172,6 +177,18 @@ fn extensions_survive_a_locale_change() {
         .expect("valid function");
     engine.set_locale("fr").expect("French tables");
     check_with(&engine, &[("2 horses in m", "4.8 m"), ("zum(1;1)", "2")]);
+}
+
+/// Checks that a locale change cannot hide an existing extension alias behind a new built-in unit.
+#[test]
+fn a_new_locale_cannot_take_over_an_extension_unit_alias() {
+    let mut engine = engine();
+    engine.add_unit(horse()).expect("valid unit");
+    assert_eq!(
+        engine.set_locale("fr"),
+        Err(ExtensionError::Invalid("unit phrase conflicts with unit"))
+    );
+    check_with(&engine, &[("2 hrs in m", "4.8 m")]);
 }
 
 /// Checks that an extension receives and returns dates as Unix seconds.
