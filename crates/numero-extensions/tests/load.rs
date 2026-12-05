@@ -502,12 +502,12 @@ fn phrase_array_is_charged_for_each_utf8_alias() {
             "aliases.js",
             r#"
             const alias = 'ü'.repeat(1024);
-            numi.addFunction({id: 'tooLarge', phrases: Array(600).fill(alias)}, () => 1);
+            numi.addFunction({id: 'tooLarge', phrases: Array(600).fill(alias)}, () => 73);
             "#,
         ),
         ("later.js", "numi.setVariable('after', 1);"),
     ]);
     assert!(log.errors().any(|error| error.contains("byte limit")));
-    assert_eq!(result(&engine, "tooLarge(1)"), None);
+    assert_eq!(result(&engine, "tooLarge(1)").as_deref(), Some("1"));
     assert_eq!(result(&engine, "after").as_deref(), Some("1"));
 }
