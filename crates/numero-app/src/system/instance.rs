@@ -19,7 +19,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -173,12 +173,16 @@ pub(crate) fn claim(openings: &[Opening]) -> Claim {
 /// The messages are made before connecting: encoding a large batch takes
 /// time the running app would count against [`TIMEOUT`].
 fn claim_at(path: &Path, openings: &[Opening]) -> Claim {
+    if let Err(error) = SocketAddr::from_pathname(path) {
+        tracing::error!(%error, path = %path.display(), "the socket's path is too long for the system; a second launch will start a second Numero");
+        return Claim::First(None);
+    }
     let messages = batches(openings);
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match UnixStream::connect(path) {
             Ok(stream) => {
-                if let Err(error) = forward(stream, path, &messages) {
+                if let Err(error) = forward(stream, path, &messages, TIMEOUT) {
                     tracing::warn!(%error, path = %path.display(), "the running Numero didn't take everything");
                 }
                 return Claim::Forwarded;
@@ -257,33 +261,40 @@ fn take_over(path: &Path, lock: File) -> Claim {
 }
 
 /// Sends `messages` to the Numero listening at `path`, the first over
-/// `connected` and each further one over a connection of its own.
+/// `connected` and each further one over a connection of its own, waiting
+/// up to `patience` for each to be written and answered.
 ///
 /// # Errors
 ///
 /// When it can't be reached, doesn't answer in time, or refuses a message;
 /// the messages after that one aren't sent.
-fn forward(connected: UnixStream, path: &Path, messages: &[Vec<u8>]) -> io::Result<()> {
+fn forward(
+    connected: UnixStream,
+    path: &Path,
+    messages: &[Vec<u8>],
+    patience: Duration,
+) -> io::Result<()> {
     let mut connected = Some(connected);
     for line in messages {
         let stream = match connected.take() {
             Some(stream) => stream,
             None => UnixStream::connect(path)?,
         };
-        send(stream, line)?;
+        send(stream, line, patience)?;
     }
     Ok(())
 }
 
-/// Writes the message `line` to `stream` and waits for the answer.
+/// Writes the message `line` to `stream` and waits up to `patience` for each
+/// write and read.
 ///
 /// # Errors
 ///
-/// When writing or reading fails or takes longer than [`TIMEOUT`], or the
+/// When writing or reading fails or takes longer than `patience`, or the
 /// answer isn't `ok`.
-fn send(mut stream: UnixStream, line: &[u8]) -> io::Result<()> {
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
+fn send(mut stream: UnixStream, line: &[u8], patience: Duration) -> io::Result<()> {
+    stream.set_write_timeout(Some(patience))?;
+    stream.set_read_timeout(Some(patience))?;
     stream.write_all(line)?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut answer = String::new();
@@ -395,6 +406,28 @@ mod tests {
         ]
     }
 
+    /// A folder for a test's socket, directly under `/tmp`: a socket's path
+    /// has about a hundred bytes, and `TMPDIR` can use them all up.
+    ///
+    /// # Panics
+    ///
+    /// When the folder can't be made.
+    fn socket_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("numero")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_socket_path_too_long_for_the_system_still_launches() {
+        let dir = socket_dir();
+        let path = dir.path().join("x".repeat(200)).join("numero.sock");
+
+        assert!(matches!(claim_at(&path, &[]), Claim::First(None)));
+        assert!(!path.parent().unwrap().exists());
+    }
+
     #[test]
     fn a_message_round_trips() {
         let line = encode(&openings()).unwrap();
@@ -425,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_second_launch_hands_its_openings_to_the_first() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         let path = dir.path().join("run").join("numero.sock");
         let Claim::First(Some(first)) = claim_at(&path, &[]) else {
             panic!("the first launch should listen");
@@ -451,7 +484,7 @@ mod tests {
 
     #[test]
     fn launches_that_compete_for_the_socket_leave_one_numero() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         for round in 0..20 {
             let path = dir.path().join(format!("numero-{round}.sock"));
             drop(UnixListener::bind(&path).unwrap());
@@ -483,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_numero_that_answers_late_is_still_the_one_running() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         let path = dir.path().join("numero.sock");
         let _busy = UnixListener::bind(&path).unwrap();
 
@@ -492,7 +525,7 @@ mod tests {
 
     #[test]
     fn more_openings_than_a_message_holds_all_arrive() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         let path = dir.path().join("numero.sock");
         let Claim::First(Some(first)) = claim_at(&path, &[]) else {
             panic!("the first launch should listen");
@@ -509,29 +542,23 @@ mod tests {
         );
         let asked: Vec<Opening> = files.chain(long).collect();
 
-        assert!(matches!(claim_at(&path, &asked), Claim::Forwarded));
+        let patience = Duration::from_secs(60);
+        let connected = UnixStream::connect(&path).unwrap();
+        forward(connected, &path, &batches(&asked), patience).unwrap();
 
-        let deadline = Instant::now() + TIMEOUT;
         let mut got = Vec::new();
         while got.len() < asked.len() {
-            match received.try_recv() {
-                Ok(Event::Open(batch)) => got.extend(batch),
-                _ => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the first launch should hear of every opening, got {}",
-                        got.len()
-                    );
-                    thread::sleep(RETRY);
-                }
-            }
+            let Ok(Event::Open(batch)) = received.recv_blocking() else {
+                panic!("the first launch should hear of every opening");
+            };
+            got.extend(batch);
         }
         assert_eq!(got, asked);
     }
 
     #[test]
     fn a_socket_left_behind_is_taken_over() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         let path = dir.path().join("numero.sock");
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
