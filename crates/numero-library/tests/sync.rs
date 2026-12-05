@@ -206,6 +206,50 @@ fn a_file_becoming_readable_is_reported_once() {
     assert!(library.rescan().is_empty());
 }
 
+#[test]
+fn unreadable_calculation_disappears_and_recovers_in_the_list() {
+    let setup = Setup::new();
+    setup.write_external("Rent.txt", "Rent");
+    let mut library = setup.open();
+    let rent = id("Rent.txt");
+    fs::write(setup.folder().join(rent.as_str()), [0xff]).unwrap();
+
+    assert_eq!(
+        library.rescan().modified.as_slice(),
+        std::slice::from_ref(&rent)
+    );
+    assert!(library.entry(&rent).is_err());
+    assert!(library.rescan().is_empty());
+
+    setup.write_external(rent.as_str(), "Rent");
+    assert_eq!(
+        library.rescan().modified.as_slice(),
+        std::slice::from_ref(&rent)
+    );
+    assert_eq!(library.entry(&rent).unwrap().text, "Rent");
+    assert!(library.rescan().is_empty());
+}
+
+#[test]
+fn saving_preserves_the_calculations_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let setup = Setup::new();
+    setup.write_external("Rent.txt", "Rent");
+    let path = setup.folder().join("Rent.txt");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut library = setup.open();
+
+    assert_eq!(
+        library.save(&id("Rent.txt"), "Rent\n1200").unwrap(),
+        Saved::Written
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
 /// Checks that loading and listing reject a symlink substituted for a calculation.
 #[test]
 fn load_refuses_a_symbolic_link_that_replaced_a_calculation() {

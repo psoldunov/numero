@@ -17,6 +17,7 @@ fn move_into_carries_files_order_and_last_open_over() {
 
     let mut moved = library.move_into(&target).unwrap();
 
+    assert!(moved.rescan().is_empty());
     assert_eq!(moved.folder(), target);
     assert_eq!(setup.listing(), Vec::<String>::new());
     assert_eq!(listing(&target), vec!["Food.txt", "Rent.txt"]);

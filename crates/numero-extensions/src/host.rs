@@ -22,6 +22,7 @@ use rquickjs::{
 };
 
 use crate::convert::{self, TextBudget, coerce_text, exception_text};
+use crate::files::{ScriptFile, read_source};
 
 /// How long one extension function call may run.
 const CALL_TIMEOUT: Duration = Duration::from_millis(250);
@@ -147,14 +148,6 @@ impl LogBudget {
     }
 }
 
-/// A file to run: its relative name and its source, or why it could not
-/// be read.
-#[derive(Debug, Clone)]
-pub struct Script {
-    pub name: String,
-    pub source: Result<String, String>,
-}
-
 /// What the scripts did at load, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -190,7 +183,7 @@ type Events = Rc<RefCell<Option<Vec<Event>>>>;
 /// # Errors
 ///
 /// Returns an error when the worker or JavaScript runtime cannot start or loading exceeds its budget.
-pub fn start(scripts: Vec<Script>) -> Result<Host, String> {
+pub fn start(scripts: Vec<ScriptFile>) -> Result<Host, String> {
     let budget = FILE_TIMEOUT * u32::try_from(scripts.len()).unwrap_or(u32::MAX);
     let (calls, call_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::sync_channel(1);
@@ -274,7 +267,7 @@ fn call(
 
 /// Loads `scripts`, sends the startup outcome to `events_tx` and serves `calls` until disconnected.
 fn serve(
-    scripts: Vec<Script>,
+    scripts: Vec<ScriptFile>,
     events_tx: &SyncSender<Result<Vec<Event>, String>>,
     calls: &Receiver<Call>,
 ) {
@@ -351,15 +344,15 @@ fn push(events: &Events, event: Event) {
     }
 }
 
-/// Installs extension bindings in `ctx`, then runs `scripts` in order with per-file
-/// deadlines and appends their startup events to `events`.
+/// Installs extension bindings in `ctx`, then reads and runs `scripts` one at a time
+/// with per-file evaluation deadlines and appends startup events to `events`.
 fn load_scripts<'js>(
     ctx: &Ctx<'js>,
     deadline: &Cell<Option<Instant>>,
     events: &Events,
     functions: Weak<Functions>,
     length: &Rc<Function<'js>>,
-    scripts: Vec<Script>,
+    scripts: Vec<ScriptFile>,
 ) {
     let budget = Rc::new(LogBudget::new());
     if let Err(error) = install(ctx, events, functions, length, Rc::clone(&budget)) {
@@ -367,9 +360,14 @@ fn load_scripts<'js>(
     }
     for script in scripts {
         append_host_event(events, &budget, format!("Loading {}", script.name), false);
-        match script.source {
+        match read_source(&script.path) {
             Ok(source) => run_file(ctx, deadline, events, &budget, length, &script.name, source),
-            Err(error) => append_host_event(events, &budget, format!("Error: {error}"), true),
+            Err(error) => append_host_event(
+                events,
+                &budget,
+                format!("Error: could not read {}: {error}", script.name),
+                true,
+            ),
         }
     }
 }
@@ -698,7 +696,22 @@ fn exception_message<'js>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, OUTPUT_TRUNCATED, Script, line_in, start};
+    use super::{Event, Host, OUTPUT_TRUNCATED, ScriptFile, line_in, start};
+
+    /// Writes `source` to a temporary file and returns the host after loading it as `name`.
+    ///
+    /// # Panics
+    /// Panics if the fixture cannot be written or the host fails to start.
+    fn start_source(name: &str, source: &str) -> Host {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(name);
+        std::fs::write(&path, source).expect("write script");
+        start(vec![ScriptFile {
+            name: name.into(),
+            path,
+        }])
+        .expect("start host")
+    }
 
     /// Checks that native frames are skipped and the first script line is returned.
     #[test]
@@ -711,14 +724,14 @@ mod tests {
 
     #[test]
     fn callback_conversion_errors_are_bounded() {
-        let host = start(vec![Script {
-            name: "callbacks.js".into(),
-            source: Ok(r#"
+        let host = start_source(
+            "callbacks.js",
+            r#"
                 numi.addFunction({id:'throwslarge'}, () => { throw new Error('ü'.repeat(40 * 1024)); });
                 numi.addFunction({id:'throwsvalue'}, () => { throw {toString: () => '😀'.repeat(20 * 1024)}; });
                 numi.addFunction({id:'returnslarge'}, () => ({double: 1, unitId: 'ü'.repeat(40 * 1024)}));
-            "#.into()),
-        }]).expect("start callbacks");
+            "#,
+        );
         let mut count = 0;
         for event in &host.events {
             if let Event::AddFunction(spec, index) = event {
@@ -733,9 +746,9 @@ mod tests {
 
     #[test]
     fn reentrant_getters_and_logs_share_the_startup_allowance() {
-        let host = start(vec![Script {
-            name: "reentrant.js".into(),
-            source: Ok(r#"
+        let host = start_source(
+            "reentrant.js",
+            r#"
                 const filler = 'f'.repeat(16 * 1024);
                 for (let i = 0; i < 62; i++) numi.setVariable(filler, 1);
                 numi.setVariable('outer' + filler, {
@@ -750,10 +763,8 @@ mod tests {
                     }
                 });
                 log(filler);
-            "#
-            .into()),
-        }])
-        .expect("start reentrant registration");
+            "#,
+        );
         let outer = host.events.iter().find_map(|event| match event {
             Event::SetVariable(name, value) if name.starts_with("outer") => Some(value.number),
             _ => None,

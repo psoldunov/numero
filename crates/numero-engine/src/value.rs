@@ -1,6 +1,9 @@
 //! Calculated values and how they read in the result column.
 
-use chrono::{DateTime, NaiveDateTime, Offset, Timelike};
+use std::fmt::Write;
+
+use chrono::format::{Fixed, Item, Numeric, Pad, StrftimeItems};
+use chrono::{DateTime, Locale, NaiveDateTime, Offset, Timelike};
 use chrono_tz::Tz;
 
 use crate::format;
@@ -111,7 +114,7 @@ impl Value {
     pub fn display(&self, vocab: &Vocab, config: &Config, ctx: &EvalContext) -> String {
         match self {
             Value::Q(q) => display_quantity(q, vocab, config),
-            Value::Date(m) => display_moment(m, ctx),
+            Value::Date(m) => display_moment(m, ctx, config.date_time),
         }
     }
 }
@@ -195,20 +198,84 @@ fn compound_duration(q: &Quantity, vocab: &Vocab, config: &Config) -> Option<Str
     Some(parts.join(" "))
 }
 
-/// en_US short styles (§8.4 [oracle]): a value at 12:00 shows only its
-/// date (that is how `today` reads), a value on today's local date shows
-/// only the time, and anything else shows both.
-fn display_moment(m: &Moment, ctx: &EvalContext) -> String {
+/// Format the moment with the configured short styles. Noon shows its date,
+/// other times today show their time, and other days show both.
+fn display_moment(m: &Moment, ctx: &EvalContext, locale: Option<Locale>) -> String {
+    let date = || {
+        let pattern = match locale {
+            None | Some(Locale::en_US) => "%-m/%-d/%y",
+            Some(Locale::de_DE | Locale::de_DE_euro) => "%d.%m.%y",
+            Some(_) => "%x",
+        };
+        let mut out = String::new();
+        if write!(
+            out,
+            "{}",
+            m.at.format_localized(pattern, locale.unwrap_or(Locale::en_US))
+        )
+        .is_ok()
+        {
+            out
+        } else {
+            m.at.format("%Y-%m-%d").to_string()
+        }
+    };
     if m.at.hour() == 12 && m.at.minute() == 0 {
-        return m.at.format("%-m/%-d/%y").to_string();
+        return date();
     }
+    let time = short_time(m, locale);
     let today = Moment {
         at: ctx.now.with_timezone(&ctx.local_tz),
     }
     .local();
     if today.is_some_and(|today| m.at.date_naive() == today.date()) {
-        m.at.format("%-I:%M %p").to_string()
+        time
     } else {
-        m.at.format("%-m/%-d/%y, %-I:%M %p").to_string()
+        format!("{}, {time}", date())
+    }
+}
+
+/// Format a moment's local time to the minute using the given regional style.
+fn short_time(m: &Moment, locale: Option<Locale>) -> String {
+    let Some(locale) = locale.filter(|locale| *locale != Locale::en_US) else {
+        return m.at.format("%-I:%M %p").to_string();
+    };
+    let mut items = Vec::new();
+    let mut source = StrftimeItems::new_with_locale("%X", locale).peekable();
+    while let Some(item) = source.next() {
+        match item {
+            Item::Numeric(Numeric::Second, _) => {
+                if matches!(
+                    items.last(),
+                    Some(Item::Literal(":" | "." | "ཀསར་ཆ") | Item::Space(_))
+                ) {
+                    items.pop();
+                }
+                if matches!(source.peek(), Some(Item::Literal("秒" | "초"))) {
+                    source.next();
+                }
+            }
+            Item::Fixed(Fixed::TimezoneName | Fixed::TimezoneOffset) => {
+                if matches!(items.last(), Some(Item::Space(_))) {
+                    items.pop();
+                }
+            }
+            Item::Numeric(Numeric::Hour12, _) => {
+                items.push(Item::Numeric(Numeric::Hour12, Pad::None))
+            }
+            _ => items.push(item),
+        }
+    }
+    let mut out = String::new();
+    if write!(
+        out,
+        "{}",
+        m.at.format_localized_with_items(items.iter(), locale)
+    )
+    .is_ok()
+    {
+        out.trim().to_owned()
+    } else {
+        m.at.format("%H:%M").to_string()
     }
 }

@@ -6,9 +6,9 @@ use crate::files;
 use crate::id::CalculationId;
 
 impl Library {
-    /// Reports additions, removals and changed text in the folder. A failed
-    /// listing leaves the previous list and all baselines intact. External
-    /// text is reported once until it changes again or is accepted by
+    /// Reports additions, removals and changes in text or readability in the
+    /// folder. A failed listing leaves the previous list and all baselines intact.
+    /// External text is reported once until it changes again or is accepted by
     /// [the editor's load operation](Library::load).
     pub fn rescan(&mut self) -> Changes {
         let listing = match files::calculations(&self.folder) {
@@ -50,8 +50,8 @@ impl Library {
         }
     }
 
-    /// Returns whether the ID became readable or its text changed since the
-    /// last report or baseline. Skips reading if the listed stamp matches.
+    /// Returns whether the calculation at `id` changed in text or readability
+    /// since the last report or baseline. Skips reading if `listed` matches.
     fn changed_on_disk(&mut self, id: &CalculationId, listed: Option<&files::Stamp>) -> bool {
         if listed.is_some() && listed == self.stamps.get(id) {
             return false;
@@ -59,10 +59,10 @@ impl Library {
         let (on_disk, stamp) = match files::read(&self.folder.join(id.as_str())) {
             Ok(read) => read,
             Err(error) => {
-                self.stamps.remove(id);
+                let was_readable = self.stamps.remove(id).is_some();
                 self.reported.remove(id);
                 tracing::warn!(%error, %id, "couldn't read a calculation");
-                return false;
+                return was_readable;
             }
         };
         let was_unreadable = self.stamps.remove(id).is_none();

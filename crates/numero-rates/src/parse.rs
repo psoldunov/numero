@@ -80,21 +80,26 @@ pub(super) fn parse_fiat(body: &str) -> Result<HashMap<String, f64>, Error> {
 /// Parses CoinGecko's `body` into ticker → units per USD, skipping unusable quotes.
 ///
 /// # Errors
-/// Returns a parse error for invalid JSON or a provider error response.
+/// Returns a parse error for invalid JSON, a provider error response or a
+/// response with requested coins and no usable quotes.
 pub(super) fn parse_crypto(body: &str) -> Result<HashMap<String, f64>, Error> {
     let quotes: HashMap<String, serde_json::Value> =
         serde_json::from_str(body).map_err(|error| Error::Parse(error.to_string()))?;
     if quotes.contains_key("status") || quotes.contains_key("error") {
         return Err(Error::Parse("CoinGecko returned an error response".into()));
     }
-    Ok(CRYPTO_COINS
+    let per_usd: HashMap<String, f64> = CRYPTO_COINS
         .iter()
         .filter_map(|(id, ticker)| {
             let price = quotes.get(*id)?.get("usd")?.as_f64()?;
             let rate = price.recip();
             usable(rate).then(|| ((*ticker).to_owned(), rate))
         })
-        .collect())
+        .collect();
+    if per_usd.is_empty() && CRYPTO_COINS.iter().any(|(id, _)| quotes.contains_key(*id)) {
+        return Err(Error::Parse("CoinGecko returned no usable quotes".into()));
+    }
+    Ok(per_usd)
 }
 
 /// Combines `fiat` and `crypto` with the supplied fetch time. Crypto takes

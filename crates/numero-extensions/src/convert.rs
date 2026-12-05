@@ -14,6 +14,9 @@ use rquickjs::{
 /// Extension phrases are aliases. Bound the work needed to read a script array.
 const MAX_PHRASES: usize = 4096;
 
+/// Caps the template that the engine expands on each result line.
+const MAX_UNIT_FORMAT_BYTES: usize = 256;
+
 const DATE: &str = "date";
 
 pub const BYTE_LIMIT: &str = "extension text exceeds the byte limit";
@@ -211,7 +214,7 @@ pub fn value_dict<'js>(ctx: &Ctx<'js>, value: &ScriptValue) -> rquickjs::Result<
 ///
 /// # Errors
 ///
-/// Rejects missing required fields or invalid field values.
+/// Rejects missing required fields, invalid field values or oversized display formats.
 pub fn unit_spec<'js>(
     dict: &Object<'js>,
     text: &mut TextBudget<'_, 'js>,
@@ -219,7 +222,13 @@ pub fn unit_spec<'js>(
     let id = required_string(dict, "id", text)?;
     let phrases = default_to_id(phrases(dict, text)?, &id, text)?;
     let base_unit_id = required_string(dict, "baseUnitId", text)?;
-    let format = default_to_id(string_field(dict, "format", text)?, &id, text)?;
+    let format = string_field(dict, "format", text)?.filter(|value| !value.is_empty());
+    if format.as_deref().unwrap_or(&id).len() > MAX_UNIT_FORMAT_BYTES {
+        return Err(format!(
+            "unit format exceeds the {MAX_UNIT_FORMAT_BYTES}-byte limit"
+        ));
+    }
+    let format = default_to_id(format, &id, text)?;
     Ok(UnitSpec {
         phrases,
         base_unit_id,

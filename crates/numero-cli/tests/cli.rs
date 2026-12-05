@@ -174,3 +174,51 @@ fn closed_stdout_is_successful() {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
 }
+
+#[test]
+fn tabs_expand_at_terminal_columns() {
+    let output = run(
+        &["--no-extensions"],
+        &[("LC_ALL", "C")],
+        "\t1\n価格\t2\nprice: 5\n",
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "        1  │ 1\n価格    2  │ 2\nprice: 5   │ 5\nTotal      │ 8\n"
+    );
+}
+
+#[test]
+fn lc_time_sets_short_date_and_time_independently_of_vocabulary() {
+    let output = run(
+        &["--no-extensions"],
+        &[
+            ("LC_ALL", ""),
+            ("LC_TIME", "de_DE.UTF-8"),
+            ("LC_MESSAGES", "C"),
+            ("TZ", "UTC"),
+            ("LANG", "C"),
+        ],
+        "fromunix(0)\n",
+    );
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("│ 01.01.70, 00:00"));
+}
+
+#[test]
+fn an_invalid_literal_displays_an_error_and_breaks_the_total() {
+    let output = run(
+        &["--no-extensions"],
+        &[("LC_ALL", "C")],
+        "100\n1e309 + 2\n3\n",
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line.split_once('│').expect("result separator").1.trim())
+            .collect::<Vec<_>>(),
+        ["100", "⚠", "3"]
+    );
+}

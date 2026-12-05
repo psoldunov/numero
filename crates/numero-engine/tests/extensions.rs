@@ -276,3 +276,18 @@ fn extension_unit_with_overflowing_combined_ratio_is_rejected() {
         .expect("unit ID is still available");
     check_with(&engine, &[("1 horse in m", "2.4 m")]);
 }
+
+#[test]
+fn global_ppi_sets_both_the_variable_and_css_conversion() {
+    let mut engine = engine();
+    engine
+        .set_global_variable("PPI", 192.0.into())
+        .expect("valid PPI");
+    check_with(&engine, &[("ppi", "192"), ("1 inch in px", "192 px")]);
+
+    let mut invalid = common::engine();
+    invalid
+        .set_global_variable("ppi", ScriptValue::new(192.0, Some("m")))
+        .expect("valid quantity");
+    check_with(&invalid, &[("ppi", "96"), ("1 inch in px", "96 px")]);
+}
