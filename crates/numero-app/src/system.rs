@@ -333,15 +333,12 @@ fn set_hotkey(keystroke: Option<&str>, cx: &mut App) {
 }
 
 /// Runs the command `item` stands for: the same actions the menus run.
-/// Import, export, copy and docs act on the calculator, so they show its
-/// window first.
+/// Every item but Quit shows the calculator's window first: import, export,
+/// copy and docs act on the calculator, and Preferences needs one to exist.
 fn choose(item: TrayItem, cx: &mut App) {
     match item {
         TrayItem::Quit => cx.dispatch_action(&crate::app::Quit),
-        TrayItem::Preferences => {
-            cx.activate(true);
-            cx.dispatch_action(&menus::OpenPreferences);
-        }
+        TrayItem::Preferences => on_calculator(&menus::OpenPreferences, cx),
         TrayItem::Import => on_calculator(&menus::ImportFile, cx),
         TrayItem::Export => on_calculator(&menus::ExportFile, cx),
         TrayItem::CopyToClipboard => on_calculator(&menus::CopyToClipboard, cx),

@@ -66,7 +66,8 @@ pub(crate) fn show(cx: &mut App) {
 
 /// Hides the window and hands the front back to the app before it. Off
 /// macOS that closes the window, saving the calculation first: closing drops
-/// the calculator with the save it had scheduled.
+/// the calculator with the save it had scheduled. A window whose calculation
+/// can't be saved stays.
 fn hide(cx: &mut App) {
     if cfg!(target_os = "macos") {
         cx.hide();
@@ -75,8 +76,10 @@ fn hide(cx: &mut App) {
     let Some(window) = main_window::window(cx) else {
         return;
     };
-    if let Some(calculator) = main_window::calculator(cx) {
-        calculator.update(cx, |calculator, cx| calculator.save_now(cx));
+    if let Some(calculator) = main_window::calculator(cx)
+        && !calculator.update(cx, |calculator, cx| calculator.save_now(cx))
+    {
+        return;
     }
     cx.global_mut::<Desktop>().hiding = true;
     let closed = window.update(cx, |_, window, _| window.remove_window());

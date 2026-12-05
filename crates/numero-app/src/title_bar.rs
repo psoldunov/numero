@@ -127,7 +127,9 @@ impl Calculator {
     }
 }
 
-/// Minimize and maximize where the desktop offers them, and close.
+/// Minimize and maximize where the desktop offers them, and close, which
+/// leaves a window whose calculation can't be saved open. Takes the window
+/// and the app they are drawn for; returns the row of buttons.
 fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
     let offered = window.window_controls();
     h_flex()
@@ -163,8 +165,9 @@ fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
             IconName::WindowClose,
             true,
             |window, cx| {
-                crate::calculator::main_window::save(cx);
-                window.remove_window();
+                if crate::calculator::main_window::save(cx) {
+                    window.remove_window();
+                }
             },
             cx,
         ))
