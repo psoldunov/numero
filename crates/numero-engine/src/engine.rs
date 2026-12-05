@@ -94,20 +94,27 @@ impl Engine {
 
     /// Accept phrases in `locale` as well as English, and format units the
     /// locale's way. Extension units and functions carry over.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unknown locale or a unit that cannot be
+    /// registered in the new vocabulary, leaving the engine unchanged.
     pub fn set_locale(&mut self, locale: &str) -> Result<(), ExtensionError> {
         let base = vocab::for_locale(locale)
             .ok_or_else(|| ExtensionError::UnknownLocale(locale.into()))?;
-        self.locale = locale.to_string();
-        self.vocab = base;
-        let units = std::mem::take(&mut self.units);
-        let functions = std::mem::take(&mut self.functions);
-        for unit in units {
-            self.add_unit(unit)?;
+        let mut next = Self {
+            locale: locale.into(),
+            vocab: base,
+            units: Vec::new(),
+            ..self.clone()
+        };
+        for unit in &self.units {
+            next.add_unit(unit.clone())?;
         }
-        for function in functions {
-            Arc::make_mut(&mut self.vocab).add_function(&function.id, &function.phrases);
-            self.functions.push(function);
+        for function in &next.functions {
+            Arc::make_mut(&mut next.vocab).add_function(&function.id, &function.phrases);
         }
+        *self = next;
         Ok(())
     }
 
@@ -132,9 +139,17 @@ impl Engine {
     /// `numi.addUnit`: a unit defined as `ratio` of an existing one
     /// (`horse` = 2.4 `m`). Temperatures, CSS units and currencies cannot
     /// be bases.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid or duplicate ID, an invalid ratio
+    /// or an unknown or unsupported base unit.
     pub fn add_unit(&mut self, spec: UnitSpec) -> Result<(), ExtensionError> {
         if spec.id.trim().is_empty() {
             return Err(ExtensionError::Invalid("unit id"));
+        }
+        if self.vocab.unit_by_id(&spec.id).is_some() || spec.id == ext::DATE_UNIT_ID {
+            return Err(ExtensionError::Invalid("duplicate unit id"));
         }
         if !spec.ratio.is_finite() || spec.ratio <= 0.0 {
             return Err(ExtensionError::Invalid("unit ratio"));
@@ -217,10 +232,47 @@ impl Engine {
         };
         doc::evaluate(document, &inputs)
     }
+}
 
-    /// Build the English phrase tables now rather than on the first
-    /// evaluation, so the first keystroke is not the slow one.
-    pub fn warm_up() {
-        let _ = vocab::english();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_unit_replay_keeps_the_original_engine() {
+        let mut engine = Engine::default();
+        engine.set_locale("de").expect("German vocabulary");
+        engine
+            .add_unit(UnitSpec {
+                id: "widget".into(),
+                base_unit_id: "m".into(),
+                ratio: 2.0,
+                ..UnitSpec::default()
+            })
+            .expect("valid unit");
+        engine.add_function(
+            FunctionSpec {
+                id: "double".into(),
+                phrases: String::new(),
+            },
+            Arc::new(|values| Ok((values[0].number * 2.0).into())),
+        );
+        engine.units.push(UnitSpec {
+            id: "unavailable".into(),
+            base_unit_id: "missing".into(),
+            ratio: 1.0,
+            ..UnitSpec::default()
+        });
+        let context = EvalContext::system();
+        let document = "2 plus 2\n2 widget in m\ndouble(3)";
+        let original = engine.evaluate_document(document, &context);
+        assert!(original.lines.iter().all(|line| line.display.is_some()));
+        assert_eq!(
+            engine.set_locale("ru"),
+            Err(ExtensionError::UnknownUnit("missing".into()))
+        );
+        assert_eq!(engine.locale(), "de");
+        assert_eq!(engine.units.len(), 2);
+        assert_eq!(engine.evaluate_document(document, &context), original);
     }
 }

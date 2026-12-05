@@ -382,6 +382,7 @@ fn currencies() {
         ("€10 + $10", "$21.11"),
         ("$10 + €9", "€ 18"),
         ("100 JPY in USD", "$0.67"),
+        ("10 EUR in JPY", "¥ 1,666.67"),
         ("¥150 in dollars", "$1"),
         ("1 BTC in USD", "$100,000"),
         ("1 bitcoin in dollars", "$100,000"),
@@ -677,7 +678,6 @@ fn hints() {
 
 #[test]
 fn thousand_lines_evaluate_quickly() {
-    Engine::warm_up();
     let lines = [
         "price = $1,250",
         "price * 3 + 15% // markup",
@@ -702,4 +702,89 @@ fn thousand_lines_evaluate_quickly() {
     // Release builds take about a millisecond; debug builds are far slower.
     let budget = if cfg!(debug_assertions) { 400 } else { 10 };
     assert!(elapsed.as_millis() < budget, "1,000 lines took {elapsed:?}");
+}
+
+#[test]
+fn audit_duration_beyond_chrono_limit_is_a_line_error() {
+    check(&[("today + 1e16", "ERR")]);
+}
+
+#[test]
+fn audit_local_date_beyond_chrono_limit_is_a_line_error() {
+    let tokyo = numero_engine::EvalContext {
+        local_tz: chrono_tz::Asia::Tokyo,
+        ..ctx()
+    };
+    let results = engine().evaluate_with("fromunix(8210266876799)", &tokyo);
+    assert_eq!(shown(&results[0]), "ERR");
+}
+
+#[test]
+fn audit_clock_moves_forward_through_dst_gap() {
+    let berlin = numero_engine::EvalContext {
+        now: "2026-03-29T12:00:00Z".parse().expect("valid instant"),
+        ..ctx()
+    };
+    let results = engine().evaluate_with("2:30 am\n2:30 am CET", &berlin);
+    assert_eq!(shown(&results[0]), "3:30 AM");
+    assert_eq!(shown(&results[1]), "3:30 AM");
+}
+
+#[test]
+fn audit_clock_uses_actual_dst_gap_length() {
+    let lord_howe = numero_engine::EvalContext {
+        now: "2026-10-04T03:00:00Z".parse().expect("valid instant"),
+        local_tz: chrono_tz::Australia::Lord_Howe,
+    };
+    let results = engine().evaluate_with("2:15 am", &lord_howe);
+    assert_eq!(shown(&results[0]), "2:45 AM");
+}
+
+#[test]
+fn audit_minimum_i64_exponent_is_evaluated() {
+    check(&[("2 ^ (-9223372036854775808)", "0")]);
+}
+
+#[test]
+fn audit_wide_decimal_arithmetic() {
+    check(&[
+        ("1e-20 * 1e-20", "1E-40"),
+        ("1e-20 / 1e20", "1E-40"),
+        ("(1e-20)^2", "1E-40"),
+        ("1.25e-14 * 1e-14", "1.25E-28"),
+        (
+            "1 m³ in ym³",
+            concat!(
+                "1,000,000,000,000,000,000,000,000,000,000,000,000",
+                ",000,000,000,000,000,000,000,000,000,000,000,000 ym³",
+            ),
+        ),
+        (
+            "400000000000000000000000000000000000000 - 339999999999999999999999999999999999999",
+            "60,000,000,000,000,000,000,000,000,000,000,000,001",
+        ),
+        ("10^40 mod 3", "1"),
+    ]);
+}
+
+#[test]
+fn audit_nonfinite_results_are_line_errors() {
+    check(&[("1e200 * 1e200", "ERR"), ("1e308 km in mm", "ERR")]);
+    let result = engine().evaluate_document("1e308\n1e308", &ctx());
+    assert_eq!(result.grand_total, None);
+}
+
+#[test]
+fn audit_factorial_rejects_negative_integer_poles() {
+    check(&[("fact(-2)", "ERR"), ("fact(-0.5)", "1.77")]);
+}
+
+#[test]
+fn audit_scientific_rounding_is_half_up() {
+    check(&[
+        ("1125 in sci", "1.13E3"),
+        ("-1125 in sci", "-1.13E3"),
+        ("9995 in sci", "1E4"),
+        ("-0.004", "-0"),
+    ]);
 }

@@ -37,6 +37,7 @@ mod zones;
 
 pub use engine::{Engine, Evaluation};
 pub use ext::{ExtensionError, FunctionSpec, ScriptFunction, ScriptValue, UnitSpec};
+pub use locales::locale_for_language;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -146,18 +147,15 @@ pub struct LineResult {
     pub spans: Vec<Span>,
 }
 
-/// The system's IANA zone, or UTC when it cannot be read.
+/// The IANA zone from `TZ` or the system, with UTC as a fallback.
 pub fn local_timezone() -> chrono_tz::Tz {
     std::env::var("TZ")
         .ok()
-        .and_then(|name| name.parse().ok())
-        .or_else(|| {
-            std::fs::read_link("/etc/localtime").ok().and_then(|path| {
-                let path = path.to_string_lossy().into_owned();
-                path.split("zoneinfo/")
-                    .nth(1)
-                    .and_then(|name| name.parse().ok())
-            })
+        .and_then(|name| {
+            let name = name.trim_start_matches(':');
+            let name = name.split_once("zoneinfo/").map_or(name, |(_, zone)| zone);
+            name.parse().ok()
         })
+        .or_else(|| iana_time_zone::get_timezone().ok()?.parse().ok())
         .unwrap_or(chrono_tz::UTC)
 }

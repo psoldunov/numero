@@ -142,6 +142,7 @@ pub enum P {
 }
 
 impl P {
+    /// Whether this resolved token can end a value.
     fn ends_value(&self) -> bool {
         matches!(
             self,
@@ -169,11 +170,12 @@ impl P {
         )
     }
 
+    /// Whether this resolved token represents a date, clock, or meridiem.
     fn is_time_like(&self) -> bool {
         matches!(self, P::Clock { .. } | P::Meridiem(_) | P::Now | P::Date(_))
     }
 
-    /// Tokens that begin an operand of their own.
+    /// Whether this resolved token begins an operand of its own.
     fn starts_operand(&self) -> bool {
         matches!(
             self,
@@ -195,6 +197,7 @@ impl P {
     }
 }
 
+/// Whether the lexed token can begin a value.
 fn starts_value(tok: &Tok) -> bool {
     match tok {
         Tok::Num(..) | Tok::Time { .. } | Tok::LParen | Tok::Var(_) => true,
@@ -220,6 +223,7 @@ fn starts_value(tok: &Tok) -> bool {
     }
 }
 
+/// Return the conversion target represented by this phrase meaning, if any.
 fn as_target(meaning: Meaning) -> Option<Target> {
     match meaning {
         Meaning::Unit(u) => Some(Target::Unit(u)),
@@ -243,18 +247,22 @@ struct Context<'a> {
     adjacent: Option<&'a Tok>,
 }
 
-/// The tokens that take part in the calculation, and a highlight class for
-/// every input token (same order as `tokens`).
+/// Return the calculation tokens and a highlight class for each input token.
 pub fn resolve(tokens: &[Token]) -> (Vec<P>, Vec<TokenClass>) {
     let mut out: Vec<P> = Vec::with_capacity(tokens.len());
     let mut classes = Vec::with_capacity(tokens.len());
+    let mut significant = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| !matches!(token.tok, Tok::Ident | Tok::Comment))
+        .peekable();
     for (i, token) in tokens.iter().enumerate() {
+        while significant.peek().is_some_and(|(index, _)| *index <= i) {
+            significant.next();
+        }
         let context = Context {
             prev: out.last(),
-            next: tokens[i + 1..]
-                .iter()
-                .map(|t| &t.tok)
-                .find(|t| !matches!(t, Tok::Ident | Tok::Comment)),
+            next: significant.peek().map(|(_, token)| &token.tok),
             adjacent: tokens.get(i + 1).map(|t| &t.tok),
         };
         let (p, class) = resolve_one(&token.tok, &context);
@@ -266,6 +274,7 @@ pub fn resolve(tokens: &[Token]) -> (Vec<P>, Vec<TokenClass>) {
     (out, classes)
 }
 
+/// Resolve a lexed token with its surrounding context and return its highlight class.
 fn resolve_one(tok: &Tok, context: &Context<'_>) -> (Option<P>, TokenClass) {
     use TokenClass as C;
     match tok {
@@ -296,6 +305,7 @@ fn resolve_one(tok: &Tok, context: &Context<'_>) -> (Option<P>, TokenClass) {
     }
 }
 
+/// Return the parser token for a symbol, discarding assignment operators.
 fn resolve_sym(sym: Sym) -> Option<P> {
     Some(match sym {
         Sym::Plus => P::Op(BinOp::Add),
@@ -313,6 +323,8 @@ fn resolve_sym(sym: Sym) -> Option<P> {
     })
 }
 
+/// Use the surrounding tokens to choose a phrase meaning and highlight class.
+/// Numeral formats are considered last, so `5 dec` is the fifth of December.
 fn resolve_phrase(meanings: &[Meaning], context: &Context<'_>) -> (Option<P>, TokenClass) {
     if matches!(context.prev, Some(P::Conv))
         && let Some(target) = meanings.iter().find_map(|m| as_target(*m))
@@ -326,7 +338,6 @@ fn resolve_phrase(meanings: &[Meaning], context: &Context<'_>) -> (Option<P>, To
     {
         return (Some(P::Zone(*tz)), TokenClass::Keyword);
     }
-    // A numeral-system word comes last: `5 dec` is the 5th of December.
     let (formats, others): (Vec<Meaning>, Vec<Meaning>) = meanings
         .iter()
         .copied()
@@ -340,6 +351,9 @@ fn resolve_phrase(meanings: &[Meaning], context: &Context<'_>) -> (Option<P>, To
     (None, TokenClass::Text)
 }
 
+/// Resolve a phrase meaning in context, with its highlight class, if applicable.
+/// Units after a unit, conversion target or percent are ignored, and May is
+/// recognized as a month only before its day (§1.2 and §8.1 [oracle]).
 fn resolve_meaning(meaning: Meaning, context: &Context<'_>) -> Option<(Option<P>, TokenClass)> {
     use TokenClass as C;
     let keep = |p: P, class: C| Some((Some(p), class));
@@ -350,8 +364,6 @@ fn resolve_meaning(meaning: Meaning, context: &Context<'_>) -> Option<(Option<P>
     let next_value = context.next.is_some_and(starts_value);
     let next_number = matches!(context.next, Some(Tok::Num(..) | Tok::Time { .. }));
     match meaning {
-        // A unit right after another unit or `%` is ignored: `5 m kg` is
-        // `5 m`, `25 °C` is `25 °`, `10 % m` is `10 %` (§1.2 [oracle]).
         Meaning::Unit(_) if matches!(prev, Some(P::Unit(_) | P::Target(_) | P::Percent)) => {
             drop(C::Unit)
         }
@@ -359,7 +371,6 @@ fn resolve_meaning(meaning: Meaning, context: &Context<'_>) -> Option<(Option<P>
         Meaning::Unit(u) if next_number => keep(P::UnitPrefix(u), C::Unit),
         Meaning::Currency(c) if prev_value => keep(P::CurrencySuffix(c), C::Currency),
         Meaning::Currency(c) if next_value => keep(P::CurrencyPrefix(c), C::Currency),
-        // `may 5` is a date but `5 may` is not (§8.1 [oracle]).
         Meaning::Month(m) if m != 5 && matches!(prev, Some(P::Num(..))) => {
             keep(P::MonthSuffix(m), C::Keyword)
         }
@@ -412,10 +423,12 @@ fn resolve_meaning(meaning: Meaning, context: &Context<'_>) -> Option<(Option<P>
     }
 }
 
+/// Whether the next lexed token carries a valid conversion target.
 fn next_is_target(next: Option<&Tok>) -> bool {
     matches!(next, Some(Tok::Phrase(ms)) if ms.iter().any(|m| as_target(*m).is_some()))
 }
 
+/// Return the highlight class for the given conversion target.
 fn target_class(target: Target) -> TokenClass {
     match target {
         Target::Unit(_) => TokenClass::Unit,
@@ -436,6 +449,7 @@ const BP_CONVERT: u8 = 30;
 const BP_UNARY: u8 = 40;
 const BP_POSTFIX: u8 = 50;
 
+/// Return the left and right binding powers of an infix token, if it is infix.
 fn infix_bp(p: &P) -> Option<(u8, u8)> {
     Some(match p {
         P::Op(BinOp::Add | BinOp::Sub) | P::Pct(_) => BP_ADD,
@@ -454,6 +468,7 @@ fn infix_bp(p: &P) -> Option<(u8, u8)> {
     })
 }
 
+/// Whether the token is a postfix operator.
 fn is_postfix(p: &P) -> bool {
     matches!(
         p,
@@ -469,9 +484,17 @@ fn is_postfix(p: &P) -> bool {
     )
 }
 
-/// Parse resolved tokens; `None` when they do not form one expression.
+/// A bound on the recursive parse and the depth of the resulting tree.
+/// Every nesting step or generated tree level consumes a resolved token.
+const MAX_EXPRESSION_TOKENS: usize = 256;
+
+/// Return the expression for a line's resolved tokens, or `None` if the
+/// tokens are invalid or exceed the expression complexity limit.
 pub fn parse(tokens: Vec<P>) -> Option<Expr> {
-    if tokens.is_empty() || tokens.iter().any(|t| matches!(t, P::Fail { .. })) {
+    if tokens.is_empty()
+        || tokens.len() > MAX_EXPRESSION_TOKENS
+        || tokens.iter().any(|t| matches!(t, P::Fail { .. }))
+    {
         return None;
     }
     let mut parser = Parser { tokens, pos: 0 };
@@ -485,20 +508,26 @@ struct Parser {
 }
 
 impl Parser {
+    /// Borrow the next parser token without advancing.
     fn peek(&self) -> Option<&P> {
         self.tokens.get(self.pos)
     }
 
+    /// Borrow the parser token at the given offset from the current cursor.
     fn peek_at(&self, offset: usize) -> Option<&P> {
         self.tokens.get(self.pos + offset)
     }
 
+    /// Advance the cursor and return the token at its old position, if any.
     fn next(&mut self) -> Option<P> {
         let p = self.tokens.get(self.pos).cloned();
         self.pos += 1;
         p
     }
 
+    /// Parse an expression at or above the given minimum binding power.
+    /// A trailing infix operator is dropped. Juxtaposed groups multiply,
+    /// consecutive unit quantities add, and other extra operands are ignored.
     fn expr(&mut self, min_bp: u8) -> Option<Expr> {
         let mut lhs = self.prefix()?;
         while let Some(p) = self.peek().cloned() {
@@ -523,7 +552,6 @@ impl Parser {
                 }
                 self.pos += 1;
                 if self.peek().is_none() {
-                    // `5 +`: an operator with nothing after it is dropped.
                     break;
                 }
                 let rhs = self.expr(right)?;
@@ -531,15 +559,12 @@ impl Parser {
             } else if BP_POSTFIX < min_bp {
                 break;
             } else if p == P::LParen {
-                // `2(3)`, `x(2)`: juxtaposition with a group multiplies.
                 let group = self.prefix()?;
                 lhs = Expr::Bin(BinOp::Mul, Box::new(lhs), Box::new(group));
             } else if self.implicit_addition_ahead() {
-                // `1 h 30 min`, `1 m 20 cm`.
                 let rhs = self.expr(BP_POSTFIX)?;
                 lhs = Expr::Bin(BinOp::Add, Box::new(lhs), Box::new(rhs));
             } else if p.starts_operand() {
-                // `2 pi`, `x x`, `10 % 3`: a second value is dropped.
                 self.expr(BP_POSTFIX)?;
             } else {
                 break;
@@ -548,7 +573,7 @@ impl Parser {
         Some(lhs)
     }
 
-    /// The value so far ends in a unit and a number with a unit follows.
+    /// Whether a parsed unit is followed by a number with a unit.
     fn implicit_addition_ahead(&self) -> bool {
         let after_unit = self
             .pos
@@ -560,9 +585,11 @@ impl Parser {
             && matches!(self.peek_at(1), Some(P::Unit(_)))
     }
 
+    /// Parse the expression starting at the current cursor, if it starts a value.
+    /// Non-unary operators with no left operand are ignored (§2.3 [oracle]).
+    /// A parenthesized sequence keeps its first value. A minus sign can precede
+    /// a currency prefix (`-$5`), while a currency prefix before minus fails.
     fn prefix(&mut self) -> Option<Expr> {
-        // An operator that cannot be unary has no left operand here and is
-        // dropped: `* 2`, `in * 2` (§2.3 [oracle]).
         while matches!(self.peek(), Some(P::Op(op)) if !matches!(op, BinOp::Add | BinOp::Sub))
             || matches!(self.peek(), Some(P::Pct(_)))
         {
@@ -597,7 +624,6 @@ impl Parser {
             P::Op(BinOp::Add) => self.expr(BP_UNARY)?,
             P::LParen => {
                 let inner = self.expr(0)?;
-                // `(2; 3)` keeps the first value.
                 while self.peek() == Some(&P::Sep) {
                     self.pos += 1;
                     self.expr(0)?;
@@ -607,7 +633,6 @@ impl Parser {
                 }
                 inner
             }
-            // `$-5` has no result; `-$5` does.
             P::CurrencyPrefix(_) if self.peek() == Some(&P::Op(BinOp::Sub)) => return None,
             P::CurrencyPrefix(c) => Expr::Currency(Box::new(self.expr(BP_POSTFIX)?), c),
             P::UnitPrefix(u) => Expr::Unit(Box::new(self.expr(BP_POSTFIX)?), u),
@@ -620,9 +645,9 @@ impl Parser {
         })
     }
 
-    /// Unary minus. A run of minus signs straight before a number negates
-    /// once (`--5` = -5), as the number extractor reads `-5` as one token;
-    /// `-(-5)` = 5 (§2.3 [oracle]).
+    /// Parse a negated expression after a unary minus. Consecutive minus
+    /// signs directly before a number negate once (`--5` is `-5`), but
+    /// `-(-5)` is `5` (§2.3 [oracle]).
     fn negation(&mut self) -> Option<Expr> {
         let mut extra = 0;
         while self.peek() == Some(&P::Op(BinOp::Sub)) {
@@ -639,9 +664,9 @@ impl Parser {
         Some(expr)
     }
 
-    /// `f(x)`, `f x`, `log b (x)`. A function name followed by a minus
-    /// sign without parentheses fails (`abs -5`); `log` and `root` take
-    /// their second argument only in parentheses (§9 [oracle]).
+    /// Parse a call to the given function, returning the call and its arguments.
+    /// A minus sign without parentheses fails (`abs -5`). A second `log`
+    /// or `root` argument must be in parentheses (§9 [oracle]).
     fn call(&mut self, func: Func) -> Option<Expr> {
         let two_part = matches!(func, Func::Log | Func::Root);
         let mut args = if self.peek() == Some(&P::LParen) {
@@ -661,7 +686,7 @@ impl Parser {
         Some(Expr::Call(func, args))
     }
 
-    /// Arguments after `(` up to the matching `)`, which is required.
+    /// Parse and return arguments between the consumed `(` and its required closing `)`.
     fn arguments(&mut self) -> Option<Vec<Expr>> {
         let mut args = Vec::new();
         if self.peek() == Some(&P::RParen) {
@@ -679,6 +704,7 @@ impl Parser {
     }
 }
 
+/// Apply the given postfix token to the left expression and return the result.
 fn postfix(lhs: Expr, p: P) -> Expr {
     let lhs = Box::new(lhs);
     match p {
@@ -703,6 +729,7 @@ fn postfix(lhs: Expr, p: P) -> Expr {
     }
 }
 
+/// Build an expression from an infix token and its left and right operands.
 fn infix(p: P, lhs: Expr, rhs: Expr) -> Expr {
     match p {
         P::Op(op) => Expr::Bin(op, Box::new(lhs), Box::new(rhs)),

@@ -480,11 +480,12 @@ impl Vocab {
                     prefix: u8::try_from(p).ok(),
                     ..UnitRef::plain(index)
                 };
-                let mut prefix_symbols = vec![self.prefix_symbols[p].clone()];
+                let key = format!("{}.symbol", prefix.id);
+                let mut prefix_symbols = all(tables, &key);
                 if prefix.id == "micro" {
-                    prefix_symbols.push("μ".into());
+                    prefix_symbols.push("μ");
                 }
-                for ps in prefix_symbols.iter().filter(|s| !s.is_empty()) {
+                for ps in prefix_symbols {
                     for symbol in &symbols {
                         generated.push((format!("{ps}{symbol}"), true, Meaning::Unit(unit)));
                     }
@@ -555,9 +556,13 @@ impl Vocab {
                     prefix: u8::try_from(p).ok(),
                     ..UnitRef::plain(index)
                 };
+                let key = format!("{}.symbol", prefix.id);
+                let symbols = all(tables, &key);
                 for variant in &variants {
                     if variant.chars().count() == 1 {
-                        out.push((format!("{}{variant}", self.prefix_symbols[p]), true, unit));
+                        for symbol in &symbols {
+                            out.push((format!("{symbol}{variant}"), true, unit));
+                        }
                     } else if variant.chars().all(char::is_alphabetic) {
                         out.push((
                             format!("{}{}", prefix.id, variant.to_lowercase()),

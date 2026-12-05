@@ -19,15 +19,15 @@ use crate::ext::ExtFunction;
 use crate::lexer::{NumberStyle, Sym, Tok, Token, lex, normalize_name};
 use crate::num::Num;
 use crate::parser::{BinOp, Expr, P, parse, resolve};
-use crate::units::{Dim, UnitEnv, UnitTable};
-use crate::value::{Unit, Value};
+use crate::units::{Dim, EmLength, Factor, UnitEnv, UnitTable};
+use crate::value::{Eval, Unit, Value, fail};
 use crate::vocab::{Meaning, Vocab};
 use crate::{Config, EvalContext, LineKind, LineResult, Rates, Span, TokenClass};
 
 /// CSS defaults before a document sets `ppi` or `em` (§1.5).
 pub const DEFAULT_ENV: UnitEnv = UnitEnv {
     ppi: Num::Float(96.0),
-    em_px: Num::Float(16.0),
+    em: EmLength::Pixels(Num::Float(16.0)),
 };
 /// The molar gas constant, Numi's `r`.
 const GAS_CONSTANT: &str = "8.3144598";
@@ -81,6 +81,7 @@ struct State {
     grand_total: Total,
 }
 
+/// Evaluate a document using the given settings and runtime inputs, returning line results and the grand total.
 pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
     let ppi = setting(inputs.config.ppi);
     let mut vars: HashMap<String, Value> = HashMap::new();
@@ -100,7 +101,7 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
         prev: None,
         env: UnitEnv {
             ppi,
-            em_px: setting(inputs.config.em_px),
+            em: EmLength::Pixels(setting(inputs.config.em_px)),
         },
         grand_total: Total::Empty,
     };
@@ -138,10 +139,12 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
     }
 }
 
+/// Convert a configured floating-point setting to the closest available decimal representation.
 fn setting(value: f64) -> Num {
     Num::parse(&value.to_string()).unwrap_or(Num::Float(value))
 }
 
+/// Borrow runtime inputs and document state to construct the evaluation scope for this line.
 fn scope<'a>(inputs: &'a Inputs<'_>, state: &'a State) -> Scope<'a> {
     Scope {
         rates: inputs.rates,
@@ -155,8 +158,8 @@ fn scope<'a>(inputs: &'a Inputs<'_>, state: &'a State) -> Scope<'a> {
     }
 }
 
-/// The grand total adds every result with `+`; one that cannot be added
-/// breaks it for good (§5 [oracle]).
+/// Add this line's value to the document grand total under the current inputs.
+/// An incompatible result breaks the grand total (§5 [oracle]).
 fn add_to_total(state: &mut State, value: Value, inputs: &Inputs<'_>) {
     state.grand_total = match state.grand_total {
         Total::Empty => Total::Sum(value),
@@ -166,6 +169,7 @@ fn add_to_total(state: &mut State, value: Value, inputs: &Inputs<'_>) {
     };
 }
 
+/// Return a line without a value together with its kind, highlights, and document effect.
 fn result(kind: LineKind, spans: Vec<Span>, effect: Effect) -> (LineResult, Effect) {
     (
         LineResult {
@@ -178,6 +182,9 @@ fn result(kind: LineKind, spans: Vec<Span>, effect: Effect) -> (LineResult, Effe
     )
 }
 
+/// Evaluate the line using the inputs and document state, applying any
+/// assignment and returning the line result and its document effect.
+/// A bare `prev` with nothing above leaves the grand total alone (§5 [oracle]).
 fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineResult, Effect) {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -232,12 +239,14 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
         let effect = if resets { Effect::Reset } else { Effect::Skip };
         return result(LineKind::Comment, spans, effect);
     };
-    let outcome = eval(&expr, &scope(inputs, state));
+    let outcome = eval(&expr, &scope(inputs, state)).and_then(|value| {
+        if let Some(name) = assignment.and_then(|a| a.name) {
+            assign(state, name, value, inputs.vocab)?;
+        }
+        Ok(value)
+    });
     match outcome {
         Ok(value) => {
-            if let Some(name) = assignment.and_then(|a| a.name) {
-                assign(state, name, value, inputs.vocab);
-            }
             let line_result = LineResult {
                 kind: LineKind::Value,
                 display: Some(value.display(inputs.vocab, inputs.config, inputs.ctx)),
@@ -246,16 +255,16 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
             };
             (line_result, Effect::Value(value))
         }
-        // `prev` with nothing above is empty rather than a failure, so
-        // it leaves the grand total alone (§5 [oracle]).
-        Err(_) if expr == Expr::Prev => result(LineKind::Comment, spans, Effect::Skip),
+        Err(_) if expr == Expr::Prev && state.prev.is_none() => {
+            result(LineKind::Comment, spans, Effect::Skip)
+        }
         Err(e) if e.empty => result(LineKind::Error, spans, Effect::Reset),
         Err(_) => result(LineKind::Error, spans, Effect::Break),
     }
 }
 
-/// `Label: 5` (§2.1): everything up to and including the last colon is a
-/// label, except colons inside clock times (`2:30`) or after a comment.
+/// Return the byte after the last label colon on the line, ignoring
+/// colons in clock times or after a comment (§2.1).
 fn label_end(line: &str) -> Option<usize> {
     let code_end = [line.find("//"), line.find('"')]
         .into_iter()
@@ -286,7 +295,8 @@ struct Assignment {
     name: Option<String>,
 }
 
-/// `name = …`, `name equal …`, `name is …`.
+/// Find the assignment operator among the line tokens and return its
+/// index and normalized variable name, when the name is valid.
 fn split_assignment(line: &str, tokens: &[Token]) -> Option<Assignment> {
     let operator = tokens.iter().position(|t| match &t.tok {
         Tok::Sym(Sym::Assign) => true,
@@ -307,25 +317,35 @@ fn split_assignment(line: &str, tokens: &[Token]) -> Option<Assignment> {
     })
 }
 
-/// Store a variable. `ppi` and `em` also retune CSS units for the lines
-/// below; `em` stays usable as a unit, so it is not stored as a variable.
-fn assign(state: &mut State, name: String, value: Value, vocab: &Vocab) {
+/// Assign a named value to the document state using its vocabulary.
+/// `em` updates the CSS length without shadowing the unit. An invalid
+/// `ppi` returns an error and preserves the previous setting.
+///
+/// # Errors
+///
+/// Returns an error when `ppi` is assigned a non-positive, non-finite,
+/// or unit-bearing value.
+fn assign(state: &mut State, name: String, value: Value, vocab: &Vocab) -> Eval<()> {
     match name.as_str() {
         "em" => {
-            if let Some(px) = pixels(value, state.env, vocab) {
-                state.env.em_px = px;
+            if let Some(em) = em_length(value, state.env, vocab) {
+                state.env.em = em;
             }
         }
         "ppi" => {
-            if let Ok(q) = quantity(value) {
-                state.env.ppi = q.n;
+            let q = quantity(value)?;
+            if q.unit != Unit::None || q.n.is_negative() || q.n.is_zero() || !q.n.is_finite() {
+                return fail();
             }
+            state.env.ppi = q.n;
             store(state, name, value);
         }
         _ => store(state, name, value),
     }
+    Ok(())
 }
 
+/// Store the named value and add a new name to the document's lexer lookup list.
 fn store(state: &mut State, name: String, value: Value) {
     if !state.vars.contains_key(&name) {
         state.names.push(name.clone());
@@ -333,13 +353,20 @@ fn store(state: &mut State, name: String, value: Value) {
     state.vars.insert(name, value);
 }
 
-fn pixels(value: Value, env: UnitEnv, vocab: &Vocab) -> Option<Num> {
+/// Interpret a CSS size using the document's settings and vocabulary.
+/// Bare numbers and pixels track PPI. Physical lengths convert to metres,
+/// and a size expressed in em scales the previous size in its own basis.
+fn em_length(value: Value, env: UnitEnv, vocab: &Vocab) -> Option<EmLength> {
     let q = quantity(value).ok()?;
     match q.unit {
-        Unit::None => Some(q.n),
-        Unit::Phys(u) if vocab.dim(u) == Dim::Length => {
-            vocab.convert(q.n, u, unit_ref(vocab, "pixel")?, env)
-        }
+        Unit::None => Some(EmLength::Pixels(q.n)),
+        Unit::Phys(u) if vocab.dim(u) == Dim::Length => match vocab.unit_def(u).factor {
+            Factor::Pixel => Some(EmLength::Pixels(q.n)),
+            Factor::Em => Some(env.em.scale(q.n)),
+            Factor::Ratio(_) => vocab
+                .convert(q.n, u, unit_ref(vocab, "meter")?, env)
+                .map(EmLength::Metres),
+        },
         _ => None,
     }
 }

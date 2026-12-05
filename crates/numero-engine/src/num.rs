@@ -20,7 +20,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use crate::big::Big;
 
 /// Largest exponent computed by repeated decimal multiplication.
-const MAX_EXACT_POWER: i64 = 256;
+const MAX_EXACT_POWER: u64 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Num {
@@ -34,6 +34,7 @@ impl Num {
     pub const ONE: Num = Num::Dec(Decimal::ONE);
     pub const HUNDRED: Num = Num::Dec(Decimal::ONE_HUNDRED);
 
+    /// Represent a signed 64-bit integer exactly.
     pub fn int(value: i64) -> Self {
         Num::Dec(Decimal::from(value))
     }
@@ -72,6 +73,7 @@ impl Num {
         Self::parse(text).unwrap_or(Num::Float(f64::NAN))
     }
 
+    /// Represent a signed 128-bit integer, widening when needed.
     pub fn from_i128(value: i128) -> Self {
         match Decimal::from_i128(value) {
             Some(d) => Num::Dec(d),
@@ -85,6 +87,7 @@ impl Num {
         b.to_decimal().map_or(Num::Big(b), Num::Dec)
     }
 
+    /// Widen a decimal to the big representation, returning none for binary floats.
     fn to_big(self) -> Option<Big> {
         match self {
             Num::Dec(d) => Some(Big::from_decimal(d)),
@@ -126,6 +129,7 @@ impl Num {
         Big::new(value < 0.0, u128::from(mantissa), exponent).map(Num::from_big)
     }
 
+    /// Convert this number to its nearest binary floating-point value.
     pub fn to_f64(self) -> f64 {
         match self {
             Num::Dec(d) => d.to_f64().unwrap_or(f64::NAN),
@@ -134,6 +138,7 @@ impl Num {
         }
     }
 
+    /// Return whether this number represents a finite value.
     pub fn is_finite(self) -> bool {
         match self {
             Num::Dec(_) | Num::Big(_) => true,
@@ -141,6 +146,7 @@ impl Num {
         }
     }
 
+    /// Return whether this number represents zero.
     pub fn is_zero(self) -> bool {
         match self {
             Num::Dec(d) => d.is_zero(),
@@ -149,6 +155,7 @@ impl Num {
         }
     }
 
+    /// Return whether this number is strictly below zero.
     pub fn is_negative(self) -> bool {
         match self {
             Num::Dec(d) => d.is_sign_negative() && !d.is_zero(),
@@ -157,6 +164,7 @@ impl Num {
         }
     }
 
+    /// Return whether this number is finite and has no fraction.
     pub fn is_integer(self) -> bool {
         match self {
             Num::Dec(d) => d.fract().is_zero(),
@@ -178,10 +186,12 @@ impl Num {
         }
     }
 
+    /// Return an exact signed 64-bit integer when this number fits.
     pub fn to_i64(self) -> Option<i64> {
         self.to_i128().and_then(|i| i64::try_from(i).ok())
     }
 
+    /// Return this number with its sign reversed.
     pub fn neg(self) -> Self {
         match self {
             Num::Dec(d) => Num::Dec(-d),
@@ -190,6 +200,7 @@ impl Num {
         }
     }
 
+    /// Return the magnitude of this number.
     pub fn abs(self) -> Self {
         match self {
             Num::Dec(d) => Num::Dec(d.abs()),
@@ -198,16 +209,19 @@ impl Num {
         }
     }
 
+    /// Add the other number, widening the representation when needed.
     pub fn add(self, other: Num) -> Self {
         self.combine(other, Decimal::checked_add, Big::add, |a, b| a + b)
     }
 
+    /// Subtract the other number, widening the representation when needed.
     pub fn sub(self, other: Num) -> Self {
         self.combine(other, Decimal::checked_sub, Big::sub, |a, b| a - b)
     }
 
+    /// Multiply by the other number, widening when the product loses scale.
     pub fn mul(self, other: Num) -> Self {
-        self.combine(other, Decimal::checked_mul, Big::mul, |a, b| a * b)
+        self.combine(other, decimal_mul, Big::mul, |a, b| a * b)
     }
 
     /// Division; `None` when dividing by zero.
@@ -215,7 +229,7 @@ impl Num {
         if other.is_zero() {
             return None;
         }
-        Some(self.combine(other, Decimal::checked_div, Big::div, |a, b| a / b))
+        Some(self.combine(other, decimal_div, Big::div, |a, b| a / b))
     }
 
     /// Remainder with the sign of the dividend; `None` for a zero divisor.
@@ -223,18 +237,15 @@ impl Num {
         if other.is_zero() {
             return None;
         }
-        if let (Num::Dec(a), Num::Dec(b)) = (self, other)
-            && let Some(r) = a.checked_rem(b)
-        {
-            return Some(Num::Dec(r));
-        }
-        let quotient = self.div(other)?.map_integer(|d| d.trunc(), f64::trunc);
-        Some(self.sub(quotient.mul(other)))
+        let remainder = self.to_f64() % other.to_f64();
+        Some(Num::from_double(remainder).unwrap_or(Num::Float(remainder)))
     }
 
+    /// Raise this number to the given power, using decimal arithmetic for small
+    /// integer exponents and binary floating point otherwise.
     pub fn pow(self, exponent: Num) -> Self {
         if let Some(e) = exponent.to_i64()
-            && e.abs() <= MAX_EXACT_POWER
+            && e.unsigned_abs() <= MAX_EXACT_POWER
             && let Some(base) = self.to_big()
         {
             if let Num::Dec(d) = self
@@ -304,6 +315,8 @@ impl Num {
         }
     }
 
+    /// Apply matching small decimal, wide decimal or float operators to both numbers,
+    /// returning the result from the first representation that can perform the operation.
     fn combine(
         self,
         other: Num,
@@ -325,26 +338,51 @@ impl Num {
     }
 }
 
+/// Multiply two decimals when their normalized scales fit the decimal limit.
+fn decimal_mul(a: Decimal, b: Decimal) -> Option<Decimal> {
+    if a.scale() + b.scale() <= Decimal::MAX_SCALE
+        || a.normalize().scale() + b.normalize().scale() <= Decimal::MAX_SCALE
+    {
+        a.checked_mul(b)
+    } else {
+        None
+    }
+}
+
+/// Divide two decimals, retrying in wide decimal when rounding lost digits
+/// at the scale limit, including division results that normalize to zero.
+fn decimal_div(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let result = a.checked_div(b)?;
+    if result.scale() < Decimal::MAX_SCALE && decimal_mul(result, b) == Some(a) {
+        return Some(result);
+    }
+    (Big::from_decimal(result).mul(Big::from_decimal(b)) == Some(Big::from_decimal(a)))
+        .then_some(result)
+}
+
+/// Compute an integer power, including reciprocals, when decimal scale allows.
 fn decimal_powi(base: Decimal, exponent: i64) -> Option<Decimal> {
     let mut result = Decimal::ONE;
     let mut square = base;
     let mut remaining = exponent.unsigned_abs();
     while remaining > 0 {
         if remaining & 1 == 1 {
-            result = result.checked_mul(square)?;
+            result = decimal_mul(result, square)?;
         }
         remaining >>= 1;
         if remaining > 0 {
-            square = square.checked_mul(square)?;
+            square = decimal_mul(square, square)?;
         }
     }
     if exponent < 0 {
-        Decimal::ONE.checked_div(result)
+        decimal_div(Decimal::ONE, result)
     } else {
         Some(result)
     }
 }
 
+/// Raise the wide decimal base to an integer exponent by repeated squaring.
+/// Returns none for an out-of-range result or a reciprocal of zero.
 fn big_powi(base: Big, exponent: i64) -> Option<Big> {
     let one = Big::new(false, 1, 0)?;
     let mut result = one;

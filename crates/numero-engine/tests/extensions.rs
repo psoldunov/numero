@@ -178,3 +178,73 @@ fn dates_cross_as_unix_seconds() {
     let results = engine.evaluate_with("later(now)", &ctx());
     assert_eq!(shown(&results[0]), "3:00 PM");
 }
+
+#[test]
+fn english_prefixed_units_keep_their_ids_in_russian() {
+    let mut engine = engine();
+    engine
+        .add_unit(UnitSpec {
+            base_unit_id: "km".into(),
+            ..horse()
+        })
+        .expect("valid unit");
+    engine.add_function(
+        FunctionSpec {
+            id: "checkid".into(),
+            phrases: "checkid".into(),
+        },
+        Arc::new(|values| {
+            let value = values.first().ok_or("no argument")?;
+            if value.unit_id.as_deref() != Some("km") {
+                return Err("expected the canonical km id".into());
+            }
+            Ok(value.clone())
+        }),
+    );
+    engine.set_locale("ru").expect("Russian vocabulary");
+    check_with(
+        &engine,
+        &[
+            ("1 km in m", "1,000 м"),
+            ("1 km² in m²", "1,000,000 м²"),
+            ("1 horse in m", "2,400 м"),
+            ("checkid(1 km) in m", "1,000 м"),
+        ],
+    );
+}
+
+#[test]
+fn exact_extension_ids_win_over_power_suffixes() {
+    let mut engine = engine();
+    engine
+        .add_unit(UnitSpec {
+            id: "widget2".into(),
+            ..horse()
+        })
+        .expect("custom unit");
+    engine
+        .set_global_variable("length", ScriptValue::new(1.0, Some("widget2")))
+        .expect("exact unit id");
+    check_with(&engine, &[("length in m", "2.4 m")]);
+    assert_eq!(
+        engine.set_global_variable("bad", ScriptValue::new(1.0, Some("bit2"))),
+        Err(ExtensionError::UnknownUnit("bit2".into()))
+    );
+}
+
+#[test]
+fn duplicate_extension_unit_ids_leave_the_original_unit_intact() {
+    let mut engine = engine();
+    engine.add_unit(horse()).expect("original unit");
+    assert!(
+        engine
+            .add_unit(UnitSpec {
+                ratio: 5.0,
+                phrases: "mare".into(),
+                ..horse()
+            })
+            .is_err()
+    );
+    check_with(&engine, &[("1 horse in m", "2.4 m")]);
+    assert!(!engine.hints("mare", 10).contains(&"mare".to_string()));
+}

@@ -1,0 +1,109 @@
+//! Regression tests for expression boundaries, document blocks, and CSS units.
+
+mod common;
+
+use common::{check, check_with, ctx, engine, shown};
+use numero_engine::{Config, Engine};
+
+#[test]
+fn overcomplex_expressions_leave_the_next_line_evaluable() {
+    let engine = engine();
+    let ctx = ctx();
+    for expression in [
+        format!("{}1{}", "(".repeat(300), ")".repeat(300)),
+        format!("{}1", "1 + ".repeat(300)),
+        format!("{}(1)", "-".repeat(300)),
+        format!("{}9", "log ".repeat(300)),
+    ] {
+        let lines = engine.evaluate_with(&format!("{expression}\n2 + 3"), &ctx);
+        assert!(lines[0].display.is_none());
+        assert_eq!(shown(&lines[1]), "5");
+    }
+}
+
+#[test]
+fn a_leading_decimal_point_uses_the_configured_separator() {
+    let engine = Engine::new(Config {
+        decimal_separator: ',',
+        ..Config::default()
+    });
+    check_with(&engine, &[(",5 + 1", "1,5")]);
+}
+
+#[test]
+fn scientific_literals_take_unit_suffixes() {
+    check(&[
+        ("1.2e3m in km", "1.2E0 km"),
+        ("1.2e3m in km in dec", "1.2 km"),
+        ("1.2e-3m in mm in dec", "1.2 mm"),
+        ("1.2e3quux", "1.2"),
+    ]);
+}
+
+#[test]
+fn glued_prefixes_keep_the_longest_phrase() {
+    check(&[
+        ("km5", "5 km"),
+        ("USD5", "$5"),
+        ("m2 5", "5 m²"),
+        ("1 m 20 cm", "120 cm"),
+        ("sqrt16", "4"),
+    ]);
+}
+
+#[test]
+fn variables_match_expanding_lowercase_and_sigma() {
+    check(&[
+        ("İndirim = 5\ni̇NDIRIM * 2", "10"),
+        ("ΦΠΑΣ = 24\nΦΠΑΣ + 1", "25"),
+        ("ΦΠΑΣ = 24\nφπας + 1", "25"),
+    ]);
+}
+
+#[test]
+fn assigned_em_retains_its_physical_or_pixel_basis() {
+    check(&[
+        ("em = 1 cm\nppi = 192\n1 em in cm", "1 cm"),
+        ("em = 20 px\nppi = 192\n1 em in px", "20 px"),
+        ("em = 1 cm\nem = 2 em\nppi = 192\n1 em in cm", "2 cm"),
+    ]);
+}
+
+#[test]
+fn invalid_ppi_keeps_the_previous_value_and_scale() {
+    let engine = engine();
+    let lines = engine.evaluate_with("ppi = 192\nppi = 0\nppi = -5\nppi\n96 px in cm", &ctx());
+    assert_eq!(
+        lines.iter().map(shown).collect::<Vec<_>>(),
+        ["192", "ERR", "ERR", "192", "1.27 cm"]
+    );
+
+    let invalid_config = Engine::new(Config {
+        ppi: 0.0,
+        ..Config::default()
+    });
+    check_with(
+        &invalid_config,
+        &[("96 px in m", "ERR"), ("1 cm in em", "ERR")],
+    );
+}
+
+#[test]
+fn long_prose_keeps_resolution_and_highlighting() {
+    let engine = engine();
+    let text = format!("1 + {} 2", "quux ".repeat(20_000));
+    let lines = engine.evaluate_with(&text, &ctx());
+    assert_eq!(shown(&lines[0]), "3");
+    assert_eq!(lines[0].spans.len(), 20_003);
+}
+
+#[test]
+fn block_aggregates_follow_css_changes_and_empty_lines() {
+    check(&[
+        ("96 px\n2.54 cm\nppi = 192\nsum", "195.81 cm"),
+        ("1 m\n2 m\nsum\navg", "2 m"),
+        ("1 m\n1 kg\nsum\n2\navg", "2"),
+    ]);
+    let text = format!("7\n{}avg", "avg\n".repeat(4_000));
+    check(&[(&text, "7")]);
+}

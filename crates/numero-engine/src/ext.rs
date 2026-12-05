@@ -159,13 +159,11 @@ pub fn to_script(value: &Value, vocab: &Vocab) -> ScriptValue {
 /// Run extension function `index` on evaluated arguments.
 pub fn call(index: u16, args: &[Value], scope: &Scope<'_>) -> Eval<Value> {
     let Some(function) = scope.functions.get(usize::from(index)) else {
-        return fail("unknown function");
+        return fail();
     };
     let script_args: Vec<ScriptValue> = args.iter().map(|v| to_script(v, scope.vocab)).collect();
     match (function.run)(&script_args) {
-        Ok(result) => {
-            to_value(&result, scope.vocab, scope.ctx.local_tz).or_else(|e| fail(e.to_string()))
-        }
-        Err(message) => fail(message),
+        Ok(result) => to_value(&result, scope.vocab, scope.ctx.local_tz).or_else(|_| fail()),
+        Err(_) => fail(),
     }
 }
