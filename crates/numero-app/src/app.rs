@@ -14,7 +14,9 @@ use gpui::{
 };
 use gpui_component::Theme;
 
-use crate::calculator::{Calculator, Sources, keep_language, keep_rates_fresh, main_window};
+use crate::calculator::{
+    Calculator, Sources, keep_language, keep_launched_before, keep_rates_fresh, main_window,
+};
 use crate::settings::SettingsFile;
 use crate::system::{self, Launch};
 use crate::{frame, menus, system_locale};
@@ -65,12 +67,14 @@ fn start(launch: Launch, cx: &mut App) {
     if cfg!(target_os = "macos") {
         menus::set(cx);
     }
-    system_locale::read_separators();
+    system_locale::read_formats();
     keep_language(system_locale::language().as_deref(), cx);
     keep_rates_fresh(cx);
     let settings = SettingsFile::from_env()
         .map(|file| {
-            file.create_if_missing();
+            if !file.create_if_missing() {
+                keep_launched_before(cx);
+            }
             file.load()
         })
         .unwrap_or_default();

@@ -1,5 +1,6 @@
 //! The app's own JSON files, the settings and the window's frame: read
-//! whole, and replaced whole on saving.
+//! whole, and replaced whole on saving. [`replace`] writes the app's other
+//! files, exports and the autostart entry, the same way.
 
 use std::fs::{self, Permissions};
 use std::io::{self, Write as _};
@@ -89,7 +90,11 @@ pub(crate) fn save<T: Serialize + DeserializeOwned>(path: &Path, value: &T) -> i
 /// # Errors
 ///
 /// When the file can't be written or renamed.
-fn replace(path: &Path, bytes: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
+pub(crate) fn replace(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<Permissions>,
+) -> io::Result<()> {
     let folder = path
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{ClipboardItem, Context, SharedString};
 
-use super::Calculator;
+use super::{Calculator, LIVE_LINES};
 
 /// How long a copy or a command says so in the footer.
 const NOTICE_FOR: Duration = Duration::from_millis(1200);
@@ -63,11 +63,14 @@ impl Calculator {
         cx.notify();
     }
 
-    /// What the footer says: a notice just after a copy or a command,
-    /// "Click to copy" over a result or the total, else nothing.
+    /// What the footer says: a notice just after a copy or a command, else
+    /// why a long calculation shows no results, else "Click to copy" over a
+    /// result or the total, else nothing.
     pub(crate) fn footer_hint(&self) -> Option<SharedString> {
         if let Some(notice) = &self.notice {
             Some(notice.clone())
+        } else if self.results_paused() {
+            Some(format!("Results paused: over {LIVE_LINES} lines").into())
         } else if self.hovered_result.is_some() || self.hovered_total {
             Some("Click to copy".into())
         } else {

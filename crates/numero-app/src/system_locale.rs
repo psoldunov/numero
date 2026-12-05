@@ -1,11 +1,14 @@
 //! What the system says about the user's locale: the language, which picks
-//! the engine's vocabulary, and the number separators, which a user who
-//! never chose any starts with, as Numi takes its own from `Locale.current`
-//! (`docs/numi-spec-ui.md` §1.2).
+//! the engine's vocabulary, the regional date and time formats, and the
+//! number separators, which a user who never chose any starts with, as Numi
+//! takes its own from `Locale.current` (`docs/numi-spec-ui.md` §1.2).
 
 use std::sync::OnceLock;
 
-use numero_engine::Config;
+use chrono::Locale;
+use numero_engine::{Config, date_time_locale};
+
+use crate::settings::{GROUPINGS, SYSTEM_GROUPINGS};
 
 /// A decimal separator, and the grouping separator beside it, if any.
 pub(crate) type Separators = (char, Option<char>);
@@ -13,13 +16,23 @@ pub(crate) type Separators = (char, Option<char>);
 /// The system's separators, once read at start.
 static SEPARATORS: OnceLock<Separators> = OnceLock::new();
 
-/// Reads the system's separators for [`separators`] to answer with. Call it
-/// once, at start, before the settings are loaded. Tests never call it, so
-/// they see the engine's own.
-pub(crate) fn read_separators() {
+/// The system's date and time formats, once read at start.
+static DATE_TIME: OnceLock<Option<Locale>> = OnceLock::new();
+
+/// Reads the system's number, date and time formats for [`separators`] and
+/// [`date_time`] to answer with. Call it once, at start, before the settings
+/// are loaded. Tests never call it, so they see the engine's own.
+pub(crate) fn read_formats() {
     if let Some(found) = platform::separators() {
         let _ = SEPARATORS.set(found);
     }
+    let _ = DATE_TIME.set(platform::time_tag().as_deref().and_then(date_time_locale));
+}
+
+/// Returns the locale dates and times are written in: the system's, when it
+/// was read and is one the engine knows, else `None`, the engine's own.
+pub(crate) fn date_time() -> Option<Locale> {
+    DATE_TIME.get().copied().flatten()
 }
 
 /// Returns the separators a user who never chose any starts with: the
@@ -37,11 +50,12 @@ pub(crate) fn language() -> Option<String> {
     platform::language()
 }
 
-/// Returns the separators the settings offer that stand for the system's own
-/// `decimal` and `grouping` strings: any space groups as a plain one, and a
-/// grouping the settings don't offer is dropped. `None`, leaving the engine's
-/// own, when the decimal one is neither `.` nor `,`, or when there is a point
-/// and nothing to group with, as in the `C` locale.
+/// Returns the separators the settings keep that stand for the system's own
+/// `decimal` and `grouping` strings: a grouping the engine reads is passed
+/// through, any other space groups as a plain one, and the rest is dropped.
+/// `None`, leaving the engine's own, when the decimal one is neither `.` nor
+/// `,`, or when there is a point and nothing to group with, as in the `C`
+/// locale.
 fn offered(decimal: &str, grouping: &str) -> Option<Separators> {
     let decimal = match decimal {
         "." => '.',
@@ -49,13 +63,19 @@ fn offered(decimal: &str, grouping: &str) -> Option<Separators> {
         _ => return None,
     };
     let grouping = match grouping.chars().next() {
-        Some(found @ ('.' | ',')) => Some(found),
+        Some(found) if GROUPINGS.contains(&Some(found)) || SYSTEM_GROUPINGS.contains(&found) => {
+            Some(found)
+        }
         Some(found) if found.is_whitespace() => Some(' '),
         None if decimal == '.' => return None,
         Some(_) | None => None,
     };
     Some((decimal, grouping.filter(|found| *found != decimal)))
 }
+
+/// The variables that name Linux's date and time locale, first set wins.
+#[cfg(any(target_os = "linux", test))]
+const TIME_VARIABLES: [&str; 3] = ["LC_ALL", "LC_TIME", "LANG"];
 
 /// Returns the first of the environment variables `names` that `variable`
 /// reads as set and not empty.
@@ -80,6 +100,12 @@ mod platform {
         NSLocale::preferredLanguages()
             .firstObject()
             .map(|tag| tag.to_string())
+    }
+
+    /// Returns the tag of the current region's locale, which dates and times
+    /// follow.
+    pub(super) fn time_tag() -> Option<String> {
+        Some(NSLocale::currentLocale().localeIdentifier().to_string())
     }
 
     /// Returns the current locale's separators, as [`super::offered`] takes
@@ -109,6 +135,11 @@ mod platform {
         super::first_set(&["LC_ALL", "LC_MESSAGES", "LANG"], |name| {
             std::env::var(name).ok()
         })
+    }
+
+    /// Returns the first of `LC_ALL`, `LC_TIME` and `LANG` that is set.
+    pub(super) fn time_tag() -> Option<String> {
+        super::first_set(&super::TIME_VARIABLES, |name| std::env::var(name).ok())
     }
 
     /// Return the separators for the first nonempty numeric locale variable.
@@ -148,11 +179,26 @@ mod tests {
     }
 
     #[test]
+    fn linux_takes_its_date_formats_from_the_time_variables() {
+        let of = |name: &str| match name {
+            "LC_TIME" => Some("en_GB.UTF-8".to_owned()),
+            "LANG" => Some("de_DE.UTF-8".to_owned()),
+            _ => None,
+        };
+
+        let found = first_set(&TIME_VARIABLES, of).and_then(|tag| date_time_locale(&tag));
+
+        assert_eq!(found, Some(Locale::en_GB));
+    }
+
+    #[test]
     fn the_systems_separators_become_ones_the_settings_offer() {
         assert_eq!(offered(".", ","), Some(('.', Some(','))));
         assert_eq!(offered(",", "."), Some((',', Some('.'))));
-        assert_eq!(offered(",", "\u{202f}"), Some((',', Some(' '))));
-        assert_eq!(offered(".", "\u{2019}"), Some(('.', None)));
+        for kept in ["\u{a0}", "\u{202f}", "'", "\u{2019}"] {
+            assert_eq!(offered(",", kept), Some((',', kept.chars().next())));
+        }
+        assert_eq!(offered(",", "\u{2009}"), Some((',', Some(' '))));
         assert_eq!(offered(",", ""), Some((',', None)));
         assert_eq!(offered(".", ""), None, "the C locale");
         assert_eq!(offered("\u{66b}", "\u{66c}"), None);

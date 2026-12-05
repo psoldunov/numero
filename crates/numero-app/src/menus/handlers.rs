@@ -16,14 +16,14 @@ use crate::settings_panel;
 /// Handles every command app-wide, through `cx`. Closing the calculator's
 /// window saves first, and leaves it open when that fails.
 pub(super) fn register(cx: &mut App) {
-    on_calculator::<NewCalculation>(cx, |calculator, window, cx| {
+    on_shown_calculator::<NewCalculation>(cx, |calculator, window, cx| {
         calculator.set_list_open(false, window, cx);
         calculator.new_calculation(window, cx);
     });
-    on_calculator::<ImportFile>(cx, |calculator, _, cx| calculator.import_file(cx));
+    on_shown_calculator::<ImportFile>(cx, |calculator, _, cx| calculator.import_file(cx));
     on_calculator::<ExportFile>(cx, |calculator, _, cx| calculator.save_as(cx));
     on_calculator::<CopyToClipboard>(cx, |calculator, _, cx| calculator.copy_with_results(cx));
-    on_calculator::<ShowList>(cx, |calculator, window, cx| {
+    on_shown_calculator::<ShowList>(cx, |calculator, window, cx| {
         calculator.set_list_open(true, window, cx);
     });
     on_calculator::<CopyResult>(cx, |calculator, _, cx| calculator.copy_result_at_caret(cx));
@@ -34,7 +34,7 @@ pub(super) fn register(cx: &mut App) {
     on_calculator::<SurroundWithParentheses>(cx, |calculator, window, cx| {
         calculator.surround_with_parentheses(window, cx);
     });
-    on_calculator::<OpenDocs>(cx, |calculator, window, cx| {
+    on_shown_calculator::<OpenDocs>(cx, |calculator, window, cx| {
         calculator.open_new_with(SYNTAX_GUIDE, window, cx);
     });
     on_calculator::<OpenExtensionsFolder>(cx, |calculator, _, cx| {
@@ -44,7 +44,7 @@ pub(super) fn register(cx: &mut App) {
         let Some(text) = SAMPLES.get(sample.0).map(|sample| sample.text) else {
             return;
         };
-        with_calculator(cx, move |calculator, window, cx| {
+        with_shown_calculator(cx, move |calculator, window, cx| {
             calculator.open_new_with(text, window, cx);
         });
     });
@@ -81,6 +81,39 @@ fn on_calculator<A: Action>(
     ),
 ) {
     cx.on_action(move |_: &A, cx| with_calculator(cx, act));
+}
+
+/// Registers on `cx` a handler that runs `act` on the calculator when `A`
+/// is dispatched, opening its window first if it is closed: for the commands
+/// that open or create a calculation.
+fn on_shown_calculator<A: Action>(
+    cx: &mut App,
+    act: fn(
+        &mut crate::calculator::Calculator,
+        &mut Window,
+        &mut gpui::Context<'_, crate::calculator::Calculator>,
+    ),
+) {
+    cx.on_action(move |_: &A, cx| with_shown_calculator(cx, act));
+}
+
+/// Runs `act` on the calculator once the current dispatch is over, after
+/// opening its window if it is closed: macOS leaves the app running without
+/// one, with its menu bar.
+fn with_shown_calculator(
+    cx: &mut App,
+    act: impl FnOnce(
+        &mut crate::calculator::Calculator,
+        &mut Window,
+        &mut gpui::Context<'_, crate::calculator::Calculator>,
+    ) + 'static,
+) {
+    cx.defer(move |cx| {
+        if main_window::calculator(cx).is_none() {
+            crate::system::show_window(cx);
+        }
+        with_calculator(cx, act);
+    });
 }
 
 /// Registers on `cx` a handler that runs `act` once the dispatch of `A` is

@@ -263,11 +263,14 @@ fn a_fresh_install_stays_one_once_it_has_calculations() {
     let dir = tempfile::tempdir().unwrap();
     let file = SettingsFile::in_dir(dir.path());
 
-    file.create_if_missing();
+    assert!(file.create_if_missing(), "the first launch");
     let paths = crate::library::LibraryPaths::in_dir(dir.path());
     paths.open(None).create("1,5 + 1").unwrap();
 
     assert!(!file.load().keeps_separators);
+    assert!(!file.create_if_missing(), "a later one");
+    fs::remove_file(dir.path().join(FILE)).unwrap();
+    assert!(!file.create_if_missing(), "it has calculations");
 }
 
 #[test]
@@ -279,4 +282,42 @@ fn creating_the_settings_file_leaves_one_that_is_there_alone() {
     file.create_if_missing();
 
     assert_eq!(written_in(dir.path()), "{ nope");
+}
+
+#[test]
+fn a_file_that_doesnt_parse_still_says_which_rule_its_separators_follow() {
+    for (broken, expected) in [
+        (r#"{"version":2,"precision":"4"}"#, GERMAN),
+        (r#"{"version": 2, "precision": 4,}"#, GERMAN),
+        (r#"{"version":1,"precision":"4"}"#, AMERICAN),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SettingsFile::in_dir(dir.path());
+        if expected == GERMAN {
+            crate::library::LibraryPaths::in_dir(dir.path())
+                .open(None)
+                .create("2,5 * 2")
+                .unwrap();
+        }
+        write_in(dir.path(), broken);
+
+        assert_eq!(separators(&file.load_where(GERMAN)), expected, "{broken}");
+    }
+}
+
+#[test]
+fn the_systems_own_grouping_character_is_kept_and_read_back() {
+    for grouping in ['\u{a0}', '\u{202f}', '\'', '\u{2019}'] {
+        let settings = Settings {
+            decimal_separator: ',',
+            grouping_separator: Some(grouping),
+            ..Settings::default()
+        }
+        .checked();
+        assert_eq!(settings.grouping_separator, Some(grouping));
+
+        let engine = numero_engine::Engine::new(settings.config());
+        let shown = engine.evaluate(&format!("1{grouping}234,5 + 1"));
+        assert_eq!(shown[0].display, Some(format!("1{grouping}235,5")));
+    }
 }

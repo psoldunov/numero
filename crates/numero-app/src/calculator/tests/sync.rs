@@ -9,6 +9,7 @@ use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 
 use super::saving::set_writable;
 use super::{kept_in, library_in, open, text, type_document, with_view};
+use crate::calculator::sync::listing;
 use crate::calculator::{Calculator, Sources};
 use crate::library::{CalculationId, Entry};
 use crate::settings::SettingsFile;
@@ -480,4 +481,68 @@ fn a_calculation_turned_unreadable_leaves_the_open_list(cx: &mut TestAppContext)
     rescan(&view, cx);
 
     assert_eq!(listed(&view, &first, cx), "");
+}
+
+#[gpui::test]
+fn a_delete_armed_before_the_file_changed_elsewhere_is_disarmed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, _) = two_calculations(&view, "second", cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+        calculator.delete_pressed(&first, window, cx);
+    });
+
+    std::fs::write(path_of(dir.path(), &first), "replaced by sync").unwrap();
+    rescan(&view, cx);
+
+    assert_eq!(
+        view.read_with(cx, |calculator, _| calculator.pending_delete.clone()),
+        None
+    );
+}
+
+#[gpui::test]
+fn a_confirmed_delete_leaves_a_file_replaced_since_it_was_shown(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, second) = two_calculations(&view, "second", cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    for id in [first, second] {
+        with_view(&view, cx, |calculator, window, cx| {
+            calculator.delete_pressed(&id, window, cx);
+        });
+        std::fs::write(path_of(dir.path(), &id), "replaced by sync").unwrap();
+        with_view(&view, cx, |calculator, window, cx| {
+            calculator.delete_pressed(&id, window, cx);
+        });
+
+        let kept = std::fs::read_to_string(path_of(dir.path(), &id)).unwrap();
+        assert_eq!(kept, "replaced by sync", "{id}");
+    }
+}
+
+#[gpui::test]
+fn the_apps_own_writes_are_not_changes_in_the_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let folder = dir.path().join("calculations");
+    let listed = |view: &Entity<Calculator>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |calculator, _| calculator.listed.clone())
+    };
+    assert_eq!(listed(&view, cx), listing(&folder));
+
+    let (first, _) = two_calculations(&view, "second", cx);
+    assert_eq!(listed(&view, cx), listing(&folder), "after saving");
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.delete_pressed(&first, window, cx);
+        calculator.delete_pressed(&first, window, cx);
+    });
+    assert_eq!(listed(&view, cx), listing(&folder), "after deleting");
+
+    std::fs::write(folder.join("Rent.txt"), "# Rent").unwrap();
+    assert_ne!(listed(&view, cx), listing(&folder), "a change elsewhere");
 }

@@ -15,9 +15,14 @@
 //! its separators are `.` and `,` until the user picks others, and are
 //! always written. A fresh install is version 2: it follows the system's,
 //! and writes separators only when they differ from them.
+//!
+//! A file that doesn't parse still gives its `version`. A deleted one gives
+//! none, and nothing tells it from an older install's missing one: a fresh
+//! install whose settings file is deleted keeps `.` and `,` once it has a
+//! calculations list. That is accepted.
 
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use numero_engine::Config;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -51,8 +56,13 @@ pub(crate) const DEFAULT_RESULT_PANE_WIDTH: f32 = 120.;
 const MIN_RESULT_PANE_WIDTH: f32 = 40.;
 const MAX_RESULT_PANE_WIDTH: f32 = 2000.;
 
-/// The characters a number may group its thousands with.
+/// The characters a number may group its thousands with on any system.
 pub(crate) const GROUPINGS: [Option<char>; 4] = [None, Some(','), Some('.'), Some(' ')];
+
+/// The grouping characters some systems use besides [`GROUPINGS`]: the
+/// no-break spaces and the apostrophes. The engine reads the narrow space
+/// and the apostrophes inside a number only when set to that exact one.
+pub(crate) const SYSTEM_GROUPINGS: [char; 4] = ['\u{a0}', '\u{202f}', '\'', '\u{2019}'];
 
 /// Light or dark. Numi starts in its night theme (`nightTheme` defaults to
 /// true, `docs/numi-spec.md` §12.2), so Numero does too.
@@ -206,7 +216,9 @@ impl Settings {
         };
         let grouping_separator = self
             .grouping_separator
-            .filter(|grouping| GROUPINGS.contains(&Some(*grouping)))
+            .filter(|grouping| {
+                GROUPINGS.contains(&Some(*grouping)) || SYSTEM_GROUPINGS.contains(grouping)
+            })
             .filter(|grouping| *grouping != decimal_separator);
         Self {
             precision: self.precision.min(MAX_PRECISION),
@@ -231,7 +243,8 @@ impl Settings {
         }
     }
 
-    /// The engine's part of the settings.
+    /// The engine's part of the settings, with the system's date and time
+    /// formats, which have no setting.
     pub(crate) fn config(&self) -> Config {
         Config {
             precision: self.precision,
@@ -239,7 +252,7 @@ impl Settings {
             grouping_separator: self.grouping_separator,
             ppi: self.ppi,
             em_px: self.em_px,
-            ..Config::default()
+            date_time: system_locale::date_time(),
         }
     }
 
@@ -327,6 +340,18 @@ fn written<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<c
     Option::deserialize(deserializer).map(Some)
 }
 
+/// Returns the number the settings file's `text` gives as its `version`,
+/// found without parsing the whole of it, so a file broken elsewhere still
+/// says it.
+fn written_version(text: &str) -> Option<u32> {
+    let (_, after) = text.split_once("\"version\"")?;
+    let value = after.trim_start().strip_prefix(':')?.trim_start();
+    let digits = value
+        .find(|found: char| !found.is_ascii_digit())
+        .unwrap_or(value.len());
+    value[..digits].parse().ok()
+}
+
 /// Where the settings are kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettingsFile {
@@ -356,7 +381,9 @@ impl SettingsFile {
     }
 
     /// The saved settings, checked, or the defaults when there are none or
-    /// they can't be used: an older install's when the library has a list.
+    /// they can't be used. A file that doesn't parse still decides by its
+    /// `version` which separators they take; without one, an older install's
+    /// when the library has a list.
     pub(crate) fn load(&self) -> Settings {
         self.load_where(system_locale::separators())
     }
@@ -364,32 +391,49 @@ impl SettingsFile {
     /// Returns what [`SettingsFile::load`] does where the system's
     /// separators are `system`.
     fn load_where(&self, system: Separators) -> Settings {
-        json_file::load::<Stored>(&self.path).map_or_else(
-            || {
-                if self.library_list.as_ref().is_some_and(|list| list.exists()) {
-                    Settings::older_install()
-                } else {
-                    Settings {
-                        decimal_separator: system.0,
-                        grouping_separator: system.1,
-                        ..Settings::default()
-                    }
-                }
-            },
-            |stored| stored.settings(system),
-        )
+        json_file::load::<Stored>(&self.path)
+            .map_or_else(|| self.unread(system), |stored| stored.settings(system))
+    }
+
+    /// Returns the settings where the file gives none and the system's
+    /// separators are `system`: the defaults, with the separators of the
+    /// file's `version`, or of an older install when it names none and the
+    /// library has a list.
+    fn unread(&self, system: Separators) -> Settings {
+        let version = fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| written_version(&text));
+        let version = version.or_else(|| self.has_library_list().then_some(KEPT_SEPARATORS));
+        Stored {
+            version: Some(version.unwrap_or(SYSTEM_SEPARATORS)),
+            decimal_separator: None,
+            grouping_separator: None,
+            rest: Settings::default(),
+        }
+        .settings(system)
+    }
+
+    /// Whether the library has written its list, as every install that has
+    /// kept a calculation has.
+    fn has_library_list(&self) -> bool {
+        self.library_list.as_ref().is_some_and(|list| list.exists())
     }
 
     /// Writes the settings file when there is none yet, so that which rule
     /// the separators follow is decided once, before the first start of a
     /// fresh install gives the library a list. Call it at start, before the
-    /// library is opened. A file that can't be written is logged.
-    pub(crate) fn create_if_missing(&self) {
-        if matches!(self.path.try_exists(), Ok(false))
-            && let Err(error) = self.save(&self.load())
-        {
+    /// library is opened. A file that can't be written is logged. Returns
+    /// whether this is the app's first launch: there was neither a settings
+    /// file nor a calculations list.
+    pub(crate) fn create_if_missing(&self) -> bool {
+        if !matches!(self.path.try_exists(), Ok(false)) {
+            return false;
+        }
+        let first_launch = !self.has_library_list();
+        if let Err(error) = self.save(&self.load()) {
             tracing::error!(%error, "couldn't create the settings file");
         }
+        first_launch
     }
 
     /// Writes `settings` to the file.

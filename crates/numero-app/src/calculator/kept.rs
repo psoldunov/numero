@@ -1,15 +1,17 @@
 //! What outlives a calculator's window, built once per app run: the library,
-//! the engine with the extensions loaded into it, and the currency rates.
+//! the engine with the extensions loaded into it, the currency rates, and
+//! whether the welcome sample has had its turn.
 //! Linux closes the window to hide it and builds a new calculator to show
 //! it again, which takes these over. Calculators watch [`Kept`] and rebuild
 //! their engine when it changes.
 
+use std::mem;
 use std::path::Path;
 
 use gpui::{App, Global, Task};
 use numero_engine::{Config, Engine, Rates, locale_for_language};
 
-use crate::library::{Library, LibraryPaths};
+use crate::library::{Library, LibraryPaths, SAMPLE};
 use crate::rates;
 
 /// The app run's own state.
@@ -17,6 +19,9 @@ use crate::rates;
 pub(super) struct Kept {
     /// The library the last calculator left behind.
     library: Option<Library>,
+    /// Whether the app has launched before, or a calculator was built in
+    /// this run: the welcome sample is for neither.
+    welcomed: bool,
     /// The engine the extensions ran into; `None` until they have.
     extensions: Option<Extensions>,
     /// The newest rates there are.
@@ -35,6 +40,23 @@ impl Global for Kept {}
 struct Extensions {
     engine: Engine,
     log: Vec<String>,
+}
+
+/// Notes that the app has launched before, so no calculator shows the
+/// welcome sample. Call it at start, before the first calculator.
+pub(crate) fn keep_launched_before(cx: &mut App) {
+    cx.default_global::<Kept>().welcomed = true;
+}
+
+/// Returns what a calculator built now shows when nothing is kept: the
+/// welcome sample to the first one of the app's first launch, as Numi does
+/// (`docs/numi-spec-ui.md` §5.3), and an empty text to every other.
+pub(super) fn welcome(cx: &mut App) -> &'static str {
+    if mem::replace(&mut cx.default_global::<Kept>().welcomed, true) {
+        ""
+    } else {
+        SAMPLE
+    }
 }
 
 /// The library in the folder `chosen`, or the default one under `paths`:

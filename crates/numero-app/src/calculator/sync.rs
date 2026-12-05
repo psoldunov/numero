@@ -1,7 +1,7 @@
 //! The calculations folder as other devices change it: a watcher on the
-//! folder, a rescan a moment after it fires and once a minute besides, the
-//! open calculation reloaded
-//! when it changed elsewhere and has no unsaved edits, or left when it was
+//! folder, a rescan a moment after it fires, a listing off the UI thread
+//! once a minute besides and a rescan when it differs from the one before,
+//! the open calculation reloaded when it changed elsewhere and has no unsaved edits, or left when it was
 //! deleted there, and choosing another folder, or moving the calculations
 //! into it, from Preferences.
 //!
@@ -10,36 +10,46 @@
 //! `… (conflict).txt` copy, which becomes the open calculation
 //! (`calculations::write_now`).
 
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io};
 
-use gpui::{AnyWindowHandle, App, Context, Task, WeakEntity, Window};
+use gpui::{AnyWindowHandle, App, AsyncApp, Context, Task, WeakEntity, Window};
 
 use super::Calculator;
-use crate::library::{self, Changes, Library};
+use crate::library::{self, CalculationId, Changes, Library};
 use crate::settings::Settings;
 
 /// How long after the watcher fires the folder is read: sync tools write
 /// in bursts.
 const RESCAN_AFTER: Duration = Duration::from_millis(300);
 
-/// How often the folder is read whether the watcher fired or not: a network
-/// folder tells its watcher nothing of what other machines write.
+/// How often the folder is listed whether the watcher fired or not: a
+/// network folder tells its watcher nothing of what other machines write.
 const RESCAN_EVERY: Duration = Duration::from_secs(60);
 
+/// What a listing says of each calculation's file, which tells that one was
+/// added, removed or written without reading any.
+pub(super) type Listing = HashMap<CalculationId, Mark>;
+
+/// A file's length, inode, and times of last write and last change.
+pub(super) type Mark = (u64, u64, (i64, i64), (i64, i64));
+
 impl Calculator {
-    /// Watches the library's folder and reads it again every
+    /// Watches the library's folder and lists it again every
     /// [`RESCAN_EVERY`], replacing any watch before.
     ///
     /// # Remarks
     ///
-    /// Tests get the minutely reading only: GPUI's test scheduler panics
+    /// Tests get the minutely listing only: GPUI's test scheduler panics
     /// when a task is woken from another thread, as the watcher's would be.
     pub(super) fn watch_library(&mut self, cx: &mut Context<'_, Self>) {
         self._watcher = None;
         self._watch_task = None;
-        self._poll_task = Some(self.poll_library(cx));
+        self.listed = None;
+        self._poll_task = self.poll_library(cx);
         if cfg!(test) {
             return;
         }
@@ -72,19 +82,53 @@ impl Calculator {
         }));
     }
 
-    /// Returns the task that reads the folder again every [`RESCAN_EVERY`]
-    /// until the calculator or its window is gone.
-    fn poll_library(&self, cx: &mut Context<'_, Self>) -> Task<()> {
+    /// Returns the task that lists the library's folder every
+    /// [`RESCAN_EVERY`], until the calculator or its window is gone, and
+    /// reads it again when the listing differs from the last. `None` when
+    /// nothing is kept.
+    ///
+    /// # Remarks
+    ///
+    /// The listing runs on the background executor: on a network folder it
+    /// may take seconds, which must not stop the typing.
+    fn poll_library(&self, cx: &mut Context<'_, Self>) -> Option<Task<()>> {
+        let folder = self.calculations_folder()?;
         let window = self.window;
-        cx.spawn(async move |this, cx| {
+        Some(cx.spawn(async move |this, cx| {
+            let list = |cx: &AsyncApp| {
+                let folder = folder.clone();
+                cx.background_executor()
+                    .spawn(async move { listing(&folder) })
+            };
+            let first = list(cx).await;
+            if this.update(cx, |this, _| this.listed = first).is_err() {
+                return;
+            }
             loop {
                 cx.background_executor().timer(RESCAN_EVERY).await;
-                // shortcut: reads on the UI thread; background it if a big network folder stalls typing.
-                if !cx.update(|cx| rescan_in(window, &this, cx)) {
+                let listed = list(cx).await;
+                if !cx.update(|cx| follow_listing(window, &this, listed, cx)) {
                     break;
                 }
             }
-        })
+        }))
+    }
+
+    /// Takes the file of calculation `id` as it is now into the last
+    /// listing, so the app's own write or delete isn't taken for a change
+    /// made elsewhere.
+    pub(super) fn note_written(&mut self, id: &CalculationId) {
+        let (Some(library), Some(listed)) = (self.library.as_ref(), self.listed.as_mut()) else {
+            return;
+        };
+        match fs::symlink_metadata(library.folder().join(id.as_str())) {
+            Ok(metadata) => {
+                listed.insert(id.clone(), mark(&metadata));
+            }
+            Err(_) => {
+                listed.remove(id);
+            }
+        }
     }
 
     /// Reads the folder again and follows what other devices changed, in
@@ -98,6 +142,12 @@ impl Calculator {
             return;
         }
         tracing::info!(?changes, "the calculations folder changed");
+        if self.pending_delete.as_ref().is_some_and(|armed| {
+            changes.modified.contains(armed) || changes.removed.contains(armed)
+        }) {
+            self.pending_delete = None;
+            cx.notify();
+        }
         let focused = window.focused(cx);
         self.follow_open_calculation(&changes, window, cx);
         if let Some(focused) = focused {
@@ -247,6 +297,7 @@ impl Calculator {
     fn switch_library(&mut self, library: Library, cx: &mut Context<'_, Self>) {
         self.library = Some(library);
         self.current = None;
+        self.pending_delete = None;
         self.entries.clear();
         self.refresh_open_list(&[], cx);
         self.watch_library(cx);
@@ -283,6 +334,56 @@ fn rescan_in(window: AnyWindowHandle, calculator: &WeakEntity<Calculator>, cx: &
             calculator.update(cx, |calculator, cx| calculator.rescan(window, cx))
         })
         .is_ok_and(|updated| updated.is_ok())
+}
+
+/// Has `calculator` take `listed`, the latest listing of its folder, and
+/// read the folder again in `window` if it differs from the one before. A
+/// folder that couldn't be listed changes nothing. Returns `false` when
+/// either is gone.
+fn follow_listing(
+    window: AnyWindowHandle,
+    calculator: &WeakEntity<Calculator>,
+    listed: Option<Listing>,
+    cx: &mut App,
+) -> bool {
+    let differs = calculator
+        .upgrade()
+        .map(|calculator| listed.is_some() && calculator.read(cx).listed != listed);
+    match differs {
+        None => false,
+        Some(false) => true,
+        Some(true) => {
+            // shortcut: reading the changed folder stats it again on the UI thread, just after the listing; give the library a scan that takes a listing if that stalls.
+            let updated = calculator.update(cx, |calculator, _| calculator.listed = listed);
+            updated.is_ok() && rescan_in(window, calculator, cx)
+        }
+    }
+}
+
+/// Returns what [`Listing`] keeps of the file `metadata` describes.
+fn mark(metadata: &fs::Metadata) -> Mark {
+    (
+        metadata.len(),
+        metadata.ino(),
+        (metadata.mtime(), metadata.mtime_nsec()),
+        (metadata.ctime(), metadata.ctime_nsec()),
+    )
+}
+
+/// Returns the listing of the calculations in `folder`, or `None` when it
+/// can't be listed.
+pub(super) fn listing(folder: &Path) -> Option<Listing> {
+    let entries = fs::read_dir(folder).ok()?;
+    Some(
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let id = CalculationId::try_from(entry.file_name().to_str()?).ok()?;
+                let metadata = entry.metadata().ok()?;
+                metadata.is_file().then(|| (id, mark(&metadata)))
+            })
+            .collect(),
+    )
 }
 
 /// Makes `folder` if need be and checks that it takes a new file, by making

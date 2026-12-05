@@ -238,12 +238,24 @@ fn a_dragged_result_pane_keeps_its_width(cx: &mut TestAppContext) {
     );
 }
 
-#[test]
-fn import_and_the_system_open_what_the_library_keeps() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut library = library_in(dir.path());
-    let limit = usize::try_from(FILE_LIMIT).unwrap();
+#[gpui::test]
+fn a_very_long_calculation_pauses_its_results_and_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    let long = "1\n".repeat(10_000);
 
-    assert!(library.create(&"1".repeat(limit)).is_ok());
-    assert!(library.create(&"1".repeat(limit + 1)).is_err());
+    type_document(&view, &long, cx);
+
+    view.read_with(cx, |calculator, cx| {
+        assert_eq!(calculator.text(cx), long, "the text stays");
+        assert!(calculator.results.is_empty() && calculator.rows.is_empty());
+        let hint = calculator.footer_hint().expect("the footer says why");
+        assert!(hint.contains("paused"), "{hint}");
+    });
+
+    type_document(&view, "1 + 1", cx);
+
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.rows[0].display, "2");
+        assert_eq!(calculator.footer_hint(), None);
+    });
 }

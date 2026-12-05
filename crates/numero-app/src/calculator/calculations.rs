@@ -64,6 +64,9 @@ impl Calculator {
                 if let Saved::Conflict { copy } = saved {
                     self.follow_conflict_copy(copy, cx);
                 }
+                if let Some(id) = self.current.clone() {
+                    self.note_written(&id);
+                }
                 self.list_current(cx);
                 true
             }
@@ -88,6 +91,7 @@ impl Calculator {
             cx,
         );
         if let Some(original) = self.current.replace(copy) {
+            self.pending_delete.take_if(|armed| *armed == original);
             self.refresh_open_list(&[original], cx);
         }
     }
@@ -136,7 +140,10 @@ impl Calculator {
             return;
         };
         match library.create(text) {
-            Ok(id) => self.show(Some(id), text, window, cx),
+            Ok(id) => {
+                self.note_written(&id);
+                self.show(Some(id), text, window, cx);
+            }
             Err(error) => {
                 tracing::error!(%error, "couldn't add a calculation");
                 self.show_notice("Couldn't add a calculation", cx);
@@ -171,7 +178,9 @@ impl Calculator {
     }
 
     /// Asks before deleting `id`: the first press arms the delete, the
-    /// second one carries it out in `window`.
+    /// second one carries it out in `window`. The folder is read again
+    /// before that, and a file changed or gone elsewhere since it was shown
+    /// takes the confirmation back, which the footer says.
     pub(crate) fn delete_pressed(
         &mut self,
         id: &CalculationId,
@@ -179,8 +188,12 @@ impl Calculator {
         cx: &mut Context<'_, Self>,
     ) {
         if self.pending_delete.as_ref() == Some(id) {
-            self.pending_delete = None;
-            self.delete_calculation(id, window, cx);
+            self.rescan(window, cx);
+            if self.pending_delete.take().is_some() {
+                self.delete_calculation(id, window, cx);
+            } else {
+                self.show_notice("Changed in the calculations folder: not deleted", cx);
+            }
         } else {
             self.pending_delete = Some(id.clone());
             cx.notify();
@@ -205,6 +218,7 @@ impl Calculator {
             self.show_notice("Couldn't delete the calculation", cx);
             return;
         }
+        self.note_written(id);
         if self.current.as_ref() == Some(id) {
             self._save = None;
             self.saved_revision = self.revision;
