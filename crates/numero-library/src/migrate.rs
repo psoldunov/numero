@@ -41,7 +41,7 @@ pub(crate) fn run(folder: &Path, state_dir: &Path) -> Option<state::Folder> {
         return None;
     }
     let index_path = folder.join(LEGACY_INDEX);
-    let index = read_index(&index_path);
+    let index = read_index(&index_path, &legacy);
     tracing::info!(count = legacy.len(), folder = %folder.display(), "moving calculations to named text files");
     let has_legacy_index = index.is_some();
     let index = index.unwrap_or_default();
@@ -153,12 +153,25 @@ fn is_legacy_id(value: &str) -> bool {
         && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// `None` when there's no index, or it isn't the legacy one.
-fn read_index(path: &Path) -> Option<LegacyIndex> {
-    let bytes = fs::read(path).ok()?;
-    serde_json::from_slice(&bytes)
+/// Reads the index at `path` if it refers to one of the files in `legacy`.
+fn read_index(path: &Path, legacy: &[String]) -> Option<LegacyIndex> {
+    let (text, _) = files::read(path)
+        .inspect_err(|error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(%error, path = %path.display(), "couldn't read the old index; leaving it");
+            }
+        })
+        .ok()?;
+    let index: LegacyIndex = serde_json::from_str(&text)
         .inspect_err(|error| tracing::warn!(%error, path = %path.display(), "an index.json that isn't Numero's old one; leaving it"))
-        .ok()
+        .ok()?;
+    let present: HashSet<&str> = legacy.iter().map(String::as_str).collect();
+    index
+        .order
+        .iter()
+        .chain(index.last_open.iter())
+        .any(|hex| present.contains(hex.as_str()))
+        .then_some(index)
 }
 
 /// The index's order, then the files it doesn't list, newest id first.

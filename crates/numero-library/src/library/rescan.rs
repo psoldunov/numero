@@ -50,8 +50,8 @@ impl Library {
         }
     }
 
-    /// Returns whether the ID became readable or has text different from both
-    /// its baseline and last report. Skips reading if the listed stamp matches.
+    /// Returns whether the ID became readable or its text changed since the
+    /// last report or baseline. Skips reading if the listed stamp matches.
     fn changed_on_disk(&mut self, id: &CalculationId, listed: Option<&files::Stamp>) -> bool {
         if listed.is_some() && listed == self.stamps.get(id) {
             return false;
@@ -73,8 +73,8 @@ impl Library {
                 true
             }
             Some(known) if *known == on_disk => {
-                self.reported.remove(id);
-                was_unreadable
+                let was_reported = self.reported.remove(id).is_some();
+                was_unreadable || was_reported
             }
             Some(_) if self.reported.get(id) == Some(&on_disk) => false,
             Some(_) => {
