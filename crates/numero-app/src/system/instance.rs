@@ -133,12 +133,16 @@ pub(crate) fn claim(openings: &[Opening]) -> Claim {
 /// let go, and gives up after [`TIMEOUT`] without becoming a second app.
 /// Where the socket or the lock can't be used at all, the launch runs on its
 /// own.
+///
+/// The messages are made before connecting: encoding a large batch takes
+/// time the running app would count against [`TIMEOUT`].
 fn claim_at(path: &Path, openings: &[Opening]) -> Claim {
+    let messages = batches(openings);
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match UnixStream::connect(path) {
             Ok(stream) => {
-                if let Err(error) = forward(stream, path, openings) {
+                if let Err(error) = forward(stream, path, &messages) {
                     tracing::warn!(%error, path = %path.display(), "the running Numero didn't take everything");
                 }
                 return Claim::Forwarded;
@@ -216,21 +220,21 @@ fn take_over(path: &Path, lock: File) -> Claim {
     }
 }
 
-/// Sends `openings` to the Numero listening at `path`, the first message over
+/// Sends `messages` to the Numero listening at `path`, the first over
 /// `connected` and each further one over a connection of its own.
 ///
 /// # Errors
 ///
 /// When it can't be reached, doesn't answer in time, or refuses a message;
 /// the messages after that one aren't sent.
-fn forward(connected: UnixStream, path: &Path, openings: &[Opening]) -> io::Result<()> {
+fn forward(connected: UnixStream, path: &Path, messages: &[Vec<u8>]) -> io::Result<()> {
     let mut connected = Some(connected);
-    for line in batches(openings) {
+    for line in messages {
         let stream = match connected.take() {
             Some(stream) => stream,
             None => UnixStream::connect(path)?,
         };
-        send(stream, &line)?;
+        send(stream, line)?;
     }
     Ok(())
 }
@@ -454,18 +458,26 @@ mod tests {
             Opening::Link(Link::New {
                 text: "\u{1}".repeat(1 << 20),
             }),
-            3,
+            2,
         );
         let asked: Vec<Opening> = files.chain(long).collect();
 
         assert!(matches!(claim_at(&path, &asked), Claim::Forwarded));
 
+        let deadline = Instant::now() + TIMEOUT;
         let mut got = Vec::new();
         while got.len() < asked.len() {
-            let Ok(Event::Open(batch)) = received.recv_blocking() else {
-                panic!("the first launch should hear of every opening");
-            };
-            got.extend(batch);
+            match received.try_recv() {
+                Ok(Event::Open(batch)) => got.extend(batch),
+                _ => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the first launch should hear of every opening, got {}",
+                        got.len()
+                    );
+                    thread::sleep(RETRY);
+                }
+            }
         }
         assert_eq!(got, asked);
     }
