@@ -9,6 +9,7 @@ use crate::ext::{
     self, ExtFunction, ExtensionError, FunctionSpec, ScriptFunction, ScriptValue, UnitSpec,
 };
 use crate::num::Num;
+use crate::units::{Dim, Factor, UnitTable};
 use crate::value::Value;
 use crate::vocab::{self, UnitLike, Vocab};
 use crate::{Config, EvalContext, LineResult, Rates};
@@ -26,16 +27,16 @@ pub struct Engine {
     functions: Vec<ExtFunction>,
 }
 
-/// A whole document's results plus Numi's bottom-bar grand total: every
-/// line result added together, skipping the ones that cannot be added.
+/// A whole document's results and the bottom-bar total. An error line or
+/// an incompatible addition clears the total.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Evaluation {
     pub lines: Vec<LineResult>,
     pub grand_total: Option<String>,
-    pub grand_total_number: Option<f64>,
 }
 
 impl fmt::Debug for Engine {
+    /// Writes engine settings and registrations to the debug formatter.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Engine")
             .field("config", &self.config)
@@ -49,12 +50,14 @@ impl fmt::Debug for Engine {
 }
 
 impl Default for Engine {
+    /// Returns an English engine with default formatting.
     fn default() -> Self {
         Self::new(Config::default())
     }
 }
 
 impl Engine {
+    /// Builds an English engine using the supplied configuration.
     pub fn new(config: Config) -> Self {
         Self {
             config,
@@ -67,47 +70,44 @@ impl Engine {
         }
     }
 
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
+    /// Replaces the formatting and CSS settings with the given configuration.
     pub fn set_config(&mut self, config: Config) {
         self.config = config;
     }
 
+    /// Replaces the exchange rates with the supplied table.
     pub fn set_rates(&mut self, rates: Rates) {
         self.rates = rates;
     }
 
-    pub fn rates(&self) -> &Rates {
-        &self.rates
-    }
-
-    /// Locales with phrase tables (`en`, `de`, `pt-BR`…).
-    pub fn locales() -> Vec<&'static str> {
-        vocab::locales().collect()
-    }
-
-    pub fn locale(&self) -> &str {
-        &self.locale
-    }
-
     /// Accept phrases in `locale` as well as English, and format units the
     /// locale's way. Extension units and functions carry over.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unknown locale or an extension unit or function
+    /// that cannot be registered in the new vocabulary. The engine is unchanged.
     pub fn set_locale(&mut self, locale: &str) -> Result<(), ExtensionError> {
         let base = vocab::for_locale(locale)
             .ok_or_else(|| ExtensionError::UnknownLocale(locale.into()))?;
-        self.locale = locale.to_string();
-        self.vocab = base;
-        let units = std::mem::take(&mut self.units);
-        let functions = std::mem::take(&mut self.functions);
-        for unit in units {
-            self.add_unit(unit)?;
+        let mut next = Self {
+            locale: locale.into(),
+            vocab: base,
+            units: Vec::new(),
+            ..self.clone()
+        };
+        for unit in &self.units {
+            next.add_unit(unit.clone())?;
         }
-        for function in functions {
-            Arc::make_mut(&mut self.vocab).add_function(&function.id, &function.phrases);
-            self.functions.push(function);
+        for (index, function) in next.functions.iter().enumerate() {
+            Arc::make_mut(&mut next.vocab).add_function(
+                u16::try_from(index).unwrap_or(u16::MAX),
+                &function.id,
+                &function.phrases,
+                next.config.decimal_separator,
+            )?;
         }
+        *self = next;
         Ok(())
     }
 
@@ -132,9 +132,19 @@ impl Engine {
     /// `numi.addUnit`: a unit defined as `ratio` of an existing one
     /// (`horse` = 2.4 `m`). Temperatures, CSS units and currencies cannot
     /// be bases.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid or duplicate ID, an invalid ratio
+    /// (including overflow when combined with the base ratio), or an unknown
+    /// or unsupported base unit. A spelling cannot conflict with another
+    /// unit or an extension function.
     pub fn add_unit(&mut self, spec: UnitSpec) -> Result<(), ExtensionError> {
         if spec.id.trim().is_empty() {
             return Err(ExtensionError::Invalid("unit id"));
+        }
+        if self.vocab.unit_by_id(&spec.id).is_some() || spec.id == ext::DATE_UNIT_ID {
+            return Err(ExtensionError::Invalid("duplicate unit id"));
         }
         if !spec.ratio.is_finite() || spec.ratio <= 0.0 {
             return Err(ExtensionError::Invalid("unit ratio"));
@@ -144,34 +154,60 @@ impl Engine {
             Some(_) => return Err(ExtensionError::UnsupportedBase(spec.base_unit_id.clone())),
             None => return Err(ExtensionError::UnknownUnit(spec.base_unit_id.clone())),
         };
+        let dim = self.vocab.dim(base);
+        if matches!(self.vocab.unit_def(base).factor, Factor::Pixel | Factor::Em)
+            || dim == Dim::Temperature
+        {
+            return Err(ExtensionError::UnsupportedBase(spec.base_unit_id.clone()));
+        }
         let ratio = Num::parse(&spec.ratio.to_string()).unwrap_or(Num::Float(spec.ratio));
+        let factor = self.vocab.ratio(base, doc::DEFAULT_ENV).mul(ratio);
+        if !factor.is_finite() || factor.is_zero() || factor.is_negative() {
+            return Err(ExtensionError::Invalid("unit ratio"));
+        }
         let symbol = spec
             .international_symbol
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        Arc::make_mut(&mut self.vocab)
-            .add_unit(&spec.id, &spec.phrases, symbol, base, ratio, &spec.format)
-            .ok_or_else(|| ExtensionError::UnsupportedBase(spec.base_unit_id.clone()))?;
+        Arc::make_mut(&mut self.vocab).add_unit(
+            &spec.id,
+            &spec.phrases,
+            symbol,
+            dim,
+            factor,
+            &spec.format,
+        )?;
         self.units.push(spec);
         Ok(())
     }
 
-    /// `numi.addFunction`: callable as `id(2; 3)` or by any phrase.
-    pub fn add_function(&mut self, spec: FunctionSpec, function: ScriptFunction) {
+    /// Registers the supplied script function under its ID and aliases, callable as `id(2; 3)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty ID, a conflicting or numeric spelling,
+    /// or a full function table.
+    pub fn add_function(
+        &mut self,
+        spec: FunctionSpec,
+        function: ScriptFunction,
+    ) -> Result<(), ExtensionError> {
+        let index = u16::try_from(self.functions.len())
+            .map_err(|_| ExtensionError::Invalid("function table size"))?;
         let vocab = Arc::make_mut(&mut self.vocab);
-        vocab.add_function(&spec.id, &spec.phrases);
+        vocab.add_function(
+            index,
+            &spec.id,
+            &spec.phrases,
+            self.config.decimal_separator,
+        )?;
         self.functions.push(ExtFunction {
             id: spec.id,
             phrases: spec.phrases,
             run: function,
         });
-    }
-
-    /// Phrases that start with `prefix`, shortest first: completion hints
-    /// in the spirit of Numi's QuickType engine API.
-    pub fn hints(&self, prefix: &str, limit: usize) -> Vec<String> {
-        self.vocab.hints(prefix, limit)
+        Ok(())
     }
 
     /// Evaluate a whole document against the system clock and local zone.
@@ -192,10 +228,10 @@ impl Engine {
         Evaluation {
             lines: outcome.lines,
             grand_total: total.map(|v| v.display(&self.vocab, &self.config, ctx)),
-            grand_total_number: total.and_then(|v| v.number()),
         }
     }
 
+    /// Evaluates the document with the given clock and zone, returning lines and total.
     fn run(&self, document: &str, ctx: &EvalContext) -> doc::Outcome {
         let globals: Vec<(String, Value)> = self
             .globals
@@ -217,10 +253,50 @@ impl Engine {
         };
         doc::evaluate(document, &inputs)
     }
+}
 
-    /// Build the English phrase tables now rather than on the first
-    /// evaluation, so the first keystroke is not the slow one.
-    pub fn warm_up() {
-        let _ = vocab::english();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that a failed locale change preserves the engine and its extensions.
+    #[test]
+    fn failed_unit_replay_keeps_the_original_engine() {
+        let mut engine = Engine::default();
+        engine.set_locale("de").expect("German vocabulary");
+        engine
+            .add_unit(UnitSpec {
+                id: "widget".into(),
+                base_unit_id: "m".into(),
+                ratio: 2.0,
+                ..UnitSpec::default()
+            })
+            .expect("valid unit");
+        engine
+            .add_function(
+                FunctionSpec {
+                    id: "double".into(),
+                    phrases: String::new(),
+                },
+                Arc::new(|values| Ok((values[0].number * 2.0).into())),
+            )
+            .expect("valid function");
+        engine.units.push(UnitSpec {
+            id: "unavailable".into(),
+            base_unit_id: "missing".into(),
+            ratio: 1.0,
+            ..UnitSpec::default()
+        });
+        let context = EvalContext::system();
+        let document = "2 plus 2\n2 widget in m\ndouble(3)";
+        let original = engine.evaluate_document(document, &context);
+        assert!(original.lines.iter().all(|line| line.display.is_some()));
+        assert_eq!(
+            engine.set_locale("ru"),
+            Err(ExtensionError::UnknownUnit("missing".into()))
+        );
+        assert_eq!(engine.locale, "de");
+        assert_eq!(engine.units.len(), 2);
+        assert_eq!(engine.evaluate_document(document, &context), original);
     }
 }

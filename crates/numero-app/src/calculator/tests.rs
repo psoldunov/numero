@@ -12,8 +12,15 @@ use crate::app::{ZoomIn, ZoomOut};
 use crate::library::{Library, LibraryPaths, SAMPLE};
 use crate::settings::{MAX_ZOOM, MIN_ZOOM, SettingsFile};
 
-/// Sources kept under `dir`, as the app keeps them under the user's.
+/// Sources kept under `dir`, as the app keeps them under the user's, whose
+/// library holds the welcome sample in a file when it held nothing.
 pub(super) fn kept_in(dir: &Path) -> Sources {
+    library_in(dir).open_last(SAMPLE).unwrap();
+    first_run_in(dir)
+}
+
+/// Sources kept under `dir` with nothing kept there yet.
+pub(super) fn first_run_in(dir: &Path) -> Sources {
     Sources {
         library: Some(LibraryPaths::in_dir(dir)),
         settings: Some(SettingsFile::in_dir(dir)),
@@ -26,6 +33,8 @@ pub(super) fn library_in(dir: &Path) -> Library {
     LibraryPaths::in_dir(dir).open(None)
 }
 
+/// Opens a calculator on `sources` in a test window of `cx` and lets it
+/// settle. Returns the view and the window's context.
 pub(super) fn open(
     cx: &mut TestAppContext,
     sources: Sources,
@@ -50,14 +59,18 @@ pub(super) fn type_document(view: &Entity<Calculator>, text: &str, cx: &mut Visu
     cx.run_until_parked();
 }
 
+/// Draws the window of `cx` once.
 pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// Returns the text of the calculation open in `view`, read through `cx`.
 pub(super) fn text(view: &Entity<Calculator>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |calculator, cx| calculator.text(cx))
 }
 
+/// Runs `f` on the calculator of `view` in the window of `cx`, then lets
+/// what it started run.
 pub(super) fn with_view(
     view: &Entity<Calculator>,
     cx: &mut VisualTestContext,
@@ -70,7 +83,7 @@ pub(super) fn with_view(
 #[gpui::test]
 fn the_first_run_opens_the_sample_with_a_result_per_line(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (view, cx) = open(cx, first_run_in(dir.path()));
 
     assert_eq!(text(&view, cx), SAMPLE);
     view.read_with(cx, |calculator, _| {
@@ -110,6 +123,8 @@ fn an_edit_is_saved_once_typing_pauses_and_reopens_next_time(cx: &mut TestAppCon
     assert_eq!(reopened, id);
 }
 
+/// The edit made just before a new calculation is saved on the way out,
+/// unwaited.
 #[gpui::test]
 fn a_new_calculation_starts_empty_and_the_old_one_is_kept(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -122,7 +137,6 @@ fn a_new_calculation_starts_empty_and_the_old_one_is_kept(cx: &mut TestAppContex
     assert_eq!(text(&view, cx), "");
     let second = view.read_with(cx, |calculator, _| calculator.current.clone().unwrap());
     assert_ne!(first, second);
-    // The edit made just before was saved on the way out, unwaited.
     let mut library = library_in(dir.path());
     assert_eq!(library.load(&first).unwrap(), "2 * 21");
 
@@ -132,6 +146,8 @@ fn a_new_calculation_starts_empty_and_the_old_one_is_kept(cx: &mut TestAppContex
     assert_eq!(text(&view, cx), "2 * 21");
 }
 
+/// The field reports Enter as `PressEnter`, emitted by hand here: the popover
+/// it sits in needs gpui-component's `Root`, which a test window doesn't have.
 #[gpui::test]
 fn the_list_filters_as_you_type_and_enter_opens_the_first_match(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -151,17 +167,14 @@ fn the_list_filters_as_you_type_and_enter_opens_the_first_match(cx: &mut TestApp
     });
     cx.run_until_parked();
 
-    let titles: Vec<_> = view.read_with(cx, |calculator, cx| {
-        calculator
-            .visible_entries(cx)
-            .into_iter()
-            .map(|entry| entry.title)
+    let titles: Vec<_> = view.read_with(cx, |calculator, _| {
+        (0..calculator.visible_count())
+            .filter_map(|position| calculator.visible_entry(position))
+            .map(|entry| entry.title.clone())
             .collect()
     });
     assert_eq!(titles, [Some("# Rent".to_owned())]);
 
-    // The field reports Enter as `PressEnter`; the popover it sits in needs
-    // gpui-component's `Root`, which a test window doesn't have.
     search.update(cx, |_, cx| {
         cx.emit(InputEvent::PressEnter {
             secondary: false,
@@ -234,14 +247,14 @@ fn a_click_copies_the_result_and_says_so_for_a_moment(cx: &mut TestAppContext) {
 
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(display.as_str()));
-    assert_eq!(
-        view.read_with(cx, |calculator, _| calculator.copied),
-        Some(0)
-    );
+    let notice = |view: &Entity<Calculator>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |calculator, _| calculator.notice.clone())
+    };
+    assert_eq!(notice(&view, cx), Some("Result copied".into()));
 
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |calculator, _| calculator.copied), None);
+    assert_eq!(notice(&view, cx), None);
 }
 
 #[gpui::test]
@@ -286,6 +299,8 @@ fn zooming_stays_within_its_limits() {
     assert_eq!(Zoom::Reset.apply(8.), 0.);
 }
 
+/// Scrolls 20 lines down, lets the editor settle, then clicks where line 25's
+/// result should be: level with the line, at the window's right edge.
 #[gpui::test]
 fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, Sources::default());
@@ -295,7 +310,6 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
     let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
     let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
 
-    // Scroll 20 lines down, then let the editor settle on it.
     editor.update(cx, |editor, cx| {
         editor.set_scroll_offset(point(px(0.), -line_height * 20.), cx);
     });
@@ -306,8 +320,6 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
         -line_height * 20.
     );
 
-    // Click where line 25's result should be: level with the line, at the
-    // window's right edge.
     let line = 24;
     let start: usize = text[..line].iter().map(|line| line.len() + 1).sum();
     let line_bounds = editor
@@ -320,12 +332,83 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
     );
 
     assert_eq!(
-        view.read_with(cx, |calculator, _| calculator.copied),
-        Some(line)
+        view.read_with(cx, |calculator, _| calculator.notice.clone()),
+        Some("Result copied".into())
     );
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("25"));
 }
 
+#[gpui::test]
+fn only_the_results_in_view_are_built(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    type_document(&view, &["1"; 500].join("\n"), cx);
+    let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
+    let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
+    let scroll_to = |line: f32, cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            editor.set_scroll_offset(point(px(0.), -line_height * line), cx);
+        });
+        draw(cx);
+        draw(cx);
+    };
+
+    scroll_to(0., cx);
+    assert!(cx.debug_bounds("result-0").is_some());
+    assert!(cx.debug_bounds("result-400").is_none());
+
+    scroll_to(400., cx);
+    assert!(cx.debug_bounds("result-400").is_some());
+    assert!(cx.debug_bounds("result-0").is_none());
+}
+
+#[gpui::test]
+fn a_result_scrolled_out_of_view_drops_its_hint(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    type_document(&view, &format!("1{}", "\n".repeat(500)), cx);
+    let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
+    let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
+    let scroll_to = |line: f32, cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            editor.set_scroll_offset(point(px(0.), -line_height * line), cx);
+        });
+        draw(cx);
+        draw(cx);
+        cx.run_until_parked();
+    };
+    let hint =
+        |cx: &mut VisualTestContext| view.read_with(cx, |calculator, _| calculator.footer_hint());
+    scroll_to(0., cx);
+    let result = cx
+        .debug_bounds("result-0")
+        .expect("the first result is drawn");
+    cx.simulate_mouse_move(result.center(), None, Modifiers::none());
+    draw(cx);
+    assert_eq!(hint(cx), Some("Click to copy".into()));
+
+    scroll_to(300., cx);
+
+    assert_eq!(hint(cx), None);
+}
+
+#[gpui::test]
+fn coming_to_the_front_evaluates_again(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    type_document(&view, "40 + 2", cx);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    view.update(cx, |calculator, _| calculator.rows.clear());
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    let rows = view.read_with(cx, |calculator, _| calculator.rows.clone());
+    assert_eq!(rows.first().map(|row| row.display.as_str()), Some("42"));
+}
+
+mod app_run;
 mod commands;
+mod exporting;
+mod list;
+mod saving;
 mod sync;

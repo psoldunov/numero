@@ -30,9 +30,9 @@ The engine understands what Numi does:
 
 The app has Numi's window: a custom title bar over a translucent, blurred background, the result column with click to copy, and the four corner buttons for a new calculation, the calculation list with search, preferences and export. It also has the preferences window, the menu bar mode with a tray icon, a global shortcut, launch at login, always on top, Numi's menus and shortcuts (Copy Result, Copy All, Surround with Parentheses, Delete All, Import, Export), the grand total bar and a resizable result column.
 
-Calculations are plain `.txt` files, one per calculation, in a folder you can move into iCloud Drive, Syncthing or Dropbox. Numero watches the folder and writes a conflict copy instead of overwriting a file that changed on another machine.
+Calculations are plain `.txt` files up to 8 MiB each, in a folder you can move into iCloud Drive, Syncthing or Dropbox. Numero watches the folder and writes a conflict copy when it detects an external change before saving.
 
-Extensions written for Numi work too. Every `.js` file in the extensions folder runs at startup with the same `numi.setVariable`, `numi.addUnit` and `numi.addFunction` calls. Numero runs them in QuickJS on a separate thread, so a slow function can't freeze the editor.
+Extensions written for Numi work too. Every `.js` file in the extensions folder runs at startup with the same `numi.setVariable`, `numi.addUnit` and `numi.addFunction` calls. Numero runs them in QuickJS on a separate thread and limits how long the editor waits when extension calls are slow.
 
 `numero://new?text=...`, `numero://open?name=...` and `numero://show` open the app from a link.
 

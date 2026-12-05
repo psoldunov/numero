@@ -9,9 +9,12 @@
 use rust_decimal::RoundingStrategy;
 
 use crate::Config;
+use crate::big::Big;
 use crate::num::Num;
 use crate::vocab::NumFmt;
 
+/// Render a non-negative number with the configured separators and precision.
+/// Currency amounts with exactly one fraction digit display two.
 pub fn number(n: Num, config: &Config, currency: bool) -> String {
     let precision = u32::try_from(config.precision).unwrap_or(10);
     let text = match (n, n.to_decimal()) {
@@ -29,9 +32,6 @@ pub fn number(n: Num, config: &Config, currency: bool) -> String {
         frac.push('0');
     }
     let mut out = String::with_capacity(text.len() + 8);
-    if n.is_negative() && !(int.chars().all(|c| c == '0') && frac.chars().all(|c| c == '0')) {
-        out.push('-');
-    }
     out.push_str(&group(int, config.grouping_separator));
     if !frac.is_empty() {
         out.push(config.decimal_separator);
@@ -62,6 +62,7 @@ fn float_text(f: f64, precision: usize) -> String {
     }
 }
 
+/// Group the integer digits in threes with the given separator, if set.
 fn group(int: &str, separator: Option<char>) -> String {
     let Some(sep) = separator else {
         return int.to_string();
@@ -77,19 +78,28 @@ fn group(int: &str, separator: Option<char>) -> String {
     out
 }
 
-/// `1.23E5`: mantissa at `precision` fraction digits, zeros trimmed.
+/// Format a non-negative number in scientific notation, rounding the mantissa
+/// half-up at the configured precision and applying the decimal separator.
 pub fn scientific(n: Num, config: &Config) -> String {
-    let text = format!("{:.*e}", config.precision, n.to_f64());
-    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-    let mantissa = if mantissa.contains('.') {
-        mantissa.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        mantissa
+    let (mantissa, exponent) = match n {
+        Num::Dec(d) => Big::from_decimal(d).scientific_parts(),
+        Num::Big(b) => b.scientific_parts(),
+        Num::Float(f) => {
+            let text = format!("{f:e}");
+            let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+            (
+                Big::parse(mantissa).unwrap_or(Big::ZERO),
+                exponent.parse().unwrap_or(0),
+            )
+        }
     };
-    format!(
-        "{}E{exponent}",
-        mantissa.replace('.', &config.decimal_separator.to_string())
-    )
+    let precision = u32::try_from(config.precision).unwrap_or(u32::MAX);
+    let (mantissa, carry) = mantissa.round_dp(precision).scientific_parts();
+    let exponent = exponent + carry;
+    let digits = mantissa
+        .digits()
+        .replace('.', &config.decimal_separator.to_string());
+    format!("{digits}E{exponent}")
 }
 
 /// A number in the representation a line asked for (`in hex`, `in sci`).
@@ -118,20 +128,21 @@ pub fn with_format(n: Num, fmt: NumFmt, config: &Config, currency: bool) -> Stri
 mod tests {
     use super::*;
 
+    /// Format the given test decimal using default number settings.
     fn show(text: &str) -> String {
         number(Num::exact(text), &Config::default(), false)
     }
 
+    /// Checks rounding at the display precision, zero trimming, and grouped digits.
     #[test]
     fn rounds_trims_and_groups() {
         assert_eq!(show("1234567.891"), "1,234,567.89");
         assert_eq!(show("2.50"), "2.5");
         assert_eq!(show("0.005"), "0.01");
         assert_eq!(show("0.004"), "0");
-        assert_eq!(show("-0.004"), "0");
-        assert_eq!(show("-1.5"), "-1.5");
     }
 
+    /// Checks that non-integer currency amounts display at least two decimal places.
     #[test]
     fn currency_gets_two_decimals_when_it_has_one() {
         let config = Config::default();
@@ -140,6 +151,7 @@ mod tests {
         assert_eq!(number(Num::exact("1"), &config, true), "1");
     }
 
+    /// Checks that formatted float results omit binary arithmetic artifacts.
     #[test]
     fn floats_lose_their_binary_noise() {
         let n = Num::Float(0.1 + 0.2);
@@ -156,6 +168,7 @@ mod tests {
         );
     }
 
+    /// Checks that large decimal results keep all their integer digits.
     #[test]
     fn huge_values_print_every_digit() {
         let shown = number(Num::Float(1.5e30), &Config::default(), false);
@@ -166,6 +179,7 @@ mod tests {
         );
     }
 
+    /// Checks radix prefixes, fractional truncation, and scientific formatting.
     #[test]
     fn radix_formats() {
         let config = Config::default();

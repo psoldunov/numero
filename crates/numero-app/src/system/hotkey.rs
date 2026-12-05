@@ -6,6 +6,9 @@
 //! the keys; macOS registers it with Carbon's `RegisterEventHotKey` through
 //! `global-hotkey`, which needs no Accessibility permission. Numi ships no
 //! shortcut, and neither does Numero (`docs/numi-spec.md` §12.4).
+//!
+//! [`Hotkey::parse`] is the one rule for what may be a global shortcut: the
+//! recorder takes nothing it refuses.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -16,6 +19,17 @@ mod macos;
 pub(super) use linux::Binding;
 #[cfg(target_os = "macos")]
 pub(super) use macos::Binding;
+
+use gpui::{App, Global};
+
+/// The shortcut bound last and what the desktop calls the keys that work it,
+/// which it may have chosen over those asked for.
+struct Assigned {
+    hotkey: Hotkey,
+    keys: String,
+}
+
+impl Global for Assigned {}
 
 /// The modifiers a shortcut holds. `platform` is ⌘ on macOS and the Super
 /// (logo) key on Linux.
@@ -114,7 +128,14 @@ pub(crate) struct Hotkey {
 impl Hotkey {
     /// Reads a GPUI keystroke, such as `ctrl-alt-space` or `cmd-shift-=`.
     /// Modifiers come in any order and any case; `secondary` is ⌘ on macOS
-    /// and Ctrl elsewhere, as in GPUI's key bindings.
+    /// and Ctrl elsewhere, as in GPUI's key bindings. Returns the shortcut.
+    ///
+    /// # Errors
+    ///
+    /// Why the keystroke can't be a global shortcut: it names no key or one
+    /// that can't be registered, a modifier is unknown, or a key other than
+    /// F1 to F20 comes without Ctrl, Alt or the platform key, which would
+    /// take it from every app.
     pub(crate) fn parse(keystroke: &str) -> Result<Self, String> {
         let keystroke = keystroke.trim();
         let (held, key) = split_key(keystroke)
@@ -134,10 +155,44 @@ impl Hotkey {
                 other => return Err(format!("{other:?} isn't a modifier")),
             }
         }
-        Ok(Self {
-            modifiers,
-            key: parse_key(key)?,
+        let key = parse_key(key)?;
+        let chorded = modifiers.control || modifiers.alt || modifiers.platform;
+        if !(chorded || matches!(key, Key::Function(_))) {
+            return Err(format!("{keystroke:?} needs Ctrl, Alt or the platform key"));
+        }
+        Ok(Self { modifiers, key })
+    }
+
+    /// Keeps `keys`, the desktop's description of what works this shortcut,
+    /// in the app `cx`, and redraws its windows.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn assigned(self, keys: String, cx: &mut App) {
+        cx.set_global(Assigned { hotkey: self, keys });
+        cx.refresh_windows();
+    }
+
+    /// Keeps each description of the keys that work this shortcut arriving on
+    /// `described`, as [`Hotkey::assigned`] does, in the app `cx`, until its
+    /// senders are gone: the desktop may change the keys while the shortcut is
+    /// bound.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn follow_assigned(self, described: async_channel::Receiver<String>, cx: &App) {
+        cx.spawn(async move |cx| {
+            while let Ok(keys) = described.recv().await {
+                cx.update(|cx| self.assigned(keys, cx));
+            }
         })
+        .detach();
+    }
+
+    /// What the desktop calls the keys that work the shortcut `keystroke`, in
+    /// the app `cx`. Returns `None` when the desktop has described none for
+    /// it.
+    pub(crate) fn assigned_keys(keystroke: &str, cx: &App) -> Option<String> {
+        let hotkey = Self::parse(keystroke).ok()?;
+        cx.try_global::<Assigned>()
+            .filter(|assigned| assigned.hotkey == hotkey && !assigned.keys.trim().is_empty())
+            .map(|assigned| assigned.keys.clone())
     }
 
     /// The shortcut in the XDG shortcuts notation the portal takes:
@@ -208,6 +263,12 @@ fn split_key(keystroke: &str) -> Option<(Vec<&str>, &str)> {
     Some((held, key))
 }
 
+/// The [`Key`] that GPUI's key name `key` stands for, ignoring ASCII
+/// case: a letter, a digit, a function key or a named key.
+///
+/// # Errors
+///
+/// A message naming `key` when it can't be a global shortcut's key.
 fn parse_key(key: &str) -> Result<Key, String> {
     let lower = key.to_ascii_lowercase();
     let mut characters = lower.chars();
@@ -280,8 +341,26 @@ impl Key {
 mod tests {
     use super::*;
 
+    /// `keystroke` parsed as a hotkey.
+    ///
+    /// # Panics
+    ///
+    /// When it doesn't parse.
     fn parsed(keystroke: &str) -> Hotkey {
         Hotkey::parse(keystroke).unwrap()
+    }
+
+    #[gpui::test]
+    fn the_description_follows_the_desktop_changing_the_keys(cx: &mut gpui::TestAppContext) {
+        let hotkey = parsed("ctrl-alt-space");
+        let (describe, described) = async_channel::bounded(1);
+        cx.update(|cx| hotkey.follow_assigned(described, cx));
+        for keys in ["Meta+N", "Meta+M"] {
+            describe.try_send(keys.to_owned()).unwrap();
+            cx.run_until_parked();
+            let shown = cx.update(|cx| Hotkey::assigned_keys("ctrl-alt-space", cx));
+            assert_eq!(shown.as_deref(), Some(keys));
+        }
     }
 
     #[test]
@@ -311,7 +390,7 @@ mod tests {
         let hotkey = parsed("ctrl--");
         assert!(hotkey.modifiers.control);
         assert_eq!(hotkey.key, Key::Named(Named::Minus));
-        assert_eq!(parsed("-").key, Key::Named(Named::Minus));
+        assert_eq!(parsed("ctrl-alt--").key, Key::Named(Named::Minus));
     }
 
     #[test]
@@ -332,6 +411,16 @@ mod tests {
         assert!(Hotkey::parse("ctrl-f99").is_err());
         assert!(Hotkey::parse("ctrl-é").is_err());
         assert!(Hotkey::parse("ctrl-volumeup").is_err());
+    }
+
+    #[test]
+    fn only_a_function_key_does_without_ctrl_alt_or_the_platform_key() {
+        for bare in ["a", "7", "space", "-", "shift-a", "shift-enter"] {
+            assert!(Hotkey::parse(bare).is_err(), "{bare}");
+        }
+        for fine in ["f8", "shift-f8", "ctrl-a", "alt-a", "cmd-a", "super-a"] {
+            assert!(Hotkey::parse(fine).is_ok(), "{fine}");
+        }
     }
 
     #[test]

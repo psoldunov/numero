@@ -2,22 +2,24 @@
 //! calculator's window.
 //!
 //! One Numero runs at a time: a second launch hands what it was asked to
-//! open to the first and exits (`system`). Ctrl+Q or ⌘Q ends the app;
-//! closing the window ends it only on Linux, and only while no tray item
-//! could bring the window back. Editing keys (copy, paste, undo, select
-//! all) come from gpui-component's editor, which binds them with Ctrl on
-//! Linux and ⌘ on macOS.
+//! open to the first and exits (`system`). Ctrl+Q or ⌘Q ends the app, once
+//! the open calculation is saved; closing the window ends it only on Linux,
+//! and only while no tray item could bring the window back. Editing keys
+//! (copy, paste, undo, select all) come from gpui-component's editor, which
+//! binds them with Ctrl on Linux and ⌘ on macOS.
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, DisplayId, KeyBinding, QuitMode, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions,
+    Action, AnyWindowHandle, App, AppContext as _, DisplayId, KeyBinding, QuitMode,
+    TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions, actions,
 };
 use gpui_component::Theme;
 
-use crate::calculator::{Calculator, Sources};
+use crate::calculator::{
+    Calculator, Sources, keep_language, keep_launched_before, keep_rates_fresh, main_window,
+};
 use crate::settings::SettingsFile;
 use crate::system::{self, Launch};
-use crate::{frame, menus};
+use crate::{frame, menus, system_locale};
 
 actions!(numero, [Quit, ZoomIn, ZoomOut, ResetZoom]);
 
@@ -33,11 +35,12 @@ pub(crate) const ICON_NAME: &str = "numero";
 
 /// Runs the app until the user quits, unless Numero runs already: then
 /// this launch shows it, hands it what to open, and returns.
+///
+/// Closing the window doesn't end the app by itself: `system` decides.
 pub(crate) fn run() {
     let Some(launch) = system::launch() else {
         return;
     };
-    // Closing the window doesn't end the app by itself: `system` decides.
     let application = gpui::application()
         .with_assets(crate::assets::Assets)
         .with_quit_mode(QuitMode::Explicit);
@@ -45,41 +48,82 @@ pub(crate) fn run() {
     application.run(move |cx| start(launch, cx));
 }
 
+/// Sets up the starting app `cx`: gpui-component, the theme, the shortcuts,
+/// the menus and the system's language and separators. Then makes the
+/// settings file if there is none, and hands `launch` and the saved settings
+/// to `system`, which opens the window at its saved frame.
+///
+/// The frame's plugins go either side of gpui-component's own, which would
+/// otherwise wrap the window in its square border.
 fn start(launch: Launch, cx: &mut App) {
-    // The frame's plugins go either side of gpui-component's own, which
-    // would otherwise wrap the window in its square border.
     frame::register_capture(cx);
     gpui::init(cx);
     frame::register_frame(cx);
     Theme::sync_system_appearance(None, cx);
     crate::ui_font::apply(cx);
-    cx.bind_keys(key_bindings());
+    cx.bind_keys(key_bindings(cx));
     menus::init(cx);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| cx.defer(|cx| quit_once_saved(|cx| cx.quit(), cx)));
     if cfg!(target_os = "macos") {
         menus::set(cx);
     }
+    system_locale::read_formats();
+    keep_language(system_locale::language().as_deref(), cx);
+    keep_rates_fresh(cx);
     let settings = SettingsFile::from_env()
-        .map(|file| file.load())
+        .map(|file| {
+            if !file.create_if_missing() {
+                keep_launched_before(cx);
+            }
+            file.load()
+        })
         .unwrap_or_default();
-    // Opens the window, at its saved frame.
     system::start(launch, &settings, cx);
 }
 
-/// The app's own shortcuts. `secondary` is ⌘ on macOS and Ctrl elsewhere.
-pub(crate) fn key_bindings() -> Vec<KeyBinding> {
+/// Ends the app by calling `end`, once the open calculation is saved. When
+/// it can't be, the app stays, comes to the front and says so in the footer,
+/// so that quitting never drops edits.
+pub(crate) fn quit_once_saved(end: impl FnOnce(&mut App), cx: &mut App) {
+    if main_window::save(cx) {
+        end(cx);
+    } else {
+        cx.activate(true);
+    }
+}
+
+/// An app-wide binding of the chord `keys` to `action`, with `secondary`
+/// resolved for the platform `cx` runs on.
+///
+/// `KeyBinding::new` takes no app, so it refuses `secondary`.
+///
+/// # Panics
+///
+/// On a chord GPUI can't parse.
+pub(crate) fn binding(keys: &str, action: impl Action, cx: &App) -> KeyBinding {
+    KeyBinding::load(keys, Box::new(action), None, false, None, cx)
+        .unwrap_or_else(|error| panic!("{keys}: {error}"))
+}
+
+/// The app's own shortcuts, for the platform `cx` runs on: `secondary` is ⌘
+/// on macOS and Ctrl elsewhere.
+pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("secondary-q", Quit, None),
-        KeyBinding::new("secondary-=", ZoomIn, None),
-        KeyBinding::new("secondary-+", ZoomIn, None),
-        KeyBinding::new("secondary-shift-=", ZoomIn, None),
-        KeyBinding::new("secondary--", ZoomOut, None),
-        KeyBinding::new("secondary-0", ResetZoom, None),
+        binding("secondary-q", Quit, cx),
+        binding("secondary-=", ZoomIn, cx),
+        binding("secondary-+", ZoomIn, cx),
+        binding("secondary-shift-=", ZoomIn, cx),
+        binding("secondary--", ZoomOut, cx),
+        binding("secondary-0", ResetZoom, cx),
     ]
 }
 
 /// Opens the calculator's window at `bounds` on `display`, on the
-/// calculation open last.
+/// calculation open last. Returns the window's handle; if it can't be
+/// opened, logs why, quits through `cx` and returns `None`.
+///
+/// The frame joins the window before the view is built, so the first frame
+/// knows whether the desktop blurs.
 pub(crate) fn open_window(
     bounds: WindowBounds,
     display: Option<DisplayId>,
@@ -92,11 +136,9 @@ pub(crate) fn open_window(
         ..window_options()
     };
     let opened = gpui::open_window(options, cx, |window, cx| {
-        // Joined now, so the first frame knows whether the desktop blurs.
         frame::connect(window, cx);
         cx.new(|cx| {
-            let mut calculator = Calculator::new(sources, window, cx);
-            calculator.start_rates(cx);
+            let calculator = Calculator::new(sources, window, cx);
             cx.observe_window_bounds(window, |_, window, cx| system::frame_changed(window, cx))
                 .detach();
             calculator
@@ -112,6 +154,8 @@ pub(crate) fn open_window(
     }
 }
 
+/// The calculator window's options: its minimum size and app id, on top of
+/// the platform's. Returns them without bounds or a display.
 fn window_options() -> WindowOptions {
     WindowOptions {
         window_min_size: Some(system::MIN_WINDOW_SIZE),
@@ -160,9 +204,8 @@ fn platform_window_options() -> WindowOptions {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_shortcut_parses() {
-        // `KeyBinding::new` panics on a keystroke it can't parse.
-        assert_eq!(key_bindings().len(), 6);
+    #[gpui::test]
+    fn every_shortcut_parses(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| assert_eq!(key_bindings(cx).len(), 6));
     }
 }

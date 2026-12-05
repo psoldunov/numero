@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::AUTOSTART_OPTION;
 use crate::app::{APP_ID, ICON_NAME};
+use crate::json_file;
 
 /// The entry's place under the XDG config directory.
 fn entry_path() -> Option<PathBuf> {
@@ -124,13 +125,17 @@ fn upgraded(content: &str) -> Option<String> {
     })
 }
 
+/// Replaces the file at `path` with `content`, creating its folder, by
+/// writing a temporary file of its own beside it and renaming that over it.
+///
+/// # Errors
+///
+/// When the folder or file can't be created, written or renamed.
 fn write(path: &Path, content: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension("desktop.tmp");
-    fs::write(&temporary, content)?;
-    fs::rename(&temporary, path)
+    json_file::replace(path, content.as_bytes(), None)
 }
 
 /// The program the entry starts.
@@ -255,10 +260,10 @@ mod tests {
         assert!(!enabled(
             "[Desktop Entry]\nExec=numero\nX-GNOME-Autostart-enabled=false\n"
         ));
-        // Keys of another group don't count.
-        assert!(enabled(
-            "[Desktop Entry]\nExec=numero\n[Desktop Action new]\nHidden=true\n"
-        ));
+        assert!(
+            enabled("[Desktop Entry]\nExec=numero\n[Desktop Action new]\nHidden=true\n"),
+            "keys of another group don't count"
+        );
     }
 
     #[test]
@@ -286,11 +291,25 @@ mod tests {
             None
         );
         assert_eq!(upgraded("[Desktop Entry]\nType=Application\n"), None);
-        // Only the entry's own command counts.
         assert_eq!(
             upgraded("[Desktop Entry]\nType=Application\n[Desktop Action new]\nExec=numero-app\n"),
-            None
+            None,
+            "only the entry's own command counts"
         );
+    }
+
+    #[test]
+    fn writing_the_entry_leaves_what_a_stale_temporary_name_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "keep me").unwrap();
+        symlink(&other, dir.path().join("numero.desktop.tmp")).unwrap();
+        let path = dir.path().join("numero.desktop");
+
+        write(&path, "entry").unwrap();
+
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep me");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "entry");
     }
 
     #[test]

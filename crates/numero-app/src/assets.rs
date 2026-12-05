@@ -38,6 +38,7 @@ pub(crate) enum Glyph {
 }
 
 impl IconNamed for Glyph {
+    /// The asset path of the glyph `self`, as `Icon` asks for it.
     fn path(self) -> SharedString {
         match self {
             Self::Menu => "icons/menu.svg",
@@ -53,6 +54,12 @@ impl IconNamed for Glyph {
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {
+    /// The bytes of the asset at `path`: an extra icon's, else whatever
+    /// gpui-kit's bundle answers.
+    ///
+    /// # Errors
+    ///
+    /// When the bundle fails to load `path`.
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match EXTRA.iter().find(|(extra, _)| *extra == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
@@ -60,6 +67,11 @@ impl AssetSource for Assets {
         }
     }
 
+    /// The paths under the prefix `path`: the bundle's, then the extra icons'.
+    ///
+    /// # Errors
+    ///
+    /// When the bundle fails to list `path`.
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut found = gpui::assets::Assets.list(path)?;
         found.extend(

@@ -4,7 +4,10 @@
 //! footer says so.
 //!
 //! The column is laid out with line 0 at its top and as tall as the
-//! document; `FollowEditorScroll` moves it with the editor.
+//! document; `FollowEditorScroll` moves it with the editor and says which
+//! lines are in view.
+
+use std::ops::Range;
 
 use gpui::{
     ClickEvent, Context, Div, InteractiveElement as _, ParentElement as _, Pixels, SharedString,
@@ -15,13 +18,20 @@ use gpui_component::ActiveTheme as _;
 use crate::calculator::Calculator;
 use crate::document::ResultRow;
 
-/// The column for `calculator`'s current results.
+/// The column for `calculator`'s current results, as tall as the document,
+/// of which only the results of the lines in `visible` are built. A hover
+/// held by a result that isn't built is dropped once this frame is drawn.
 pub(crate) fn column(
     calculator: &Calculator,
+    visible: Range<usize>,
     line_height: Pixels,
     cx: &mut Context<'_, Calculator>,
 ) -> Div {
     let lines = calculator.results.len().max(1);
+    let first = calculator
+        .rows
+        .partition_point(|row| row.line < visible.start);
+    drop_unseen_hover(calculator, &visible, cx);
     div()
         .relative()
         .w_full()
@@ -31,13 +41,43 @@ pub(crate) fn column(
         .text_size(calculator.text_size())
         .line_height(line_height)
         .children(
-            calculator
-                .rows
+            calculator.rows[first..]
                 .iter()
+                .take_while(|row| row.line < visible.end)
                 .map(|row| cell(calculator, row, line_height, cx)),
         )
 }
 
+/// Drops the hover of a result of `calculator` that has no row among the
+/// lines in `visible`: with no element left, nothing else would say the
+/// pointer left it.
+///
+/// # Remarks
+///
+/// Deferred through `cx`, since a change made while the frame is drawn asks
+/// for no new frame.
+fn drop_unseen_hover(
+    calculator: &Calculator,
+    visible: &Range<usize>,
+    cx: &mut Context<'_, Calculator>,
+) {
+    let Some(line) = calculator.hovered_result else {
+        return;
+    };
+    let built = visible.contains(&line)
+        && calculator
+            .rows
+            .binary_search_by_key(&line, |row| row.line)
+            .is_ok();
+    if !built {
+        let this = cx.entity();
+        cx.defer(move |cx| this.update(cx, |this, cx| this.hover_result(line, false, cx)));
+    }
+}
+
+/// The result of `row`, drawn `line_height` tall and level with its line, in
+/// `calculator`'s colours. Returns the element, whose hover and click
+/// listeners are made with `cx`.
 fn cell(
     calculator: &Calculator,
     row: &ResultRow,
@@ -49,6 +89,7 @@ fn cell(
     let label: SharedString = row.display.clone().into();
     div()
         .id(("result", line))
+        .debug_selector(move || format!("result-{line}"))
         .absolute()
         .top(line_height * line as f32)
         .right_0()

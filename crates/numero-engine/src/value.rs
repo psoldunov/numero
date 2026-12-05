@@ -1,6 +1,8 @@
 //! Calculated values and how they read in the result column.
 
-use chrono::{DateTime, Timelike};
+use std::fmt::Write;
+
+use chrono::{DateTime, Locale, NaiveDateTime, Offset, Timelike};
 use chrono_tz::Tz;
 
 use crate::format;
@@ -44,30 +46,40 @@ pub enum Value {
 /// Why a line has no result. `empty` is Numi's empty value (a function
 /// called with the wrong arguments), which starts the grand total over;
 /// any other failure is NaN, which empties it for good (§5 [oracle]).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EvalError {
-    pub message: String,
     pub empty: bool,
 }
 
 pub type Eval<T> = Result<T, EvalError>;
 
-pub fn fail<T>(message: impl Into<String>) -> Eval<T> {
-    Err(EvalError {
-        message: message.into(),
-        empty: false,
-    })
+/// Return a line error that invalidates the grand total.
+///
+/// # Errors
+/// Always returns a non-empty evaluation error.
+pub fn fail<T>() -> Eval<T> {
+    Err(EvalError { empty: false })
 }
 
-pub fn fail_empty<T>(message: impl Into<String>) -> Eval<T> {
-    Err(EvalError {
-        message: message.into(),
-        empty: true,
-    })
+/// Return an empty-value error that resets the grand total.
+///
+/// # Errors
+/// Always returns an empty-value evaluation error.
+pub fn fail_empty<T>() -> Eval<T> {
+    Err(EvalError { empty: true })
+}
+
+impl Moment {
+    /// Return this instant's wall time when it fits Chrono's date range.
+    pub fn local(self) -> Option<NaiveDateTime> {
+        self.at
+            .naive_utc()
+            .checked_add_offset(self.at.offset().fix())
+    }
 }
 
 impl Quantity {
+    /// Create a unitless decimal-format quantity from the given number.
     pub fn plain(n: Num) -> Self {
         Self {
             n,
@@ -76,6 +88,7 @@ impl Quantity {
         }
     }
 
+    /// Create a decimal-format quantity from the given number and unit.
     pub fn with(n: Num, unit: Unit) -> Self {
         Self {
             n,
@@ -84,27 +97,23 @@ impl Quantity {
         }
     }
 
+    /// Replace the number while keeping this quantity's unit and format.
     pub fn map(self, n: Num) -> Self {
         Self { n, ..self }
     }
 }
 
 impl Value {
+    /// Wrap the given number as a unitless value.
     pub fn plain(n: Num) -> Self {
         Value::Q(Quantity::plain(n))
     }
 
-    pub fn number(&self) -> Option<f64> {
-        match self {
-            Value::Q(q) => Some(q.n.to_f64()),
-            Value::Date(_) => None,
-        }
-    }
-
+    /// Format this value using the vocabulary, display settings and current date.
     pub fn display(&self, vocab: &Vocab, config: &Config, ctx: &EvalContext) -> String {
         match self {
             Value::Q(q) => display_quantity(q, vocab, config),
-            Value::Date(m) => display_moment(m, ctx),
+            Value::Date(m) => display_moment(m, ctx, config.date_time),
         }
     }
 }
@@ -122,6 +131,8 @@ fn apply_template(template: &str, number: &str) -> String {
     filled.replace("%%", "%")
 }
 
+/// Render the quantity with its unit and the configured number format.
+/// A negative value keeps its sign even when it rounds to zero (§7 [oracle]).
 fn display_quantity(q: &Quantity, vocab: &Vocab, config: &Config) -> String {
     if let Some(compound) = compound_duration(q, vocab, config) {
         return compound;
@@ -134,8 +145,6 @@ fn display_quantity(q: &Quantity, vocab: &Vocab, config: &Config) -> String {
         Unit::Phys(unit) => apply_template(&vocab.unit_format(unit), &number),
         Unit::Currency(c) => apply_template(&vocab.currency_format(c), &number),
     };
-    // A negative value keeps its sign even when it rounds to zero:
-    // `-0.001` shows `-0` (§7 [oracle]).
     if q.n.is_negative() {
         format!("-{body}")
     } else {
@@ -148,6 +157,8 @@ fn display_quantity(q: &Quantity, vocab: &Vocab, config: &Config) -> String {
 /// `1 yr 1 mon. 5 day`. Zero parts are skipped except the first; every
 /// non-zero part carries the sign (`-1 h -30 min`, `0 h -30 min`). Whole
 /// amounts and seconds print plainly (`1.5 s`).
+/// Round to a microsecond before decomposing to preserve exact seconds
+/// when unit conversion introduced a small rounding difference.
 fn compound_duration(q: &Quantity, vocab: &Vocab, config: &Config) -> Option<String> {
     let Unit::Phys(unit) = q.unit else {
         return None;
@@ -167,8 +178,6 @@ fn compound_duration(q: &Quantity, vocab: &Vocab, config: &Config) -> Option<Str
             .map(|i| vocab.ratio(UnitRef::plain(i), crate::doc::DEFAULT_ENV))
     };
     let sign = if q.n.is_negative() { "-" } else { "" };
-    // Seconds to a millionth first, so `3661 s in h` (1.01694… h) spells
-    // `1 h 1 min 1 s`; a real fraction of a second is dropped.
     let mut remaining = q.n.abs().mul(ratio(DURATION_CHAIN[start])?).round_dp(6);
     let mut parts = Vec::new();
     for (i, id) in DURATION_CHAIN.iter().enumerate().skip(start) {
@@ -188,17 +197,67 @@ fn compound_duration(q: &Quantity, vocab: &Vocab, config: &Config) -> Option<Str
     Some(parts.join(" "))
 }
 
-/// en_US short styles (§8.4 [oracle]): a value at 12:00 shows only its
-/// date (that is how `today` reads), a value on today's local date shows
-/// only the time, and anything else shows both.
-fn display_moment(m: &Moment, ctx: &EvalContext) -> String {
+/// Format the moment with the configured short styles. Noon shows its date,
+/// other times today show their time, and other days show both.
+///
+/// Prefer numeric regional dates. When Chrono only provides a date with words
+/// and no regional short form is listed here, use the ISO date.
+fn display_moment(m: &Moment, ctx: &EvalContext, locale: Option<Locale>) -> String {
+    let date = || {
+        let pattern = match locale {
+            None | Some(Locale::en_US | Locale::en_PH) => "%-m/%-d/%y",
+            Some(Locale::de_DE | Locale::de_DE_euro) => "%d.%m.%y",
+            Some(Locale::ja_JP | Locale::zh_CN | Locale::zh_TW) => "%Y/%-m/%-d",
+            Some(Locale::ko_KR) => "%y. %-m. %-d.",
+            Some(Locale::ar_SA) => "%-d/%-m/%Y",
+            Some(Locale::nb_NO | Locale::nn_NO) => "%d.%m.%Y",
+            Some(_) => "%x",
+        };
+        let mut out = String::new();
+        if write!(
+            out,
+            "{}",
+            m.at.format_localized(pattern, locale.unwrap_or(Locale::en_US))
+        )
+        .is_ok()
+            && out.chars().any(|c| c.is_ascii_digit())
+            && !out.chars().any(char::is_alphabetic)
+        {
+            out
+        } else {
+            m.at.format("%Y-%m-%d").to_string()
+        }
+    };
     if m.at.hour() == 12 && m.at.minute() == 0 {
-        return m.at.format("%-m/%-d/%y").to_string();
+        return date();
     }
-    let today = ctx.now.with_timezone(&ctx.local_tz).date_naive();
-    if m.at.date_naive() == today {
-        m.at.format("%-I:%M %p").to_string()
+    let time = short_time(m, locale);
+    let today = Moment {
+        at: ctx.now.with_timezone(&ctx.local_tz),
+    }
+    .local();
+    if today.is_some_and(|today| m.at.date_naive() == today.date()) {
+        time
     } else {
-        m.at.format("%-m/%-d/%y, %-I:%M %p").to_string()
+        format!("{}, {time}", date())
     }
+}
+
+/// Format the given moment to the minute using the locale's short clock style.
+/// The default and the listed English regions use AM/PM.
+fn short_time(m: &Moment, locale: Option<Locale>) -> String {
+    let pattern = match locale {
+        None
+        | Some(
+            Locale::en_US
+            | Locale::en_PH
+            | Locale::en_AU
+            | Locale::en_CA
+            | Locale::en_IN
+            | Locale::en_NZ,
+        ) => "%-I:%M %p",
+        Some(Locale::fi_FI) => "%H.%M",
+        Some(_) => "%H:%M",
+    };
+    m.at.format(pattern).to_string()
 }

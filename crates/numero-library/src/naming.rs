@@ -17,7 +17,8 @@ const MAX_ATTEMPTS: u32 = 10_000;
 
 /// The name, without `.txt`, a new calculation holding `text` gets: its
 /// first line, less a Markdown heading's `#`s and anything a file name on
-/// some system can't hold, or `Untitled`.
+/// some system can't hold, or `Untitled`. Leading dots hide files and
+/// Windows drops trailing dots, so both are trimmed.
 pub(crate) fn stem_for(text: &str) -> String {
     let line = title(text).unwrap_or_default();
     let line = line.trim_start_matches(|c: char| c == '#' || c.is_whitespace());
@@ -35,7 +36,6 @@ pub(crate) fn stem_for(text: &str) -> String {
         .collect();
     let collapsed = kept.split_whitespace().collect::<Vec<_>>().join(" ");
     let capped: String = collapsed.chars().take(MAX_STEM_CHARS).collect();
-    // No leading dot (hidden) nor trailing one (Windows drops it).
     let tidy = capped.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if tidy.is_empty() {
         UNTITLED.to_owned()
@@ -69,34 +69,54 @@ pub(crate) fn conflict(attempt: u32) -> String {
 pub(crate) struct Taken(HashSet<String>);
 
 impl Taken {
+    /// Collects the supplied `names` for case-insensitive lookup.
     pub(crate) fn new<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
         Self(names.into_iter().map(fold).collect())
     }
 
+    /// Marks the name of `id` as occupied.
     pub(crate) fn insert(&mut self, id: &CalculationId) {
         self.0.insert(id.folded());
     }
 
+    /// Returns whether `name` is already occupied, ignoring case.
     fn contains(&self, name: &str) -> bool {
         self.0.contains(&fold(name))
     }
 }
 
-/// The first name `stem` + `suffix(n)` + `.txt` not in `taken`, for n = 1,
-/// 2, 3…; the stem is shortened when the whole would be too long.
-pub(crate) fn unique(
+/// Tries names built from `stem` and successive values of `suffix` until
+/// `install` succeeds. Records occupied names in `taken` and returns the
+/// selected name and installation result.
+///
+/// # Errors
+/// Returns installation errors other than collisions, or `AlreadyExists` if
+/// every candidate is occupied.
+pub(crate) fn install<T>(
     stem: &str,
-    taken: &Taken,
+    taken: &mut Taken,
     suffix: impl Fn(u32) -> String,
-) -> io::Result<CalculationId> {
+    mut install: impl FnMut(&CalculationId) -> io::Result<T>,
+) -> io::Result<(CalculationId, T)> {
     for attempt in 1..=MAX_ATTEMPTS {
         let suffix = suffix(attempt);
         let budget = MAX_NAME_BYTES.saturating_sub(suffix.len() + EXTENSION.len());
-        let name = format!("{}{suffix}{EXTENSION}", truncate(stem, budget).trim_end());
+        let kept = truncate(stem, budget).trim_end();
+        let kept = if kept.is_empty() { UNTITLED } else { kept };
+        let name = format!("{kept}{suffix}{EXTENSION}");
         if taken.contains(&name) {
             continue;
         }
-        return CalculationId::try_from(name).map_err(io::Error::other);
+        let id = CalculationId::try_from(name).map_err(io::Error::other)?;
+        let result = install(&id);
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken.insert(&id),
+            result => {
+                let value = result?;
+                taken.insert(&id);
+                return Ok((id, value));
+            }
+        }
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,

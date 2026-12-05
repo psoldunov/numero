@@ -18,7 +18,6 @@ impl Calculator {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(row.display.clone()));
-        self.copied = Some(line);
         self.show_notice("Result copied", cx);
     }
 
@@ -41,7 +40,6 @@ impl Calculator {
         self._notice_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_FOR).await;
             let _ = this.update(cx, |this, cx| {
-                this.copied = None;
                 this.notice = None;
                 cx.notify();
             });
@@ -65,11 +63,14 @@ impl Calculator {
         cx.notify();
     }
 
-    /// What the footer says: a notice just after a copy or a command,
-    /// "Click to copy" over a result or the total, else nothing.
+    /// What the footer says: a notice just after a copy or a command, else
+    /// why a long calculation shows no results, else "Click to copy" over a
+    /// result or the total, else nothing.
     pub(crate) fn footer_hint(&self) -> Option<SharedString> {
         if let Some(notice) = &self.notice {
             Some(notice.clone())
+        } else if self.results_paused() {
+            Some("Results paused: calculation too long".into())
         } else if self.hovered_result.is_some() || self.hovered_total {
             Some("Click to copy".into())
         } else {

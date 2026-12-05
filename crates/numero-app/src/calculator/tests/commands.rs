@@ -3,12 +3,13 @@
 use gpui::{Entity, TestAppContext, VisualTestContext, px};
 
 use super::{draw, kept_in, library_in, open, text, type_document, with_view};
-use crate::calculator::exporting::read_text_file;
-use crate::calculator::{Calculator, Sources};
+use crate::calculator::exporting::{FILE_LIMIT, read_text_file};
+use crate::calculator::{Calculator, LIVE_BYTES, Sources};
 use crate::menus::samples::SAMPLES;
 use crate::menus::{CopyAll, DeleteAll, NewCalculation, OpenSample, SurroundWithParentheses};
 use crate::settings::SettingsFile;
 
+/// Returns the clipboard's text, read through `cx`, if it holds any.
 fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
 }
@@ -23,9 +24,14 @@ fn caret_to_line(view: &Entity<Calculator>, line: u32, cx: &mut VisualTestContex
     });
 }
 
-/// Binds the shortcuts and the app-wide handlers, as the app does at start.
+/// Binds the shortcuts and the app-wide handlers, as the app does at start,
+/// and brings the window in front, as one a shortcut reaches is.
 fn with_menus(cx: &mut VisualTestContext) {
-    cx.update(|_, cx| crate::menus::init(cx));
+    cx.update(|window, cx| {
+        crate::menus::init(cx);
+        window.activate_window();
+    });
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -55,8 +61,8 @@ fn copy_result_copies_the_caret_lines_result(cx: &mut TestAppContext) {
 
     assert_eq!(clipboard(cx).as_deref(), Some("5"));
     assert_eq!(
-        view.read_with(cx, |calculator, _| calculator.copied),
-        Some(1)
+        view.read_with(cx, |calculator, _| calculator.notice.clone()),
+        Some("Result copied".into())
     );
 }
 
@@ -74,6 +80,84 @@ fn surround_wraps_the_caret_lines_expression(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn surround_leaves_the_calculation_while_the_search_has_the_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    with_menus(cx);
+    type_document(&view, "1 + 1", cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    cx.dispatch_action(SurroundWithParentheses);
+    cx.run_until_parked();
+
+    assert_eq!(text(&view, cx), "1 + 1");
+}
+
+#[gpui::test]
+fn surround_wraps_only_a_selection_while_results_are_paused(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    with_menus(cx);
+    let long = format!("x = 4 + 5{}", "\n1".repeat(10_000));
+    type_document(&view, &long, cx);
+    caret_to_line(&view, 0, cx);
+
+    cx.dispatch_action(SurroundWithParentheses);
+    cx.run_until_parked();
+
+    assert_eq!(text(&view, cx), long);
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, Some("Results paused: select what to surround".into()));
+
+    let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.select_all(window, cx)));
+    cx.dispatch_action(SurroundWithParentheses);
+    cx.run_until_parked();
+
+    assert_eq!(text(&view, cx), format!("({long})"));
+}
+
+#[gpui::test]
+fn copying_a_paused_calculation_claims_no_results(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    let long = "1\n".repeat(10_000);
+    type_document(&view, &long, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".to_owned()));
+
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator.copy_results_only(cx)
+    });
+
+    assert_eq!(clipboard(cx).as_deref(), Some("kept"));
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, Some("Results paused: nothing copied".into()));
+
+    with_view(&view, cx, |calculator, _, cx| calculator.copy_all(cx));
+
+    assert_eq!(clipboard(cx), Some(long));
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, Some("Copied without results".into()));
+}
+
+#[gpui::test]
+fn one_very_large_line_pauses_the_results_too(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    let long = "a".repeat(LIVE_BYTES + 1);
+
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.open_new_with(&long, window, cx);
+    });
+
+    view.read_with(cx, |calculator, _| {
+        assert!(calculator.results.is_empty());
+        assert_eq!(
+            calculator.footer_hint(),
+            Some("Results paused: calculation too long".into())
+        );
+    });
+}
+
+#[gpui::test]
 fn delete_all_empties_the_calculation(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, Sources::default());
     with_menus(cx);
@@ -87,6 +171,21 @@ fn delete_all_empties_the_calculation(cx: &mut TestAppContext) {
         assert!(calculator.rows.is_empty());
         assert_eq!(calculator.grand_total, None);
     });
+}
+
+#[gpui::test]
+fn delete_all_acts_only_while_the_editor_has_the_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    with_menus(cx);
+    type_document(&view, "keep", cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    cx.dispatch_action(DeleteAll);
+    cx.run_until_parked();
+
+    assert_eq!(text(&view, cx), "keep");
 }
 
 #[gpui::test]
@@ -117,7 +216,7 @@ fn importing_a_text_file_makes_a_new_calculation(cx: &mut TestAppContext) {
     std::fs::write(&file, "# Budget\r\n1200 + 300").unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));
 
-    let imported = read_text_file(&file).unwrap();
+    let imported = read_text_file(&file, FILE_LIMIT).unwrap();
     with_view(&view, cx, |calculator, window, cx| {
         calculator.open_new_with(&imported, window, cx);
     });
@@ -137,10 +236,39 @@ fn import_refuses_what_isnt_text() {
     let file = dir.path().join("picture.png");
     std::fs::write(&file, [0x89, b'P', b'N', b'G', 0, 0xff]).unwrap();
     assert!(
-        read_text_file(&file)
+        read_text_file(&file, FILE_LIMIT)
             .unwrap_err()
             .contains("isn't a text file")
     );
+}
+
+#[test]
+fn only_a_regular_file_within_the_limit_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sum.txt");
+    std::fs::write(&file, "1 + 1").unwrap();
+    assert_eq!(read_text_file(&file, 5).unwrap(), "1 + 1");
+    assert!(read_text_file(&dir.path().join("missing"), 5).is_err());
+    assert!(read_text_file(&file, 4).unwrap_err().contains("too large"));
+
+    let pipe = dir.path().join("pipe.txt");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    for path in [
+        pipe.as_path(),
+        dir.path(),
+        std::path::Path::new("/dev/zero"),
+    ] {
+        assert!(
+            read_text_file(path, 5)
+                .unwrap_err()
+                .contains("isn't a file"),
+            "{path:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -186,4 +314,26 @@ fn a_dragged_result_pane_keeps_its_width(cx: &mut TestAppContext) {
         SettingsFile::in_dir(dir.path()).load().result_pane_width,
         250.
     );
+}
+
+#[gpui::test]
+fn a_very_long_calculation_pauses_its_results_and_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    let long = "1\n".repeat(10_000);
+
+    type_document(&view, &long, cx);
+
+    view.read_with(cx, |calculator, cx| {
+        assert_eq!(calculator.text(cx), long, "the text stays");
+        assert!(calculator.results.is_empty() && calculator.rows.is_empty());
+        let hint = calculator.footer_hint().expect("the footer says why");
+        assert!(hint.contains("paused"), "{hint}");
+    });
+
+    type_document(&view, "1 + 1", cx);
+
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.rows[0].display, "2");
+        assert_eq!(calculator.footer_hint(), None);
+    });
 }

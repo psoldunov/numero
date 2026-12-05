@@ -37,6 +37,7 @@ mod zones;
 
 pub use engine::{Engine, Evaluation};
 pub use ext::{ExtensionError, FunctionSpec, ScriptFunction, ScriptValue, UnitSpec};
+pub use locales::{date_time_locale, locale_for_language, number_separators};
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -52,6 +53,8 @@ pub struct Config {
     pub decimal_separator: char,
     /// Separator between groups of three integer digits, if any.
     pub grouping_separator: Option<char>,
+    /// Regional date and time formats. None keeps the original US output.
+    pub date_time: Option<chrono::Locale>,
     /// CSS pixels per inch, for `px`/`pt` conversions (`ppi` variable).
     pub ppi: f64,
     /// CSS pixels per `em` (`em` variable).
@@ -59,11 +62,13 @@ pub struct Config {
 }
 
 impl Default for Config {
+    /// Returns default number formatting and CSS conversion settings.
     fn default() -> Self {
         Self {
             precision: 2,
             decimal_separator: '.',
             grouping_separator: Some(','),
+            date_time: None,
             ppi: 96.0,
             em_px: 16.0,
         }
@@ -140,24 +145,19 @@ pub struct LineResult {
     pub kind: LineKind,
     /// Text for the result column, e.g. `12.7 cm`, `$ 9.00`, `14:05 CET`.
     pub display: Option<String>,
-    /// The bare number behind `display`, for copying, if the result has one.
-    pub number: Option<f64>,
     /// Highlight spans over the line's own bytes, in order, non-overlapping.
     pub spans: Vec<Span>,
 }
 
-/// The system's IANA zone, or UTC when it cannot be read.
+/// The IANA zone from `TZ` or the system, with UTC as a fallback.
 pub fn local_timezone() -> chrono_tz::Tz {
     std::env::var("TZ")
         .ok()
-        .and_then(|name| name.parse().ok())
-        .or_else(|| {
-            std::fs::read_link("/etc/localtime").ok().and_then(|path| {
-                let path = path.to_string_lossy().into_owned();
-                path.split("zoneinfo/")
-                    .nth(1)
-                    .and_then(|name| name.parse().ok())
-            })
+        .and_then(|name| {
+            let name = name.trim_start_matches(':');
+            let name = name.split_once("zoneinfo/").map_or(name, |(_, zone)| zone);
+            name.parse().ok()
         })
+        .or_else(|| iana_time_zone::get_timezone().ok()?.parse().ok())
         .unwrap_or(chrono_tz::UTC)
 }

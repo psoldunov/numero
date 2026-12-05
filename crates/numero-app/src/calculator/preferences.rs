@@ -5,6 +5,8 @@
 //! nothing here needs the calculator's: what does (the theme) runs once
 //! the change is over, in the calculator's window.
 
+use std::io;
+
 use gpui::{Context, Window};
 use gpui_component::{Theme, ThemeMode};
 
@@ -34,12 +36,15 @@ impl Zoom {
 }
 
 impl Calculator {
+    /// Applies `zoom` to the text size and saves the settings through `cx`.
     pub(crate) fn zoom(&mut self, zoom: Zoom, cx: &mut Context<'_, Self>) {
         self.update_settings(|settings| settings.zoom = zoom.apply(settings.zoom), cx);
     }
 
-    /// Changes the settings, keeps them in range, applies them and saves
-    /// them, then tells the rest of the app.
+    /// Changes the settings, keeps them in range, saves and applies them.
+    /// `change` edits a copy of the settings; `cx` is the calculator's
+    /// context. A change that leaves them equal does nothing. A failed save
+    /// is logged and said in the footer; the change still applies.
     pub(crate) fn update_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
@@ -51,31 +56,51 @@ impl Calculator {
         if next == self.settings {
             return;
         }
-        let old = std::mem::replace(&mut self.settings, next);
-        if let Some(file) = &self.settings_file
-            && let Err(error) = file.save(&self.settings)
-        {
+        if let Err(error) = self.save_settings(&next) {
             tracing::error!(%error, "couldn't save the settings");
+            self.show_notice("Couldn't save the settings", cx);
         }
+        self.apply_settings(next, cx);
+    }
+
+    /// Writes `settings` to the settings file, if they are kept.
+    ///
+    /// # Errors
+    ///
+    /// When the file or its folder can't be written.
+    pub(super) fn save_settings(&self, settings: &Settings) -> io::Result<()> {
+        self.settings_file
+            .as_ref()
+            .map_or(Ok(()), |file| file.save(settings))
+    }
+
+    /// Takes `next` as the settings, applies them and tells the rest of the
+    /// app.
+    ///
+    /// # Remarks
+    ///
+    /// The rest of the app is told after the change is over, so the system's
+    /// side may reach the window this change came from.
+    pub(super) fn apply_settings(&mut self, next: Settings, cx: &mut Context<'_, Self>) {
+        let old = std::mem::replace(&mut self.settings, next);
         self.engine.set_config(self.settings.config());
         if old.appearance != self.settings.appearance {
             self.in_window(cx, Self::apply_appearance);
         }
         let new = self.settings.clone();
-        // After the change is over, so the system's side may reach the
-        // window this change came from.
-        cx.defer(move |cx| crate::system::settings_changed(&old, &new, cx));
+        cx.defer(move |cx| crate::system::settings_changed(&new, cx));
         self.evaluate(cx);
     }
 
-    /// Puts the theme in the chosen mode, or the desktop's.
+    /// Puts the theme of `window` in the chosen mode, or the desktop's, then
+    /// has the calculator follow it through `cx`. Every window is refreshed,
+    /// since the Preferences window draws with the theme too.
     pub(super) fn apply_appearance(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.settings.appearance {
             Appearance::System => Theme::sync_system_appearance(Some(window), cx),
             Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
             Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
         }
-        // The Preferences window draws with the theme too.
         cx.refresh_windows();
         self.follow_theme(cx);
     }

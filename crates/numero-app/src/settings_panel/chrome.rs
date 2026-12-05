@@ -21,6 +21,8 @@ const WIDTH: f32 = 480.;
 const HEIGHT: f32 = 640.;
 const BAR_HEIGHT: f32 = 44.;
 
+/// The Preferences window's options: centred on screen as `cx` sees it,
+/// with a transparent background and the app's own title bar drag.
 pub(super) fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -38,6 +40,8 @@ pub(super) fn window_options(cx: &App) -> WindowOptions {
     }
 }
 
+/// A transparent AppKit title bar, the traffic lights centred in the
+/// app's bar.
 #[cfg(target_os = "macos")]
 fn titlebar_options() -> TitlebarOptions {
     TitlebarOptions {
@@ -47,6 +51,7 @@ fn titlebar_options() -> TitlebarOptions {
     }
 }
 
+/// The window's title, with the platform's defaults for the rest.
 #[cfg(not(target_os = "macos"))]
 fn titlebar_options() -> TitlebarOptions {
     TitlebarOptions {
@@ -55,11 +60,13 @@ fn titlebar_options() -> TitlebarOptions {
     }
 }
 
+/// `None`: AppKit keeps its own decorations.
 #[cfg(target_os = "macos")]
 const fn decorations() -> Option<gpui::WindowDecorations> {
     None
 }
 
+/// Client decorations: the app draws the frame and title bar.
 #[cfg(not(target_os = "macos"))]
 const fn decorations() -> Option<gpui::WindowDecorations> {
     Some(gpui::WindowDecorations::Client)

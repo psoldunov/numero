@@ -2,7 +2,8 @@
 //! folder iCloud Drive, Syncthing or Dropbox syncs. "Choose…" picks
 //! another, "Reset to default" goes back to the one under the data
 //! directory. Nothing is moved unless the user asks: when the new folder
-//! is empty and the old one isn't, a button offers to move them there.
+//! is empty and the old one isn't, a button offers to move them there, and
+//! stays until all of them have moved.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, IntoElement, ParentElement as _, PathPromptOptions, Styled as _, px};
@@ -51,10 +52,7 @@ impl Preferences {
             v_flex()
                 .gap_2()
                 .child(hint(
-                    format!(
-                        "This folder has no calculations yet. Yours are still in {}.",
-                        old.display()
-                    ),
+                    format!("There are still calculations in {}.", old.display()),
                     look.ink,
                 ))
                 .child(
@@ -107,6 +105,8 @@ impl Preferences {
         .detach();
     }
 
+    /// Has the calculator keep calculations in `folder` (`None` for the default),
+    /// keeps its error to show, and redraws through `cx`.
     fn set_folder(&mut self, folder: Option<std::path::PathBuf>, cx: &mut Context<'_, Self>) {
         self.folder_status = None;
         let changed = self.calculator.update(cx, |calculator, cx| {
@@ -118,6 +118,8 @@ impl Preferences {
         cx.notify();
     }
 
+    /// Has the calculator move the calculations into the chosen folder, keeps the
+    /// count moved or the error to show, and redraws through `cx`.
     fn move_calculations(&mut self, cx: &mut Context<'_, Self>) {
         let moved = self
             .calculator

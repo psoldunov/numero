@@ -5,17 +5,19 @@ mod edit;
 mod relocate;
 mod rescan;
 
+pub use rescan::{Scan, scan};
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::Entry;
 use crate::files;
 use crate::id::CalculationId;
 use crate::migrate;
 use crate::state;
-use crate::{Entry, default_folder, state_dir, title};
 
 /// The calculations in one folder.
 ///
@@ -26,6 +28,8 @@ use crate::{Entry, default_folder, state_dir, title};
 pub struct Library {
     folder: PathBuf,
     state_dir: PathBuf,
+    /// An instance opened with unreadable metadata cannot safely replace its saved order.
+    state_readable: bool,
     /// The folder's key in the metadata file.
     key: String,
     /// Newest first.
@@ -33,11 +37,14 @@ pub struct Library {
     last_open: Option<CalculationId>,
     /// The text last read from or written to each file.
     known: HashMap<CalculationId, String>,
+    /// The last successfully read file stamp for each calculation.
+    stamps: HashMap<CalculationId, files::Stamp>,
     /// The text on disk last reported as modified, so it's reported once.
     reported: HashMap<CalculationId, String>,
 }
 
 impl fmt::Debug for Library {
+    /// Writes the library paths and list state to the formatter.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Library")
@@ -50,69 +57,83 @@ impl fmt::Debug for Library {
 }
 
 impl Library {
-    /// The library in `folder`, keeping its order in `state_dir`. Creates
-    /// the folder, converts a legacy layout found in it once, and squares
-    /// the order with the files.
+    /// Opens the library in `folder` with its metadata in `state_dir`.
+    /// Creates a new library's folder, converts any legacy files, and
+    /// reconciles the saved order with the files when the folder can be listed.
     pub fn open(folder: &Path, state_dir: &Path) -> Self {
-        if let Err(error) = fs::create_dir_all(folder) {
-            tracing::error!(%error, folder = %folder.display(), "couldn't create the calculations folder");
-        }
         let key = state::key(folder);
         let stored = state::load(state_dir, &key);
+        let is_new = matches!(&stored, Ok(None));
+        let state_readable = stored.is_ok();
+        if is_new && let Err(error) = fs::create_dir_all(folder) {
+            tracing::error!(%error, folder = %folder.display(), "couldn't create the calculations folder");
+        }
+        let stored = stored.ok().flatten().unwrap_or_default();
         let mut library = Self {
             folder: folder.to_owned(),
             state_dir: state_dir.to_owned(),
+            state_readable,
             key,
             order: stored.order,
             last_open: stored.last_open,
             known: HashMap::new(),
             reported: HashMap::new(),
+            stamps: HashMap::new(),
         };
         let migrated = migrate::run(folder, state_dir);
         if let Some(migrated) = &migrated {
             library.adopt(migrated);
         }
-        let (added, removed) = library.reconcile();
-        if migrated.is_some() || !added.is_empty() || !removed.is_empty() {
-            library.persist();
+        match files::calculations(folder) {
+            Ok(on_disk) => {
+                let (added, removed) = library.reconcile(on_disk);
+                if is_new || migrated.is_some() || !added.is_empty() || !removed.is_empty() {
+                    library.persist();
+                }
+                library.remember_all();
+            }
+            Err(error) => {
+                tracing::warn!(%error, folder = %folder.display(), "couldn't list the calculations")
+            }
         }
-        library.remember_all();
         library
     }
 
-    /// The library in `folder`, or in [`default_folder`] when `None`, with
-    /// its order under [`state_dir`]. `None` when the platform has no data
-    /// directory.
-    pub fn from_env(folder: Option<&Path>) -> Option<Self> {
-        let state = state_dir()?;
-        let folder = match folder {
-            Some(folder) => folder.to_owned(),
-            None => default_folder()?,
-        };
-        Some(Self::open(&folder, &state))
-    }
-
+    /// Returns the folder that holds the library files.
     pub fn folder(&self) -> &Path {
         &self.folder
     }
 
-    /// The calculation to open at start, and its text: the one open last,
-    /// else the newest, else a new one holding `welcome`.
+    /// Returns the calculation to open at start and its text. Tries the last
+    /// open calculation if it is still listed, then the newest readable one.
+    /// An empty library gets a calculation holding `welcome`.
+    ///
+    /// # Errors
+    /// Returns the last read error if all listed files are unreadable, or the
+    /// write error if a welcome calculation cannot be created.
     pub fn open_last(&mut self, welcome: &str) -> io::Result<(CalculationId, String)> {
         let candidates: Vec<CalculationId> = self
             .last_open
             .iter()
-            .chain(self.order.iter())
+            .filter(|id| self.order.contains(id))
+            .chain(&self.order)
             .cloned()
             .collect();
+        let mut last_error = None;
         for id in candidates {
             match self.load(&id) {
                 Ok(text) => {
                     self.set_last_open(&id);
                     return Ok((id, text));
                 }
-                Err(error) => tracing::error!(%error, %id, "couldn't read a calculation"),
+                Err(error) => {
+                    tracing::error!(%error, %id, "couldn't read a calculation");
+                    last_error = Some(error);
+                }
             }
+        }
+        if let Some(error) = last_error {
+            return Err(error);
         }
         let id = self.create(welcome)?;
         Ok((id, welcome.to_owned()))
@@ -121,7 +142,11 @@ impl Library {
     /// Remembers `id` as the open calculation, for the next start.
     pub fn set_last_open(&mut self, id: &CalculationId) {
         if self.last_open.as_ref() != Some(id) {
-            self.last_open = Some(id.clone());
+            if let Some(previous) = self.last_open.replace(id.clone())
+                && !self.order.contains(&previous)
+            {
+                self.forget(&previous);
+            }
             self.persist();
         }
     }
@@ -132,18 +157,29 @@ impl Library {
         self.order
             .iter()
             .filter_map(|id| {
-                let text = files::read(&self.folder, id)
+                self.entry(id)
                     .inspect_err(|error| tracing::warn!(%error, %id, "couldn't read a calculation"))
-                    .ok()?;
-                Some(Entry {
-                    id: id.clone(),
-                    title: title(&text),
-                    text,
-                })
+                    .ok()
             })
             .collect()
     }
 
+    /// The calculation `id` as the list shows it, read from disk. Unlike
+    /// [`Library::load`] it leaves what the library knows of the file alone.
+    ///
+    /// # Errors
+    /// Returns an error when the calculation is missing or cannot be read as UTF-8.
+    pub fn entry(&self, id: &CalculationId) -> io::Result<Entry> {
+        let (text, _) = files::read(&self.folder.join(id.as_str()))?;
+        Ok(Entry::new(id.clone(), text))
+    }
+
+    /// Returns the calculation IDs in list order, newest first.
+    pub fn ids(&self) -> &[CalculationId] {
+        &self.order
+    }
+
+    /// Returns whether the list contains no calculations.
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
@@ -170,9 +206,11 @@ impl Library {
 
     /// Squares the order with the folder: drops names whose file is gone
     /// (and repeats), and puts files it doesn't list on top, newest first.
-    /// Returns what it added and removed.
-    fn reconcile(&mut self) -> (Vec<CalculationId>, Vec<CalculationId>) {
-        let mut on_disk = files::calculations(&self.folder);
+    /// Uses the successful listing and returns what it added and removed.
+    fn reconcile(
+        &mut self,
+        mut on_disk: Vec<files::OnDisk>,
+    ) -> (Vec<CalculationId>, Vec<CalculationId>) {
         let present: HashSet<CalculationId> = on_disk.iter().map(|file| file.id.clone()).collect();
         let mut seen = HashSet::new();
         let (kept, removed): (Vec<CalculationId>, Vec<CalculationId>) = self
@@ -183,28 +221,23 @@ impl Library {
             .partition(|id| present.contains(id));
         on_disk.retain(|file| !seen.contains(&file.id));
         on_disk.sort_by(|a, b| {
-            b.modified
-                .cmp(&a.modified)
+            b.stamp
+                .map(|stamp| stamp.modified)
+                .cmp(&a.stamp.map(|stamp| stamp.modified))
                 .then_with(|| a.id.as_str().cmp(b.id.as_str()))
         });
         let added: Vec<CalculationId> = on_disk.into_iter().map(|file| file.id).collect();
         self.order = added.iter().cloned().chain(kept).collect();
-        if self
-            .last_open
-            .as_ref()
-            .is_some_and(|last| !present.contains(last))
-        {
-            self.last_open = None;
-        }
         (added, removed)
     }
 
     /// Reads every listed file into what the library knows.
     fn remember_all(&mut self) {
         for id in &self.order {
-            match files::read(&self.folder, id) {
-                Ok(text) => {
+            match files::read(&self.folder.join(id.as_str())) {
+                Ok((text, stamp)) => {
                     self.known.insert(id.clone(), text);
+                    self.stamps.extend(stamp.map(|value| (id.clone(), value)));
                 }
                 Err(error) => tracing::warn!(%error, %id, "couldn't read a calculation"),
             }
@@ -212,17 +245,25 @@ impl Library {
     }
 
     /// Records `text` as what the library knows of `id`.
-    fn remember(&mut self, id: &CalculationId, text: String) {
+    fn remember(&mut self, id: &CalculationId, text: String, stamp: Option<files::Stamp>) {
+        self.stamps.remove(id);
+        self.stamps.extend(stamp.map(|value| (id.clone(), value)));
         self.reported.remove(id);
         self.known.insert(id.clone(), text);
     }
 
+    /// Discards the saved baseline, stamp and last report for the ID.
     fn forget(&mut self, id: &CalculationId) {
+        self.stamps.remove(id);
         self.known.remove(id);
         self.reported.remove(id);
     }
 
+    /// Saves the current list order and last-open ID if the library could read its state on opening.
     fn persist(&self) {
+        if !self.state_readable {
+            return;
+        }
         let folder = state::Folder {
             order: self.order.clone(),
             last_open: self.last_open.clone(),

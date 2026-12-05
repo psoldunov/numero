@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -53,21 +53,49 @@ pub(crate) struct Folder {
     pub last_open: Option<CalculationId>,
 }
 
-/// The key `folder` goes by: its absolute path, links resolved when it
-/// exists.
+/// Returns the absolute key for `folder`, resolving a dangling folder link
+/// and existing ancestors so an unavailable folder can still match saved metadata.
 pub(crate) fn key(folder: &Path) -> String {
     fs::canonicalize(folder)
-        .or_else(|_| std::path::absolute(folder))
-        .unwrap_or_else(|_| folder.to_owned())
+        .ok()
+        .or_else(|| {
+            let absolute = std::path::absolute(folder).ok()?;
+            let path = absolute
+                .ancestors()
+                .find_map(|ancestor| {
+                    let target = fs::read_link(ancestor).ok()?;
+                    let suffix = absolute.strip_prefix(ancestor).ok()?;
+                    let target = ancestor.parent()?.join(target);
+                    Some(if suffix.as_os_str().is_empty() {
+                        target
+                    } else {
+                        target.join(suffix)
+                    })
+                })
+                .unwrap_or(absolute);
+            path.ancestors()
+                .find_map(|ancestor| {
+                    let resolved = fs::canonicalize(ancestor).ok()?;
+                    let suffix = path.strip_prefix(ancestor).ok()?;
+                    Some(if suffix.as_os_str().is_empty() {
+                        resolved
+                    } else {
+                        resolved.join(suffix)
+                    })
+                })
+                .or(Some(path))
+        })
+        .unwrap_or_else(|| folder.to_owned())
         .to_string_lossy()
         .into_owned()
 }
 
-pub(crate) fn load(state_dir: &Path, key: &str) -> Folder {
-    let Some(stored) = read(state_dir).folders.remove(key) else {
-        return Folder::default();
-    };
-    Folder {
+/// Returns the saved metadata for the folder `key` in `state_dir`, if any.
+///
+/// # Errors
+/// Returns an error if existing metadata cannot be read or decoded.
+pub(crate) fn load(state_dir: &Path, key: &str) -> io::Result<Option<Folder>> {
+    Ok(read(state_dir)?.folders.remove(key).map(|stored| Folder {
         order: stored
             .order
             .into_iter()
@@ -76,9 +104,10 @@ pub(crate) fn load(state_dir: &Path, key: &str) -> Folder {
         last_open: stored
             .last_open
             .and_then(|name| CalculationId::try_from(name).ok()),
-    }
+    }))
 }
 
+/// Saves the folder metadata under its key in the state directory.
 pub(crate) fn store(state_dir: &Path, key: &str, folder: &Folder) {
     let stored = FolderState {
         order: folder
@@ -100,8 +129,11 @@ pub(crate) fn forget(state_dir: &Path, key: &str) {
     });
 }
 
+/// Applies `change` to readable metadata in `state_dir` and logs errors.
 fn update(state_dir: &Path, change: impl FnOnce(&mut StateFile)) {
-    let mut file = read(state_dir);
+    let Ok(mut file) = read(state_dir) else {
+        return;
+    };
     change(&mut file);
     file.version = VERSION;
     if let Err(error) = write(state_dir, &file) {
@@ -109,30 +141,46 @@ fn update(state_dir: &Path, change: impl FnOnce(&mut StateFile)) {
     }
 }
 
+/// Returns the metadata file path within the state directory.
 fn path(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE)
 }
 
-fn read(state_dir: &Path) -> StateFile {
+/// Reads the metadata in `state_dir` or returns empty metadata for a missing file.
+///
+/// # Errors
+/// Logs and returns other filesystem errors and invalid JSON.
+fn read(state_dir: &Path) -> io::Result<StateFile> {
     let path = path(state_dir);
     match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            tracing::error!(%error, path = %path.display(), "the order of calculations is unreadable; starting over");
-            StateFile::default()
-        }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => StateFile::default(),
-        Err(error) => {
-            tracing::error!(%error, path = %path.display(), "couldn't read the order of calculations");
-            StateFile::default()
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::from),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && path
+                    .symlink_metadata()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(StateFile::default())
         }
+        Err(error) => Err(error),
     }
+    .inspect_err(|error| {
+        tracing::error!(%error, path = %path.display(), "couldn't read the order of calculations");
+    })
 }
 
+/// Serializes `file` through a unique sibling temporary file and atomically
+/// installs it in `state_dir`.
+///
+/// # Errors
+/// Returns an error if serialization, writing or renaming fails.
 fn write(state_dir: &Path, file: &StateFile) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(file).map_err(io::Error::other)?;
     fs::create_dir_all(state_dir)?;
-    let path = path(state_dir);
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, json)?;
-    fs::rename(&temporary, &path)
+    let mut temporary = tempfile::NamedTempFile::new_in(state_dir)?;
+    temporary.write_all(&json)?;
+    temporary
+        .persist(path(state_dir))
+        .map_err(|error| error.error)?;
+    Ok(())
 }

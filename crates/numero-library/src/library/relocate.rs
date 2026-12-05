@@ -1,5 +1,6 @@
 //! Moving every calculation to another folder.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -12,11 +13,12 @@ use crate::state;
 
 impl Library {
     /// Moves every calculation into `target` (created if need be) and
-    /// returns the library there. Names already used in `target` are never
-    /// overwritten: a clash gets `Name 2.txt`. The moved calculations go on
+    /// returns the library there. A clash in `target` gets a numbered name
+    /// such as `Name 2.txt`. The moved calculations go on
     /// top of any already there, in their order, and the one open last
     /// stays open.
     ///
+    /// # Errors
     /// On an error part way, what moved stays moved and is listed in
     /// `target`, the rest stays put, and the error is returned; open either
     /// folder again to carry on.
@@ -44,10 +46,7 @@ impl Library {
             destination.last_open = arrived.last_open.clone();
         }
         for (old, new) in &moved {
-            if let Some(text) = self.known.get(old) {
-                destination.remember(new, text.clone());
-            }
-            self.forget(old);
+            destination.remember_move(&mut self, old, new);
         }
         destination.persist();
         self.leave(&moved);
@@ -55,6 +54,27 @@ impl Library {
         match failure {
             Some(error) => Err(error),
             None => Ok(destination),
+        }
+    }
+
+    /// Transfers the save baseline and last report for `old` in `source` to
+    /// `new`. Keeps the old stamp until a destination read confirms the
+    /// moved text, so an edit during the move still triggers a rescan.
+    fn remember_move(&mut self, source: &mut Self, old: &CalculationId, new: &CalculationId) {
+        let reported = source.reported.remove(old);
+        let source_stamp = source.stamps.remove(old);
+        if let Some(text) = source.known.remove(old) {
+            let expected = reported.as_ref().unwrap_or(&text);
+            let stamp = source_stamp.and_then(|previous| {
+                files::read(&self.folder.join(new.as_str()))
+                    .ok()
+                    .filter(|(on_disk, _)| on_disk == expected)
+                    .map_or(Some(previous), |(_, stamp)| stamp)
+            });
+            self.remember(new, text, stamp);
+        }
+        if let Some(reported) = reported {
+            self.reported.insert(new.clone(), reported);
         }
     }
 
@@ -68,15 +88,11 @@ impl Library {
         let mut taken = destination.taken();
         let mut moved = Vec::new();
         for id in &self.order {
-            let new = match naming::unique(id.stem(), &taken, naming::numbered) {
-                Ok(new) => new,
-                Err(error) => return (moved, Some(error)),
-            };
-            match files::move_file(&self.folder.join(id.as_str()), &target.join(new.as_str())) {
-                Ok(()) => {
-                    taken.insert(&new);
-                    moved.push((id.clone(), new));
-                }
+            let source = self.folder.join(id.as_str());
+            match naming::install(id.stem(), &mut taken, naming::numbered, |new| {
+                files::move_file(&source, &target.join(new.as_str()))
+            }) {
+                Ok((new, ())) => moved.push((id.clone(), new)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     tracing::warn!(%id, "a calculation vanished before it could move");
                 }
@@ -89,11 +105,11 @@ impl Library {
         (moved, None)
     }
 
-    /// Drops the moved calculations from this folder's metadata, and the
-    /// folder's entry altogether once nothing is left in it.
+    /// Drops `moved` calculations from the source library and its local metadata,
+    /// removing the folder's metadata entry once it is empty.
     fn leave(&mut self, moved: &[(CalculationId, CalculationId)]) {
-        self.order
-            .retain(|id| !moved.iter().any(|(old, _)| old == id));
+        let moved: HashSet<_> = moved.iter().map(|(old, _)| old).collect();
+        self.order.retain(|id| !moved.contains(id));
         if self
             .last_open
             .as_ref()
@@ -101,10 +117,32 @@ impl Library {
         {
             self.last_open = None;
         }
-        if self.order.is_empty() {
+        if self.order.is_empty() && self.state_readable {
             state::forget(&self.state_dir, &self.key);
         } else {
             self.persist();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_destination_edit_during_relocation_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let mut source = Library::open(&root.path().join("source"), &state);
+        let id = source.create("Rent").unwrap();
+        let mut destination = Library::open(&root.path().join("target"), &state);
+        let path = destination.folder().join(id.as_str());
+        files::move_file(&source.folder().join(id.as_str()), &path).unwrap();
+        destination.order.push(id.clone());
+        fs::write(&path, "edited after move").unwrap();
+
+        destination.remember_move(&mut source, &id, &id);
+
+        assert_eq!(destination.rescan().modified, [id]);
     }
 }

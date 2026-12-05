@@ -38,6 +38,8 @@ pub enum Sym {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Num(Num, NumFmt),
+    /// A radix or decimal literal outside the supported numeric range.
+    InvalidNumber,
     /// A clock time such as `14:30` or `2:30:15`; `padded` when the hour
     /// was written with a leading zero (`09:30`), which rules out PM.
     Time {
@@ -67,14 +69,21 @@ pub struct Token {
     pub span: Range<usize>,
 }
 
-/// How numbers are written: which character is the decimal point.
+/// The decimal separator and any additional locale grouping character.
 #[derive(Debug, Clone, Copy)]
 pub struct NumberStyle {
     pub decimal: char,
+    pub grouping: Option<char>,
 }
 
-/// Tokenize `line[start..]`; spans index into `line`. `vars` holds the
-/// assigned variable names, lower-cased with single spaces.
+/// Tokenize the line from byte offset `start`, preserving spans into the
+/// original line. The vocabulary supplies known phrases, the number style
+/// sets the decimal and grouping separators, and `vars` contains normalized
+/// variable names.
+///
+/// # Panics
+///
+/// Panics if `start` is outside the line or splits a UTF-8 character.
 pub fn lex(
     line: &str,
     start: usize,
@@ -104,6 +113,7 @@ struct Lexer<'a> {
 }
 
 impl Lexer<'_> {
+    /// Tokenize the remaining input into this lexer's token buffer.
     fn run(&mut self) {
         while let Some(c) = self.peek() {
             if c.is_whitespace() {
@@ -126,14 +136,17 @@ impl Lexer<'_> {
         }
     }
 
+    /// Borrow the unconsumed portion of this lexer's input.
     fn rest(&self) -> &str {
         &self.line[self.i..]
     }
 
+    /// Return the next input character without advancing.
     fn peek(&self) -> Option<char> {
         self.rest().chars().next()
     }
 
+    /// Append a token spanning the cursor up to byte `end`, then advance the cursor.
     fn push(&mut self, tok: Tok, end: usize) {
         self.tokens.push(Token {
             tok,
@@ -142,29 +155,40 @@ impl Lexer<'_> {
         self.i = end;
     }
 
+    /// Borrow the most recently emitted token's value, if one exists.
     fn prev(&self) -> Option<&Tok> {
         self.tokens.last().map(|t| &t.tok)
     }
 
+    /// Whether the cursor follows a digit, a non-word character, or the start of the line.
     fn at_word_boundary(&self) -> bool {
         let prev_char = self.line[..self.i].chars().next_back();
         prev_char.is_none_or(|p| !is_word_char(p) || p.is_ascii_digit())
     }
 
+    /// Consume a clock time or numeric literal, retaining out-of-range literals
+    /// as invalid numbers, and return whether the cursor advanced.
     fn number(&mut self) -> bool {
         let rest = self.rest();
-        let bytes = rest.as_bytes();
-        let starts_number = bytes.first().is_some_and(u8::is_ascii_digit)
-            || (bytes.first() == Some(&b'.') && bytes.get(1).is_some_and(u8::is_ascii_digit));
-        if !starts_number {
+        if !starts_number(rest, self.style.decimal) {
             return false;
         }
         if let Some((tok, len)) = clock_time(rest) {
             self.push(tok, self.i + len);
-        } else if let Some((num, fmt, len)) = radix_literal(rest) {
-            self.push(Tok::Num(num, fmt), self.i + len);
+        } else if let Some((tok, len)) = radix_literal(rest) {
+            self.push(tok, self.i + len);
         } else {
-            let (text, len, scientific) = decimal_literal(rest, self.style.decimal);
+            let (text, len, scientific) = decimal_literal(rest, self.style, |suffix| {
+                self.vocab
+                    .trie
+                    .longest_match(suffix, 0)
+                    .is_some_and(|matched| {
+                        matched
+                            .meanings
+                            .iter()
+                            .any(|m| matches!(m, Meaning::Unit(_) | Meaning::Currency(_)))
+                    })
+            });
             let fmt = if scientific {
                 NumFmt::Scientific
             } else {
@@ -172,12 +196,13 @@ impl Lexer<'_> {
             };
             match Num::parse(&text) {
                 Some(num) => self.push(Tok::Num(num, fmt), self.i + len),
-                None => self.push(Tok::Ident, self.i + len),
+                None => self.push(Tok::InvalidNumber, self.i + len),
             }
         }
         true
     }
 
+    /// Consume a meridiem after a clock or a valid 12-hour number, if present.
     fn meridiem(&mut self) -> bool {
         let after_time = match self.prev() {
             Some(Tok::Time { .. }) => true,
@@ -206,12 +231,11 @@ impl Lexer<'_> {
         true
     }
 
-    /// `x` between two numbers multiplies: `3 x 4`, `3x4`, `2 m x 3`; so
-    /// does an `x` glued to the number after it (`x2`, which then has no
-    /// left operand).
+    /// Consume `x` as multiplication between numbers or glued to a following
+    /// number, returning whether it was recognized.
     fn times_x(&mut self) -> bool {
         let after = self.rest().get(1..).unwrap_or("");
-        let glued = after.chars().next().is_some_and(|c| c.is_ascii_digit());
+        let glued = starts_number(after, self.style.decimal);
         let after_value = match self.prev() {
             Some(Tok::Num(..) | Tok::RParen) => true,
             Some(Tok::Phrase(ms)) => ms
@@ -222,18 +246,17 @@ impl Lexer<'_> {
         if self.peek() != Some('x') || !(after_value || glued && self.at_word_boundary()) {
             return false;
         }
-        let next = after.trim_start().chars().next();
+        let next = after.trim_start();
         let alone = !after.chars().next().is_some_and(is_word_char);
-        if (glued || alone) && next.is_some_and(|c| c.is_ascii_digit() || c == '(' || c == '.') {
+        if (glued || alone) && (starts_number(next, self.style.decimal) || next.starts_with('(')) {
             self.push(Tok::Sym(Sym::Times), self.i + 1);
             return true;
         }
         false
     }
 
-    /// The longest assigned variable name at this position, unless an
-    /// operator word of at least the same length starts here (`in = 4`
-    /// assigns, but `in * 2` still reads `in` as the conversion word).
+    /// Consume the longest known variable at the cursor and report whether
+    /// one was recognized. Operator words of at least the same length win.
     fn variable(&mut self) -> bool {
         if !self.peek().is_some_and(|c| c.is_alphabetic() || c == '_') || !self.at_word_boundary() {
             return false;
@@ -260,8 +283,8 @@ impl Lexer<'_> {
         true
     }
 
-    /// `GMT+3`, `gmt -5`, `GMT+5:30` as one token (see
-    /// [`Meaning::GmtOffset`]). `UTC+3` is the zone `UTC` and then `+ 3`.
+    /// Consume a GMT offset at the cursor, returning whether one was found.
+    /// `GMT+3` is one token, while `UTC+3` is the zone and `+ 3` (§8.2 [oracle]).
     fn gmt_offset(&mut self) -> bool {
         let rest = self.rest();
         if !rest.get(..3).is_some_and(|h| h.eq_ignore_ascii_case("gmt")) || !self.at_word_boundary()
@@ -294,19 +317,17 @@ impl Lexer<'_> {
         true
     }
 
+    /// Consume the phrase, symbol, or free text beginning with the given character.
+    /// Try the trie before scanning the full word so glued quantities stay linear.
     fn word_or_symbol(&mut self, c: char) {
-        let word_len = self
-            .rest()
-            .find(|ch: char| !is_word_char(ch))
-            .unwrap_or(self.rest().len());
         let at_boundary = self.at_word_boundary();
         if (at_boundary || !is_word_char(c))
-            && let Some(m) = self.vocab.trie.longest_match(self.line, self.i)
+            && let Some(m) = self.vocab.trie.longest_lexical_match(self.line, self.i)
         {
             self.push(Tok::Phrase(m.meanings), m.end);
             return;
         }
-        if at_boundary && let Some((meanings, len)) = self.function_before_digit(word_len) {
+        if at_boundary && let Some((meanings, len)) = self.function_before_digit() {
             self.push(Tok::Phrase(meanings), self.i + len);
             return;
         }
@@ -314,20 +335,22 @@ impl Lexer<'_> {
             self.push(tok, self.i + len);
             return;
         }
+        let word_len = self
+            .rest()
+            .find(|ch: char| !is_word_char(ch))
+            .unwrap_or(self.rest().len());
         let len = if word_len > 0 { word_len } else { c.len_utf8() };
         self.push(Tok::Ident, self.i + len);
     }
 }
 
 impl Lexer<'_> {
-    /// `log2(8)`: a function name glued to the number after it.
-    fn function_before_digit(&self, word_len: usize) -> Option<(Vec<Meaning>, usize)> {
+    /// Return function meanings and their byte length when the word at the
+    /// cursor starts with a function glued to a number.
+    fn function_before_digit(&self) -> Option<(Vec<Meaning>, usize)> {
         let rest = self.rest();
         let letters = rest.find(|c: char| !c.is_alphabetic())?;
-        if letters == 0
-            || letters >= word_len
-            || !rest[letters..].starts_with(|c: char| c.is_ascii_digit())
-        {
+        if letters == 0 || !rest[letters..].starts_with(|c: char| c.is_ascii_digit()) {
             return None;
         }
         let head = &self.line[..self.i + letters];
@@ -364,24 +387,34 @@ pub fn normalize_name(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_lowercase()
+        .chars()
+        .flat_map(lower_name_char)
+        .collect()
+}
+
+/// Lowercase a variable-name character, mapping both lowercase sigmas
+/// to the same spelling.
+fn lower_name_char(c: char) -> std::char::ToLowercase {
+    if c == 'ς' { 'σ' } else { c }.to_lowercase()
 }
 
 /// Byte length of `rest`'s prefix that spells `name` (lower case, single
 /// spaces) ignoring case, ending on a word boundary.
 fn match_name(rest: &str, name: &str) -> Option<usize> {
     let mut text = rest.char_indices().peekable();
+    let mut expected = name.chars().peekable();
     let mut end = 0;
-    for expected in name.chars() {
+    while let Some(&next) = expected.peek() {
         let (i, c) = text.next()?;
-        if expected == ' ' {
+        if next == ' ' {
+            expected.next();
             if !c.is_whitespace() {
                 return None;
             }
             while text.peek().is_some_and(|(_, w)| w.is_whitespace()) {
                 text.next();
             }
-        } else if !c.to_lowercase().eq(std::iter::once(expected)) {
+        } else if lower_name_char(c).any(|lower| expected.next() != Some(lower)) {
             return None;
         }
         end = i + c.len_utf8();
@@ -390,7 +423,8 @@ fn match_name(rest: &str, name: &str) -> Option<usize> {
     (end > 0 && boundary).then_some(end)
 }
 
-fn symbol(rest: &str) -> Option<(Tok, usize)> {
+/// Return the punctuation token starting the remaining text and its byte length.
+pub(crate) fn symbol(rest: &str) -> Option<(Tok, usize)> {
     const TWO: &[(&str, Tok)] = &[
         ("**", Tok::Sym(Sym::Pow)),
         ("<<", Tok::Sym(Sym::Shl)),
@@ -421,7 +455,15 @@ fn symbol(rest: &str) -> Option<(Tok, usize)> {
     Some((tok, c.len_utf8()))
 }
 
-/// `14:30`, `2:30`, `23:59:59`.
+/// Whether text starts with an ASCII digit or with the given decimal separator followed by a digit.
+pub(crate) fn starts_number(text: &str, decimal: char) -> bool {
+    text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || text
+            .strip_prefix(decimal)
+            .is_some_and(|digits| digits.as_bytes().first().is_some_and(u8::is_ascii_digit))
+}
+
+/// Return the clock time starting the remaining text and its byte length, if valid.
 fn clock_time(rest: &str) -> Option<(Tok, usize)> {
     let bytes = rest.as_bytes();
     let digits = |from: usize| {
@@ -453,33 +495,61 @@ fn clock_time(rest: &str) -> Option<(Tok, usize)> {
     ))
 }
 
-/// `0xFF`, `0b1010`, `0o17`.
-fn radix_literal(rest: &str) -> Option<(Num, NumFmt, usize)> {
-    let (radix, fmt) = match rest.get(..2)? {
-        "0x" | "0X" => (16, NumFmt::Hex),
-        "0b" | "0B" => (2, NumFmt::Binary),
-        "0o" | "0O" => (8, NumFmt::Octal),
-        _ => return None,
-    };
+/// Return the base and output format for a radix prefix at the start of the input.
+fn radix_prefix(rest: &str) -> Option<(u32, NumFmt)> {
+    match rest.get(..2)? {
+        "0x" | "0X" => Some((16, NumFmt::Hex)),
+        "0b" | "0B" => Some((2, NumFmt::Binary)),
+        "0o" | "0O" => Some((8, NumFmt::Octal)),
+        _ => None,
+    }
+}
+
+/// Return the token and consumed byte count for a leading radix literal.
+/// A recognized prefix with digits outside the signed integer range
+/// consumes the whole literal as an invalid number.
+fn radix_literal(rest: &str) -> Option<(Tok, usize)> {
+    let (radix, fmt) = radix_prefix(rest)?;
     let digits = rest[2..].chars().take_while(|c| c.is_digit(radix)).count();
     if digits == 0 {
         return None;
     }
-    let value = i128::from_str_radix(&rest[2..2 + digits], radix).ok()?;
-    Some((Num::from_i128(value), fmt, 2 + digits))
+    let end = 2 + digits;
+    let token = i128::from_str_radix(&rest[2..end], radix).map_or(Tok::InvalidNumber, |value| {
+        Tok::Num(Num::from_i128(value), fmt)
+    });
+    Some((token, end))
 }
 
 /// A decimal literal: the longest run of digits and separators that ends
 /// in a digit, then an optional exponent. Returns the literal in
 /// `1234.5` form, its length in the line, and whether it had an exponent.
-fn decimal_literal(rest: &str, decimal: char) -> (String, usize, bool) {
-    let is_separator = |c: char| c == ' ' || c == '_' || c == ',' || c == '.' || c == '\u{a0}';
+/// `style` supplies the input separators, and `unit_suffix` recognizes an
+/// attached unit or currency after a complete exponent. A radix literal
+/// after whitespace begins a new token.
+fn decimal_literal(
+    rest: &str,
+    style: NumberStyle,
+    unit_suffix: impl FnOnce(&str) -> bool,
+) -> (String, usize, bool) {
+    let is_separator = |c: char| {
+        matches!(c, ' ' | '_' | ',' | '.' | '\u{a0}')
+            || (style.grouping == Some(c) && matches!(c, '\'' | '’' | '\u{202f}'))
+    };
     let mut end = 0;
     let mut points = 0;
     for (i, c) in rest.char_indices() {
         if c.is_ascii_digit() {
+            if c == '0'
+                && rest[..i].ends_with([' ', '\u{a0}', '\u{202f}'])
+                && radix_prefix(&rest[i..]).is_some_and(|(radix, _)| {
+                    rest[i + 2..].starts_with(|digit: char| digit.is_digit(radix))
+                })
+            {
+                break;
+            }
             end = i + 1;
-        } else if c == decimal {
+        } else if c == style.decimal {
             points += 1;
             if points > 1 {
                 break;
@@ -493,7 +563,7 @@ fn decimal_literal(rest: &str, decimal: char) -> (String, usize, bool) {
     for c in rest[..end].chars() {
         if c.is_ascii_digit() {
             text.push(c);
-        } else if c == decimal && !seen_point {
+        } else if c == style.decimal && !seen_point {
             text.push('.');
             seen_point = true;
         }
@@ -506,13 +576,17 @@ fn decimal_literal(rest: &str, decimal: char) -> (String, usize, bool) {
             .iter()
             .take_while(|b| b.is_ascii_digit())
             .count();
+        let exp_end = end + 1 + sign + exp;
+        let suffix = &rest[exp_end..];
         if exp > 0
-            && !bytes
-                .get(end + 1 + sign + exp)
-                .is_some_and(|b| b.is_ascii_alphabetic())
+            && (!suffix
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphabetic)
+                || unit_suffix(suffix))
         {
-            text.push_str(&rest[end..end + 1 + sign + exp]);
-            end += 1 + sign + exp;
+            text.push_str(&rest[end..exp_end]);
+            end = exp_end;
             scientific = true;
         }
     }
@@ -524,8 +598,12 @@ mod tests {
     use super::*;
     use crate::vocab::english;
 
-    const EN: NumberStyle = NumberStyle { decimal: '.' };
+    const EN: NumberStyle = NumberStyle {
+        decimal: '.',
+        grouping: Some(','),
+    };
 
+    /// Return the English token values for a test input line.
     fn kinds(line: &str) -> Vec<Tok> {
         lex(line, 0, &english(), EN, &[])
             .into_iter()
@@ -533,10 +611,12 @@ mod tests {
             .collect()
     }
 
+    /// Return a test token for the exact decimal string.
     fn num(text: &str) -> Tok {
         Tok::Num(Num::exact(text), NumFmt::Decimal)
     }
 
+    /// Checks that accepted digit separators produce the same number token.
     #[test]
     fn numbers_group_with_spaces_underscores_and_commas() {
         assert_eq!(kinds("1,000.5"), vec![num("1000.5")]);
@@ -545,6 +625,7 @@ mod tests {
         assert_eq!(kinds("5, "), vec![num("5"), Tok::Sep]);
     }
 
+    /// Checks that radix and scientific literals carry their output format.
     #[test]
     fn literals_keep_their_numeral_system() {
         assert_eq!(
@@ -554,6 +635,7 @@ mod tests {
         assert_eq!(kinds("0xFF"), vec![Tok::Num(Num::int(255), NumFmt::Hex)]);
     }
 
+    /// Checks that a glued `x` acts as multiplication between numbers.
     #[test]
     fn x_multiplies_between_numbers_only() {
         assert_eq!(kinds("3x4")[1], Tok::Sym(Sym::Times));
@@ -561,23 +643,25 @@ mod tests {
         assert_eq!(kinds("x 4")[0], Tok::Ident);
     }
 
+    /// Checks that a clock token can carry a separate AM or PM token.
     #[test]
     fn clock_times_and_meridiem() {
         assert_eq!(kinds("2:30 pm")[1], Tok::Meridiem(true));
         assert_eq!(kinds("3pm")[1], Tok::Meridiem(true));
         assert!(matches!(kinds("09:30")[0], Tok::Time { padded: true, .. }));
         assert!(matches!(kinds("9:30")[0], Tok::Time { padded: false, .. }));
-        // `GMT+3` is one token; `UTC+3` is the zone and `+ 3` (§8.2 [oracle]).
         assert_eq!(kinds("GMT+3"), vec![Tok::Phrase(vec![Meaning::GmtOffset])]);
         assert_eq!(kinds("gmt -5"), vec![Tok::Phrase(vec![Meaning::GmtOffset])]);
         assert_eq!(kinds("UTC+3")[1], Tok::Sym(Sym::Plus));
     }
 
+    /// Checks that an additional decimal point terminates the current literal.
     #[test]
     fn a_second_decimal_point_ends_the_number() {
         assert_eq!(kinds("1.5.5"), vec![num("1.5"), num(".5")]);
     }
 
+    /// Checks case-insensitive variable matches that span multiple words.
     #[test]
     fn variables_ignore_case_and_may_hold_spaces() {
         let vars = ["total cost".to_string(), "in".to_string()];
@@ -592,12 +676,14 @@ mod tests {
         assert_eq!(toks("total costs")[0], Tok::Phrase(vec![Meaning::Sum]));
     }
 
+    /// Checks that a function name can end directly before its numeric operand.
     #[test]
     fn function_names_glue_to_digits() {
         assert!(matches!(&kinds("log2(8)")[0], Tok::Phrase(m) if matches!(m[0], Meaning::Func(_))));
         assert_eq!(kinds("log2(8)")[1], num("2"));
     }
 
+    /// Checks that token ranges appear in source order without overlap.
     #[test]
     fn spans_are_ordered_and_disjoint() {
         let line = "$9 for coffee + 5 km in miles // note";

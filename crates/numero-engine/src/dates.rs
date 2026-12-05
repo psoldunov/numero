@@ -10,8 +10,8 @@
 //! local date and shown in the local zone; `in <zone>` only converts
 //! `now`.
 
-use chrono::{DateTime, Datelike, Duration, NaiveDateTime, NaiveTime, TimeZone, Timelike};
-use chrono_tz::Tz;
+use chrono::{DateTime, Datelike, Duration, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike};
+use chrono_tz::{GapInfo, Tz};
 
 use crate::EvalContext;
 use crate::eval::{Scope, eval, quantity, unit_ref};
@@ -22,30 +22,43 @@ use crate::value::{Eval, Moment, Quantity, Unit, Value, fail};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
+/// Resolve a wall time in the given zone. Choose the earlier instant in a
+/// fold and shift forward by the offset change in a gap.
 fn localize(tz: Tz, naive: NaiveDateTime) -> Option<DateTime<Tz>> {
-    tz.from_local_datetime(&naive).earliest()
+    tz.from_local_datetime(&naive).earliest().or_else(|| {
+        let (_, before) = GapInfo::new(&naive, &tz)?.begin?;
+        let utc = naive.checked_sub_offset(before.fix())?;
+        Some(utc.and_utc().with_timezone(&tz))
+    })
 }
 
-/// Today at 12:00 local time.
-fn noon(ctx: &EvalContext) -> DateTime<Tz> {
-    let now = ctx.now.with_timezone(&ctx.local_tz);
-    now.date_naive()
-        .and_hms_opt(12, 0, 0)
-        .and_then(|naive| localize(ctx.local_tz, naive))
-        .unwrap_or(now)
+/// Return noon on the context's local date, or no value if that date is out of range.
+fn noon(ctx: &EvalContext) -> Option<DateTime<Tz>> {
+    let now = Moment {
+        at: ctx.now.with_timezone(&ctx.local_tz),
+    };
+    let date = now.local()?.date();
+    Some(
+        date.and_hms_opt(12, 0, 0)
+            .and_then(|naive| localize(ctx.local_tz, naive))
+            .unwrap_or(now.at),
+    )
 }
 
-pub fn date_word(word: DateWord, ctx: &EvalContext) -> Value {
-    let today = noon(ctx);
+/// Return the relative date for the given keyword and evaluation context.
+///
+/// # Errors
+/// Returns a line error when the context's local date or shifted date is out of range.
+pub fn date_word(word: DateWord, ctx: &EvalContext) -> Eval<Value> {
+    let today = noon(ctx).map_or_else(fail, Ok)?;
     let days = match word {
         DateWord::Today => 0,
         DateWord::Tomorrow => 1,
         DateWord::Yesterday => -1,
     };
-    let at = today
+    today
         .checked_add_signed(Duration::seconds(days * SECONDS_PER_DAY))
-        .unwrap_or(today);
-    Value::Date(Moment { at })
+        .map_or_else(fail, |at| Ok(Value::Date(Moment { at })))
 }
 
 /// How far back `oct 5` may lie before it means next year's: inferred from
@@ -56,15 +69,18 @@ const PAST_DATE_DAYS: i64 = 90;
 /// `5 oct`, `oct 5`: that day at 12:00 local time, this year unless that
 /// lies more than [`PAST_DATE_DAYS`] back. Days past the month's end roll
 /// over (`31 feb` is early March).
+///
+/// # Errors
+/// Returns a line error for a day or month that cannot resolve to a local date.
 pub fn day_of_month(day: Value, month: u8, ctx: &EvalContext) -> Eval<Value> {
     let q = quantity(day)?;
     let Some(day) =
         q.n.to_i64()
             .filter(|d| (1..=31).contains(d) && q.unit == Unit::None)
     else {
-        return fail("no such day");
+        return fail();
     };
-    let today = noon(ctx);
+    let today = noon(ctx).map_or_else(fail, Ok)?;
     let on = |year: i32| {
         chrono::NaiveDate::from_ymd_opt(year, u32::from(month), 1)
             .and_then(|first| first.checked_add_signed(Duration::days(day - 1)))
@@ -78,9 +94,10 @@ pub fn day_of_month(day: Value, month: u8, ctx: &EvalContext) -> Eval<Value> {
             Some(this_year)
         }
     });
-    at.map_or_else(|| fail("no such day"), |at| Ok(Value::Date(Moment { at })))
+    at.map_or_else(fail, |at| Ok(Value::Date(Moment { at })))
 }
 
+/// Return the context instant in the requested zone or the context zone.
 pub fn now(zone: Option<Tz>, ctx: &EvalContext) -> Value {
     let tz = zone.unwrap_or(ctx.local_tz);
     Value::Date(Moment {
@@ -122,12 +139,10 @@ fn clock_parts(expr: &Expr) -> Option<(u32, u32, u32, bool)> {
     }
 }
 
-/// An hour written without am/pm reads as PM when its morning time has
-/// passed and its afternoon time falls in the current hour or later:
-/// at 9:41 PM, `9:00` and `11:59` are PM but `2:30` and `8:00` are AM
+/// Resolve the clock components to a 24-hour hour using the current local time.
+/// At 9:41 PM, `9:00` and `11:59` are PM while `2:30` and `8:00` are AM
 /// (§8.1 [oracle]).
-fn resolve_half_day(hour: u32, minute: u32, second: u32, ctx: &EvalContext) -> u32 {
-    let now = ctx.now.with_timezone(&ctx.local_tz).time();
+fn resolve_half_day(hour: u32, minute: u32, second: u32, now: NaiveTime) -> u32 {
     let morning = NaiveTime::from_hms_opt(hour, minute, second);
     if morning.is_some_and(|t| t < now) && hour + 12 >= now.hour() {
         hour + 12
@@ -137,36 +152,47 @@ fn resolve_half_day(hour: u32, minute: u32, second: u32, ctx: &EvalContext) -> u
 }
 
 /// A clock time on today's local date, read in `zone` (or the local
-/// zone) and shown in the local zone.
+/// zone) and shown in the local zone from the evaluation context.
+///
+/// # Errors
+/// Returns a line error when the expression or wall time is invalid.
 pub fn clock(expr: &Expr, zone: Option<Tz>, ctx: &EvalContext) -> Eval<Value> {
     let Some((hour, minute, second, open)) = clock_parts(expr) else {
-        return fail("not a time of day");
+        return fail();
     };
+    let now = Moment {
+        at: ctx.now.with_timezone(&ctx.local_tz),
+    };
+    let local_now = now.local().map_or_else(fail, Ok)?;
     let hour = if open {
-        resolve_half_day(hour, minute, second, ctx)
+        resolve_half_day(hour, minute, second, local_now.time())
     } else {
         hour
     };
     let tz = zone.unwrap_or(ctx.local_tz);
-    let date = ctx.now.with_timezone(&ctx.local_tz).date_naive();
-    let at = date
+    let at = local_now
+        .date()
         .and_hms_opt(hour, minute, second)
         .and_then(|naive| localize(tz, naive))
         .map(|at| at.with_timezone(&ctx.local_tz));
-    at.map_or_else(|| fail("no such time"), |at| Ok(Value::Date(Moment { at })))
+    at.map_or_else(fail, |at| Ok(Value::Date(Moment { at })))
 }
 
 /// `2:30 pm HKT` reads the time in that zone; `now PST` converts.
+///
+/// # Errors
+/// Returns a line error if the expression fails or does not yield a clock time or date.
 pub fn in_zone(inner: &Expr, tz: Tz, scope: &Scope<'_>) -> Eval<Value> {
     if clock_parts(inner).is_some() {
         return clock(inner, Some(tz), scope.ctx);
     }
     match eval(inner, scope)? {
         Value::Date(m) => Ok(to_zone(m, tz)),
-        Value::Q(_) => fail("only times have a time zone"),
+        Value::Q(_) => fail(),
     }
 }
 
+/// Keep the given instant and change the zone used to display it.
 pub fn to_zone(m: Moment, tz: Tz) -> Value {
     Value::Date(Moment {
         at: m.at.with_timezone(&tz),
@@ -174,25 +200,28 @@ pub fn to_zone(m: Moment, tz: Tz) -> Value {
 }
 
 /// `date ± duration`: the duration in whole seconds; a plain number
-/// counts as seconds (§8.2 [oracle]).
+/// counts as seconds (§8.2 [oracle]). The scope supplies unit conversion.
+///
+/// # Errors
+/// Returns a line error for incompatible units or an out-of-range shift.
 pub fn shift(m: Moment, q: Quantity, subtract: bool, scope: &Scope<'_>) -> Eval<Value> {
     let n = if subtract { q.n.neg() } else { q.n };
     let seconds = match q.unit {
         Unit::None => n,
         Unit::Phys(unit) if scope.vocab.dim(unit) == Dim::Time => {
             let Some(second) = unit_ref(scope.vocab, "second") else {
-                return fail("no seconds unit");
+                return fail();
             };
             scope.vocab.convert(n, unit, second, scope.env).unwrap_or(n)
         }
-        _ => return fail("add a duration to a date, such as 3 days"),
+        _ => return fail(),
     };
     let Some(seconds) = seconds.round_dp(0).to_i64() else {
-        return fail("duration out of range");
+        return fail();
     };
-    match m.at.checked_add_signed(Duration::seconds(seconds)) {
+    match Duration::try_seconds(seconds).and_then(|duration| m.at.checked_add_signed(duration)) {
         Some(at) => Ok(Value::Date(Moment { at })),
-        None => fail("date out of range"),
+        None => fail(),
     }
 }
 
@@ -221,6 +250,9 @@ pub fn difference(a: Moment, b: Moment, scope: &Scope<'_>) -> Value {
 /// `fromunix(seconds)` / `unixtime(seconds)`, shown in the local zone with
 /// the UTC offset in effect at that instant. Numi applies today's offset
 /// instead; Numero deliberately does not (spec, deliberate deviations).
+///
+/// # Errors
+/// Returns a line error for date arguments or timestamps outside Chrono's UTC range.
 pub fn from_unix(seconds: Value, ctx: &EvalContext) -> Eval<Value> {
     let q = quantity(seconds)?;
     let millis = q.n.mul(Num::int(1000)).round_dp(0).to_i64();
@@ -228,6 +260,6 @@ pub fn from_unix(seconds: Value, ctx: &EvalContext) -> Eval<Value> {
         Some(at) => Ok(Value::Date(Moment {
             at: at.with_timezone(&ctx.local_tz),
         })),
-        None => fail("timestamp out of range"),
+        None => fail(),
     }
 }

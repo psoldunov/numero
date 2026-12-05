@@ -10,6 +10,7 @@ use gpui::{AnyWindowHandle, App, Context, Entity, Global, WeakEntity, Window};
 
 use super::Calculator;
 
+/// The global noting the calculator: its window, and its view held weakly.
 struct MainCalculator {
     window: AnyWindowHandle,
     view: WeakEntity<Calculator>,
@@ -29,11 +30,11 @@ pub(crate) fn calculator(cx: &App) -> Option<Entity<Calculator>> {
 
 /// Saves the open calculation now, if the calculator exists: before any
 /// close of its window, so the last edits inside the autosave delay are
-/// kept.
-pub(crate) fn save(cx: &mut App) {
-    if let Some(calculator) = calculator(cx) {
-        calculator.update(cx, |calculator, cx| calculator.save_now(cx));
-    }
+/// kept. Returns `false` when it couldn't be written: the window should then
+/// stay.
+pub(crate) fn save(cx: &mut App) -> bool {
+    calculator(cx)
+        .is_none_or(|calculator| calculator.update(cx, |calculator, cx| calculator.save_now(cx)))
 }
 
 /// The calculator's window, while it is open.
@@ -60,6 +61,21 @@ pub(crate) fn with_calculator(
         if let Err(error) = acted {
             tracing::warn!(%error, "couldn't reach the calculator's window");
         }
+    });
+}
+
+/// Runs `act` on the calculator once the current dispatch is over, after
+/// opening its window if it is closed: macOS leaves the app running without
+/// one, with its menu bar, and on Linux hiding closes it.
+pub(crate) fn with_shown_calculator(
+    cx: &mut App,
+    act: impl FnOnce(&mut Calculator, &mut Window, &mut Context<'_, Calculator>) + 'static,
+) {
+    cx.defer(move |cx| {
+        if calculator(cx).is_none() {
+            crate::system::show_window(cx);
+        }
+        with_calculator(cx, act);
     });
 }
 

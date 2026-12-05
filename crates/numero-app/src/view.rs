@@ -6,7 +6,7 @@
 
 use gpui::{
     Context, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _,
-    Pixels, Render, ScrollWheelEvent, Styled as _, Window, div, px,
+    Pixels, Render, ScrollEvent, Styled as _, Window, div, px,
 };
 use gpui_component::input::Editor;
 
@@ -19,6 +19,13 @@ use crate::results;
 const GRIP_WIDTH: f32 = 6.;
 
 impl Render for Calculator {
+    /// The whole window: title bar, the editor beside its results, and footer,
+    /// with the zoom actions and divider drag handled on the root.
+    ///
+    /// # Remarks
+    ///
+    /// The results come after the editor, so they follow the scroll the editor
+    /// settled on this frame.
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
         self.set_viewport_width(width);
@@ -60,8 +67,6 @@ impl Render for Calculator {
                                 .text_size(self.text_size()),
                         ),
                     )
-                    // After the editor, so it follows the scroll the editor
-                    // settled on this frame.
                     .child(self.results_pane(width, line_height, cx)),
             )
             .child(self.footer(cx))
@@ -69,6 +74,24 @@ impl Render for Calculator {
 }
 
 impl Calculator {
+    /// The results of the lines in view, rows `line_height` tall, kept level
+    /// with the editor. `cx` is this view's.
+    fn results_column(
+        &self,
+        line_height: Pixels,
+        cx: &mut Context<'_, Self>,
+    ) -> FollowEditorScroll {
+        let this = cx.entity();
+        FollowEditorScroll::new(self.editor.clone(), move |visible, cx| {
+            this.update(cx, |this, cx| {
+                results::column(this, visible, line_height, cx).into_any_element()
+            })
+        })
+    }
+
+    /// The column of results beside the editor: `window_width` sets its
+    /// width, `line_height` its rows' and `cx` this view. A wheel turned
+    /// over it scrolls the editor.
     fn results_pane(
         &self,
         window_width: Pixels,
@@ -84,13 +107,10 @@ impl Calculator {
             .h_full()
             .pl(px(8.))
             .pr(px(14.))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.scroll_editor(event, cx);
             }))
-            .child(FollowEditorScroll::new(
-                self.editor.clone(),
-                results::column(self, line_height, cx),
-            ))
+            .child(self.results_column(line_height, cx))
             .child(divider_grip(window_width, cx))
     }
 }

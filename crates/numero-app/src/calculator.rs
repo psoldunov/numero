@@ -3,7 +3,8 @@
 //!
 //! The whole calculation is evaluated again after every edit, on the UI
 //! thread: the engine is fast and a calculation is small. The results then
-//! colour the editor's text and fill the results column.
+//! colour the editor's text and fill the results column. One longer than
+//! [`LIVE_LINES`] lines is only shown and edited.
 //!
 //! - `calculations`: saving, and adding, opening and deleting calculations.
 //! - `preferences`: the settings, applied live, and zooming.
@@ -13,11 +14,14 @@
 //! - `pane`: dragging the line between the text and the results.
 //! - `main_window`: where menus and the tray find the calculator.
 //! - `sync`: the calculations folder as other devices change it.
+//! - `kept`: what outlives the window: the library, the extensions' engine
+//!   and the rates.
 
 mod calculations;
 mod commands;
 mod copying;
 mod exporting;
+mod kept;
 pub(crate) mod main_window;
 mod pane;
 mod preferences;
@@ -26,22 +30,33 @@ mod sync;
 
 use std::path::PathBuf;
 
-use chrono::Utc;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Pixels,
-    ScrollWheelEvent, SharedString, Subscription, Task, Window, px,
+    ScrollEvent, SharedString, Subscription, Task, Window, px,
 };
 use gpui_component::input::{
     EditorState, InputEvent, InputState, TextDecoration, TextDecorationCollection,
 };
-use numero_engine::{Engine, EvalContext, LineResult, Rates};
+use numero_engine::{Engine, EvalContext, LineResult};
 
+pub(crate) use self::exporting::{FILE_LIMIT, read_text_file};
+use self::kept::Kept;
+pub(crate) use self::kept::{keep_language, keep_launched_before, keep_rates_fresh};
 pub(crate) use self::preferences::Zoom;
 use crate::document::{self, ResultRow};
-use crate::library::{CalculationId, Entry, FolderWatcher, Library, LibraryPaths, SAMPLE};
-use crate::rates;
+use crate::library::{CalculationId, Entry, FolderWatcher, Library, LibraryPaths};
 use crate::settings::{Settings, SettingsFile};
 use crate::theme::Palette;
+
+/// The most lines a calculation may have and still be evaluated as it is
+/// edited: every edit evaluates all of them before the next redraw, and an
+/// imported text may have millions.
+pub(crate) const LIVE_LINES: usize = 10_000;
+
+/// The most bytes a calculation may have and still be evaluated as it is
+/// edited: one line within [`LIVE_LINES`] may hold megabytes, all of which
+/// the engine reads on every edit.
+pub(crate) const LIVE_BYTES: usize = 1 << 20;
 
 /// Where the calculator keeps things. `None` keeps nothing, as in tests.
 #[derive(Debug, Default)]
@@ -54,8 +69,17 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    /// Everything where the platform keeps an app's data and settings.
+    /// Returns everything where the platform keeps an app's data and
+    /// settings. Logs a warning when there is no data directory.
+    ///
+    /// # Remarks
+    ///
+    /// Tests get nothing kept: one that opens the app's own window must not
+    /// reach the user's data.
     pub(crate) fn from_env() -> Self {
+        if cfg!(test) {
+            return Self::default();
+        }
         let library = LibraryPaths::from_env();
         if library.is_none() {
             tracing::warn!("no data directory; calculations won't be saved");
@@ -68,6 +92,8 @@ impl Sources {
     }
 }
 
+/// The calculator view: the open calculation, its results, and everything
+/// the window's commands act on.
 pub(crate) struct Calculator {
     pub(crate) editor: Entity<EditorState>,
     highlights: TextDecorationCollection,
@@ -82,8 +108,6 @@ pub(crate) struct Calculator {
     /// Where extensions load from, and what loading them said.
     pub(crate) extensions_dir: Option<PathBuf>,
     pub(crate) extension_log: Vec<String>,
-    /// The line whose result was just copied.
-    pub(crate) copied: Option<usize>,
     /// What the footer says for a moment after a command, such as "Total
     /// copied".
     pub(crate) notice: Option<SharedString>,
@@ -107,6 +131,10 @@ pub(crate) struct Calculator {
     pub(crate) move_offer: Option<PathBuf>,
     _watcher: Option<FolderWatcher>,
     _watch_task: Option<Task<()>>,
+    _poll_task: Option<Task<()>>,
+    /// How often the app has written to the calculations folder or read
+    /// changes from it: a listing made while this moved is out of date.
+    library_changes: u64,
     /// The open calculation; `None` when nothing is kept on disk.
     pub(crate) current: Option<CalculationId>,
     /// The list of calculations: whether it is open, its search field and
@@ -114,20 +142,36 @@ pub(crate) struct Calculator {
     pub(crate) list_open: bool,
     pub(crate) search: Entity<InputState>,
     pub(crate) entries: Vec<Entry>,
+    /// The indices in `entries` of those the search lets through.
+    matches: Vec<usize>,
     /// The calculation whose delete was pressed once, waiting for the
     /// second press that confirms it.
     pub(crate) pending_delete: Option<CalculationId>,
+    /// What the file of [`Calculator::pending_delete`] held as the user was
+    /// asked to confirm, which it must still hold to be deleted.
+    confirmed: Option<String>,
     /// Counts edits, so a save knows whether it caught the latest one.
     revision: u64,
     saved_revision: u64,
     _save: Option<Task<()>>,
     _notice_reset: Option<Task<()>>,
-    _rates: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Calculator {
-    /// Opens the calculation open last, or a new one with the sample.
+    /// Opens the calculation open last, kept as `sources` says, in `window`.
+    /// With none kept, the first launch shows the welcome sample and every
+    /// later one an empty calculation.
+    ///
+    /// The library and the extensions' engine are the app run's: taken over
+    /// from the last calculator, or built for the first one. The first
+    /// evaluation may come before the extensions have loaded; the calculator
+    /// evaluates again when they have.
+    ///
+    /// A close the platform asks for (macOS's traffic light, the compositor)
+    /// saves first, and is refused when that fails, so the edits stay on
+    /// screen. The app's own close paths call `main_window::save`
+    /// themselves.
     pub(crate) fn new(sources: Sources, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let Sources {
             library: library_paths,
@@ -140,11 +184,12 @@ impl Calculator {
             .unwrap_or_default();
         let mut library = library_paths
             .as_ref()
-            .map(|paths| paths.open(settings.calculations_dir.as_deref()));
+            .map(|paths| kept::library(paths, settings.calculations_dir.as_deref(), cx));
         if let Some(library) = &library {
             tracing::info!(folder = %library.folder().display(), "opening the calculations");
         }
-        let (current, text) = open_last(library.as_mut());
+        let welcome = kept::welcome(cx);
+        let (current, text) = open_last(library.as_mut(), welcome);
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(false)
@@ -160,29 +205,31 @@ impl Calculator {
         });
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        kept::load_extensions(extensions_dir.as_deref(), cx);
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.subscribe_in(&search, window, Self::on_search_event),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.apply_appearance(window, cx);
             }),
+            cx.observe_window_activation(window, Self::on_window_activation),
+            cx.observe_global::<Kept>(Self::take_engine),
             cx.on_app_quit(|this, cx| {
                 this.save_now(cx);
                 async {}
             }),
+            cx.on_release(|this, cx| {
+                if let Some(library) = this.library.take() {
+                    kept::keep_library(library, cx);
+                }
+            }),
         ];
-        let mut engine = Engine::new(settings.config());
-        let extension_log = load_extensions(extensions_dir.as_deref(), &mut engine);
+        let (engine, extension_log) = kept::engine(settings.config(), cx);
         main_window::register(window.window_handle(), cx.entity().downgrade(), cx);
-        // A close the platform asks for (macOS's traffic light, the
-        // compositor) saves first; the app's own close paths call
-        // `main_window::save` themselves.
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| this.save_now(cx));
-            }
-            true
+            this.upgrade()
+                .is_none_or(|this| this.update(cx, |this, cx| this.save_now(cx)))
         });
         let mut calculator = Self {
             editor,
@@ -196,7 +243,6 @@ impl Calculator {
             settings_file,
             extensions_dir,
             extension_log,
-            copied: None,
             notice: None,
             hovered_result: None,
             hovered_total: false,
@@ -209,16 +255,19 @@ impl Calculator {
             move_offer: None,
             _watcher: None,
             _watch_task: None,
+            _poll_task: None,
+            library_changes: 0,
             current,
             list_open: false,
             search,
             entries: Vec::new(),
+            matches: Vec::new(),
             pending_delete: None,
+            confirmed: None,
             revision: 0,
             saved_revision: 0,
             _save: None,
             _notice_reset: None,
-            _rates: None,
             _subscriptions: subscriptions,
         };
         calculator.apply_appearance(window, cx);
@@ -227,27 +276,22 @@ impl Calculator {
         calculator
     }
 
-    /// Uses the cached rates now and fetches fresh ones in the background
-    /// when they are missing or old.
-    pub(crate) fn start_rates(&mut self, cx: &mut Context<'_, Self>) {
-        let cached = rates::cached();
-        if rates::needs_refresh(cached.as_ref(), Utc::now()) {
-            let fetch = rates::fetch_in_background(cx);
-            self._rates = Some(cx.spawn(async move |this, cx| {
-                if let Some(rates) = fetch.await {
-                    let _ = this.update(cx, |this, cx| this.set_rates(rates, cx));
-                }
-            }));
-        } else {
-            tracing::info!("cached rates are fresh");
-        }
-        if let Some(rates) = cached {
-            self.set_rates(rates, cx);
+    /// Follows `window` coming to the front or leaving it: Delete All is
+    /// offered or taken away, and a window come forward is evaluated again,
+    /// so `today` and `now` are current.
+    fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.offer_delete_all(window, cx);
+        if window.is_window_active() {
+            self.evaluate(cx);
         }
     }
 
-    pub(crate) fn set_rates(&mut self, rates: Rates, cx: &mut Context<'_, Self>) {
-        self.engine.set_rates(rates);
+    /// Takes the app run's engine again, set to these settings, after the
+    /// extensions loaded or the rates changed, and evaluates with it.
+    fn take_engine(&mut self, cx: &mut Context<'_, Self>) {
+        let (engine, extension_log) = kept::engine(self.settings.config(), cx);
+        self.engine = engine;
+        self.extension_log = extension_log;
         self.evaluate(cx);
     }
 
@@ -256,33 +300,55 @@ impl Calculator {
         self.editor.read(cx).text().to_string()
     }
 
+    /// Follows the editor `event`: an edit is evaluated and saved, and the
+    /// keyboard coming or going in `window` offers Delete All or takes it
+    /// away.
     fn on_editor_event(
         &mut self,
         _: &Entity<EditorState>,
         event: &InputEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if matches!(event, InputEvent::Change) {
-            self.revision += 1;
-            self.evaluate(cx);
-            self.schedule_save(cx);
+        match event {
+            InputEvent::Change => {
+                self.revision += 1;
+                self.evaluate(cx);
+                self.schedule_save(cx);
+            }
+            InputEvent::Focus | InputEvent::Blur => self.offer_delete_all(window, cx),
+            InputEvent::PressEnter { .. } => {}
         }
     }
 
     /// Evaluates the whole calculation and shows the results and the total.
+    /// One longer than [`LIVE_LINES`] lines or [`LIVE_BYTES`] bytes gets
+    /// neither: its results are paused.
     pub(crate) fn evaluate(&mut self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
-        let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
-        self.results = evaluation.lines;
-        self.grand_total = evaluation
-            .grand_total
-            .filter(|total| !total.trim().is_empty());
+        if text.len() <= LIVE_BYTES && text.matches('\n').count() < LIVE_LINES {
+            numero_extensions::reset_evaluation_budget();
+            let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
+            self.results = evaluation.lines;
+            self.grand_total = evaluation
+                .grand_total
+                .filter(|total| !total.trim().is_empty());
+        } else {
+            self.results = Vec::new();
+            self.grand_total = None;
+        }
         self.rows = document::result_rows(&self.results);
         self.highlight(&text, cx);
         cx.notify();
     }
 
+    /// Whether the calculation is too long to be evaluated as it is edited:
+    /// even an empty one that was evaluated has a result.
+    pub(crate) fn results_paused(&self) -> bool {
+        self.results.is_empty()
+    }
+
+    /// Colours `text`, the editor's, by the results' spans.
     fn highlight(&self, text: &str, cx: &mut App) {
         let decorations = document::highlight_ranges(text, &self.results)
             .into_iter()
@@ -303,7 +369,7 @@ impl Calculator {
     }
 
     /// Scrolls the editor by a wheel turned over the results column.
-    pub(crate) fn scroll_editor(&mut self, event: &ScrollWheelEvent, cx: &mut Context<'_, Self>) {
+    pub(crate) fn scroll_editor(&mut self, event: &ScrollEvent, cx: &mut Context<'_, Self>) {
         let line_height = self.line_height(cx);
         let delta = event.delta.pixel_delta(line_height);
         self.editor.update(cx, |editor, cx| {
@@ -332,9 +398,12 @@ impl Calculator {
     }
 }
 
-/// The calculation open last, or the welcome sample when nothing is kept.
-fn open_last(library: Option<&mut Library>) -> (Option<CalculationId>, String) {
-    let opened = library.and_then(|library| match library.open_last(SAMPLE) {
+/// Returns the calculation open last in `library` and its text, or
+/// `welcome` with no file when nothing is kept: an empty folder gets a file
+/// only once the user types.
+fn open_last(library: Option<&mut Library>, welcome: &str) -> (Option<CalculationId>, String) {
+    let kept = library.filter(|library| !library.is_empty());
+    let opened = kept.and_then(|library| match library.open_last("") {
         Ok(opened) => Some(opened),
         Err(error) => {
             tracing::error!(%error, "couldn't open a calculation; edits won't be saved");
@@ -343,24 +412,12 @@ fn open_last(library: Option<&mut Library>) -> (Option<CalculationId>, String) {
     });
     match opened {
         Some((id, text)) => (Some(id), text),
-        None => (None, SAMPLE.to_owned()),
+        None => (None, welcome.to_owned()),
     }
-}
-
-/// Runs the extensions in `dir` into `engine`, once, before the first
-/// evaluation (`docs/numi-spec.md` §12.8), and returns what they logged.
-fn load_extensions(dir: Option<&std::path::Path>, engine: &mut Engine) -> Vec<String> {
-    let Some(dir) = dir else {
-        return Vec::new();
-    };
-    let log = numero_extensions::load(dir, engine);
-    for line in &log.lines {
-        tracing::info!(target: "numero::extensions", "{line}");
-    }
-    log.lines
 }
 
 impl Focusable for Calculator {
+    /// The editor's focus handle, from `cx`.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.editor.read(cx).focus_handle(cx)
     }

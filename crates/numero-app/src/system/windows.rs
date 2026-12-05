@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use super::Desktop;
-use super::saved_frame::{self, Frame, SavedFrame, Screen};
+use super::saved_frame::{self, Frame, FrameFile, SavedFrame, Screen};
 use super::window_level;
 use crate::calculator::main_window;
 
@@ -45,10 +45,13 @@ pub(super) fn toggle(cx: &mut App) {
 }
 
 /// Brings the window forward, opening it if it is closed.
+///
+/// # Remarks
+///
+/// The app is activated first: on macOS a window comes forward only in the
+/// active app, and the tray, the shortcut and a second launch reach Numero
+/// while another app is active. Activating also undoes hiding.
 pub(crate) fn show(cx: &mut App) {
-    // On macOS a window comes forward only in the active app, and the
-    // tray, the shortcut and a second launch reach Numero while another
-    // app is active; activating also undoes hiding.
     cx.activate(true);
     if let Some(window) = main_window::window(cx)
         && window
@@ -61,7 +64,10 @@ pub(crate) fn show(cx: &mut App) {
     open(cx);
 }
 
-/// Hides the window and hands the front back to the app before it.
+/// Hides the window and hands the front back to the app before it. Off
+/// macOS that closes the window, saving the calculation first: closing drops
+/// the calculator with the save it had scheduled. A window whose calculation
+/// can't be saved stays.
 fn hide(cx: &mut App) {
     if cfg!(target_os = "macos") {
         cx.hide();
@@ -70,9 +76,10 @@ fn hide(cx: &mut App) {
     let Some(window) = main_window::window(cx) else {
         return;
     };
-    // Closing drops the calculator with the save it had scheduled.
-    if let Some(calculator) = main_window::calculator(cx) {
-        calculator.update(cx, |calculator, cx| calculator.save_now(cx));
+    if let Some(calculator) = main_window::calculator(cx)
+        && !calculator.update(cx, |calculator, cx| calculator.save_now(cx))
+    {
+        return;
     }
     cx.global_mut::<Desktop>().hiding = true;
     let closed = window.update(cx, |_, window, _| window.remove_window());
@@ -83,13 +90,12 @@ fn hide(cx: &mut App) {
 
 /// Opens the window where it was last, or centred at Numi's size.
 fn open(cx: &mut App) {
-    let saved = cx
-        .global::<Desktop>()
-        .frame_file
-        .as_ref()
-        .and_then(saved_frame::FrameFile::load);
-    let screens: Vec<Screen> = cx
-        .displays()
+    let desktop = cx.global::<Desktop>();
+    let saved = last_frame(desktop.unsaved_frame, desktop.frame_file.as_ref());
+    let main = cx.primary_display().map(|display| display.id());
+    let mut displays = cx.displays();
+    displays.sort_by_key(|display| Some(display.id()) != main);
+    let screens: Vec<Screen> = displays
         .iter()
         .map(|display| Screen {
             id: u64::from(display.id()),
@@ -110,7 +116,9 @@ fn open(cx: &mut App) {
     let Some(window) = crate::app::open_window(bounds, display, cx) else {
         return;
     };
-    if let Frame::At(saved) = placement.frame {
+    if let Frame::At(saved) = placement.frame
+        && !placement.maximized
+    {
         put_back_once_placed(window, saved.origin, cx);
     }
     let placed = window.update(cx, |_, window, _| {
@@ -121,6 +129,12 @@ fn open(cx: &mut App) {
     if let Ok(id) = placed {
         cx.global_mut::<Desktop>().main_window = Some(id);
     }
+}
+
+/// Where the window was last: `unsaved`, a frame still waiting to be
+/// written, before the one in `file`. Returns `None` when there is neither.
+fn last_frame(unsaved: Option<SavedFrame>, file: Option<&FrameFile>) -> Option<SavedFrame> {
+    unsaved.or_else(|| file.and_then(FrameFile::load))
 }
 
 /// Moves the window back to `origin` once the window manager has placed
@@ -181,6 +195,16 @@ pub(super) fn closed(cx: &mut App, id: WindowId) {
 /// its bounds, the size asked for being the inner bounds; Wayland reports
 /// the size asked for as the bounds, and its inner bounds are smaller
 /// still. The place is the outer corner on X11, where alone it is known.
+///
+/// X11 also reports a maximized window's own rectangle as the one it goes
+/// back to, so the size and place there are those of the frame file.
+///
+/// # Remarks
+///
+/// X11 may report a window's new size before it says the window is
+/// maximized, so the frame still waiting to be written can be screen-sized.
+/// Only a frame that lasted [`SAVE_FRAME_AFTER`] reaches the file, whatever
+/// its size.
 pub(super) fn frame_of(window: &Window, cx: &App) -> SavedFrame {
     let (bounds, maximized) = unpack(window.window_bounds());
     let size = if window_level::is_x11(window) {
@@ -189,19 +213,102 @@ pub(super) fn frame_of(window: &Window, cx: &App) -> SavedFrame {
         bounds.size
     };
     let positioned = window_level::knows_position(window);
-    SavedFrame {
+    let live = SavedFrame {
         width: size.width.as_f32(),
         height: size.height.as_f32(),
         x: positioned.then(|| bounds.origin.x.as_f32()),
         y: positioned.then(|| bounds.origin.y.as_f32()),
         display: window.display(cx).map(|display| u64::from(display.id())),
         maximized,
+    };
+    if !(maximized && window_level::is_x11(window)) {
+        return live;
     }
+    // shortcut: a resize less than `SAVE_FRAME_AFTER` before maximizing is lost, keep the last confirmed frame in `Desktop` if noticed
+    let file = cx
+        .try_global::<Desktop>()
+        .and_then(|desktop| desktop.frame_file.as_ref());
+    going_back_to(live, file)
 }
 
+/// The maximized frame `live` with the size and place the window goes back
+/// to: those kept in `file`. Returns `live` as it is when `file` is `None`
+/// or holds no frame.
+fn going_back_to(live: SavedFrame, file: Option<&FrameFile>) -> SavedFrame {
+    file.and_then(FrameFile::load)
+        .map_or(live, |normal| SavedFrame {
+            width: normal.width,
+            height: normal.height,
+            x: normal.x,
+            y: normal.y,
+            ..live
+        })
+}
+
+/// The rectangle inside `bounds`, and whether the window is maximized.
 fn unpack(bounds: WindowBounds) -> (Bounds<Pixels>, bool) {
     match bounds {
         WindowBounds::Windowed(bounds) | WindowBounds::Fullscreen(bounds) => (bounds, false),
         WindowBounds::Maximized(bounds) => (bounds, true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame `width` wide.
+    fn frame(width: f32) -> SavedFrame {
+        SavedFrame {
+            width,
+            height: 420.,
+            x: None,
+            y: None,
+            display: None,
+            maximized: false,
+        }
+    }
+
+    #[test]
+    fn a_frame_not_yet_written_wins_over_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FrameFile::in_dir(dir.path());
+        file.save(&frame(500.)).unwrap();
+
+        assert_eq!(
+            last_frame(Some(frame(700.)), Some(&file)),
+            Some(frame(700.))
+        );
+        assert_eq!(last_frame(None, Some(&file)), Some(frame(500.)));
+    }
+
+    #[test]
+    fn a_maximized_window_keeps_the_size_it_goes_back_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FrameFile::in_dir(dir.path());
+        let live = SavedFrame {
+            height: 1080.,
+            maximized: true,
+            ..frame(1920.)
+        };
+        assert_eq!(going_back_to(live, Some(&file)), live);
+
+        let nearly = SavedFrame {
+            height: 1040.,
+            ..frame(1880.)
+        };
+        file.save(&nearly).unwrap();
+
+        let kept = going_back_to(live, Some(&file));
+
+        assert_eq!(
+            kept,
+            SavedFrame {
+                maximized: true,
+                ..nearly
+            }
+        );
+        file.save(&kept).unwrap();
+        assert_eq!(going_back_to(live, Some(&file)), kept);
     }
 }

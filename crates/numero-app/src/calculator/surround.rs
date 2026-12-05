@@ -42,14 +42,29 @@ fn expression(line: &str, spans: &[Span]) -> Option<Range<usize>> {
         return None;
     }
     let start = after_prefix(line, spans);
-    let end = spans
-        .iter()
-        .find(|span| span.class == TokenClass::Comment && span.range.start >= start)
-        .map_or(line.len(), |comment| comment.range.start);
-    trim(line, start..end)
+    trim(line, start..before_trailing_comments(line, spans, start))
 }
 
-/// Where the expression starts: past a leading label and an assignment.
+/// Where the expression starting at `start` of `line` ends: before the
+/// comments among `spans`, which are in line order, that close the line. A
+/// comment between two operands stays inside.
+fn before_trailing_comments(line: &str, spans: &[Span], start: usize) -> usize {
+    spans
+        .iter()
+        .rev()
+        .filter(|span| span.class == TokenClass::Comment)
+        .fold(line.trim_end().len(), |end, comment| {
+            if (start..end).contains(&comment.range.start) && comment.range.end >= end {
+                line[..comment.range.start].trim_end().len()
+            } else {
+                end
+            }
+        })
+}
+
+/// Where the expression of `line` starts: past a leading label and an
+/// assignment, as `spans` mark them. A label's colon may sit outside its
+/// span, so it is skipped too.
 fn after_prefix(line: &str, spans: &[Span]) -> usize {
     let mut rest = spans.iter().peekable();
     let mut start = 0;
@@ -63,7 +78,6 @@ fn after_prefix(line: &str, spans: &[Span]) -> usize {
     if let Some((_, operator)) = assignment {
         start = operator.range.end;
     }
-    // A label's colon may sit outside its span.
     let skipped = line[start..]
         .find(|c: char| !(c.is_whitespace() || c == ':'))
         .unwrap_or(line.len() - start);
@@ -86,6 +100,8 @@ mod tests {
 
     use super::*;
 
+    /// Surrounds with parentheses what a caret at byte `caret` of `text`
+    /// targets. Returns the new text, or `None` when there is nothing to wrap.
     fn wrap_at(text: &str, caret: usize) -> Option<String> {
         let results = Engine::new(Config::default()).evaluate(text);
         let range = target(text, caret..caret, &results)?;
@@ -116,6 +132,35 @@ mod tests {
             Some("Price: ($6 times 5)")
         );
         assert_eq!(wrap_at("x = 4 + 5", 0).as_deref(), Some("x = (4 + 5)"));
+    }
+
+    #[test]
+    fn only_a_trailing_comment_stays_outside() {
+        assert_eq!(
+            wrap_at("2 + \"fee\" 3", 0).as_deref(),
+            Some("(2 + \"fee\" 3)")
+        );
+        assert_eq!(
+            wrap_at("2 + 3 \"fee\" // note", 0).as_deref(),
+            Some("(2 + 3) \"fee\" // note")
+        );
+    }
+
+    #[test]
+    fn many_trailing_comments_are_walked_once() {
+        let count = 100_000;
+        let line = format!("1{}", " \"\"".repeat(count));
+        let spans: Vec<Span> = (0..count)
+            .map(|index| Span {
+                range: 2 + 3 * index..4 + 3 * index,
+                class: TokenClass::Comment,
+            })
+            .collect();
+
+        let started = std::time::Instant::now();
+
+        assert_eq!(expression(&line, &spans), Some(0..1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

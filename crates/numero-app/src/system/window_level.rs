@@ -126,6 +126,12 @@ mod x11 {
         }
     }
 
+    /// Sends the X11 window manager a `_NET_WM_STATE` message that adds the
+    /// above state to `window`, or removes it when `on` is false.
+    ///
+    /// # Errors
+    ///
+    /// A message when the X server can't be reached or refuses a request.
     fn ask(window: u32, on: bool) -> Result<(), String> {
         let fail = |error: &dyn std::fmt::Display| error.to_string();
         let (connection, screen) = x11rb::connect(None).map_err(|error| fail(&error))?;
@@ -183,6 +189,8 @@ mod macos {
         }
     }
 
+    /// Makes the window of `view` move to the active Space when it comes
+    /// forward.
     pub(super) fn follow_active_space(view: NonNull<c_void>) {
         if let Some(window) = window(view) {
             let behavior =

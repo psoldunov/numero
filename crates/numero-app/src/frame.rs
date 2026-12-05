@@ -105,6 +105,7 @@ pub(crate) fn see_through(color: Hsla, cx: &App) -> Hsla {
     see_through_when(color, blur::available(cx))
 }
 
+/// `color` unchanged when `blurred`, else with its alpha made opaque.
 fn see_through_when(color: Hsla, blurred: bool) -> Hsla {
     if blurred {
         color
@@ -129,6 +130,7 @@ struct Capture {
 }
 
 impl Capture {
+    /// An empty holder; the window and context are unused.
     const fn new(_: &mut Window, _: &mut Context<'_, Self>) -> Self {
         Self {
             surface: RefCell::new(None),
@@ -137,12 +139,15 @@ impl Capture {
 }
 
 impl Render for Capture {
+    /// Draws nothing: the plugin only works through [`RootPlugin`].
     fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
         gpui::Empty
     }
 }
 
 impl RootPlugin for Capture {
+    /// Keeps `surface` for [`Frame`] and returns an empty element in its
+    /// place, which is what `window_border` wraps and `Frame` throws away.
     fn decorate(
         &self,
         surface: AnyElement,
@@ -151,7 +156,6 @@ impl RootPlugin for Capture {
         _: &mut App,
     ) -> impl IntoElement {
         self.surface.replace(Some(surface));
-        // What `window_border` wraps; `Frame` throws it away.
         div().into_any_element()
     }
 }
@@ -165,6 +169,7 @@ struct Frame {
 }
 
 impl Frame {
+    /// A frame with no blur attached yet; the window and context are unused.
     const fn new(_: &mut Window, _: &mut Context<'_, Self>) -> Self {
         Self {
             blur: RefCell::new(None),
@@ -172,10 +177,12 @@ impl Frame {
         }
     }
 
+    /// Keeps the blur behind `window` current: attaches it on the first call,
+    /// then sets it to the frame's shape. Asks for another frame when the
+    /// desktop started or stopped blurring, since [`see_through`] changes with
+    /// it.
     fn blur(&self, window: &mut Window, cx: &mut App) {
         if blur::refresh(cx) {
-            // The desktop started or stopped blurring; `see_through`
-            // changes with it.
             window.request_animation_frame();
         }
         if !self.tried_blur.replace(true) {
@@ -189,18 +196,23 @@ impl Frame {
 }
 
 impl Render for Frame {
+    /// Draws nothing: the plugin only works through [`RootPlugin`].
     fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
         gpui::Empty
     }
 }
 
 impl RootPlugin for Frame {
+    /// Clears the background of `surface`: the frame paints its own, rounded,
+    /// and the surface's square one would show past the corners. The window and
+    /// app are unused.
     fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
-        // The frame paints the background, rounded; the surface's own
-        // square one would show past the corners.
         surface.style().background = Some(gpui::transparent_black().into());
     }
 
+    /// The frame around the content [`Capture`] took from `root`, blurred
+    /// unless the root view's window is filled opaque. Returns `surface`
+    /// unchanged when nothing was captured.
     fn decorate(
         &self,
         surface: AnyElement,
@@ -257,6 +269,11 @@ fn corners(tiling: Tiling) -> Corners<Pixels> {
 /// `content` in the frame: inset for the shadow on every side that isn't
 /// tiled, with a hairline border and rounded corners where it floats free.
 /// Filled with `ground` when there is one, else translucent.
+///
+/// # Remarks
+///
+/// The client inset stays set even when every side is tiled: clearing it
+/// makes the first resize after a restore count the shadow twice.
 fn frame(content: AnyElement, ground: Option<Hsla>, window: &mut Window, cx: &App) -> AnyElement {
     let background = ground.unwrap_or_else(|| see_through(Palette::current(cx).background, cx));
     let Decorations::Client { tiling } = window.window_decorations() else {
@@ -266,8 +283,6 @@ fn frame(content: AnyElement, ground: Option<Hsla>, window: &mut Window, cx: &Ap
             .child(content)
             .into_any_element();
     };
-    // Kept even when every side is tiled: clearing it makes the first resize
-    // after a restore count the shadow twice.
     window.set_client_inset(SHADOW_INSET);
     let insets = insets(tiling);
     let corners = corners(tiling);

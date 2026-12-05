@@ -14,7 +14,8 @@
 //! 1. KDE's setting in `kdeglobals` (`font`, `fixed`), read from disk, so
 //!    the first frame already has it;
 //! 2. fontconfig's generic family (`sans-serif`, `monospace`), resolved
-//!    through GPUI's text system;
+//!    through GPUI's text system, when KDE names none or one that isn't
+//!    installed (the size KDE gives stays);
 //!
 //! and then the font the settings portal names in
 //! `org.gnome.desktop.interface` (`font-name`, `monospace-font-name`; GNOME's
@@ -211,27 +212,49 @@ fn installed<'a>(family: &str, installed: &'a [String]) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+/// The font a role starts with: `kde`, the one `kdeglobals` names, when its
+/// family is among `installed_names`; else the family `generic` finds, at
+/// `kde`'s size if it gave one. With neither, `kde` as it is.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn starting_font(
+    kde: Option<DesktopFont>,
+    installed_names: &[String],
+    generic: impl FnOnce() -> Option<String>,
+) -> Option<DesktopFont> {
+    if kde
+        .as_ref()
+        .is_some_and(|font| installed(&font.family, installed_names).is_some())
+    {
+        return kde;
+    }
+    match generic() {
+        Some(family) => Some(DesktopFont {
+            family,
+            size_px: kde.and_then(|font| font.size_px),
+        }),
+        None => kde,
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use gpui::{App, AppContext as _, SharedString, font, px};
     use gpui_component::Theme;
 
-    use super::{DesktopFont, Role, installed, kde_general_font, parse_pango};
+    use super::{DesktopFont, Role, installed, kde_general_font, parse_pango, starting_font};
 
     const PORTAL_NAMESPACE: &str = "org.gnome.desktop.interface";
 
+    /// Puts each role's starting font, from `kdeglobals` or fontconfig, on
+    /// the theme at once, then the portal's fonts once it answers.
     pub(super) fn apply(cx: &mut App) {
         let kdeglobals = dirs::config_dir()
             .and_then(|dir| std::fs::read_to_string(dir.join("kdeglobals")).ok())
             .unwrap_or_default();
         for role in Role::ALL {
-            let first = kde_general_font(&kdeglobals, role.kde_key()).or_else(|| {
-                generic(role, cx).map(|family| DesktopFont {
-                    family,
-                    size_px: None,
-                })
-            });
-            if let Some(desktop) = first {
+            let kde = kde_general_font(&kdeglobals, role.kde_key());
+            let names = cx.text_system().all_font_names();
+            if let Some(desktop) = starting_font(kde, &names, || generic(role, cx)) {
                 set(role, &desktop, cx);
             }
         }

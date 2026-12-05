@@ -2,7 +2,8 @@
 //! in Numero's own words. Opening one adds it as a new calculation, which
 //! the user may edit or delete like any other.
 
-/// A sample calculation the Help menu offers.
+/// A sample calculation the Help menu offers. Its numbers have no fraction,
+/// so it reads the same whichever character is the decimal separator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sample {
     pub name: &'static str,
@@ -68,21 +69,21 @@ total",
 180 cm in feet
 2 cups in ml
 350 °F in °C
-1.5 TB in GB
+2 TB in GB
 90 minutes in hours",
     },
     Sample {
         name: "Sum",
         text: "\
 # Groceries
-Bread: 3.20
-Cheese: 7.85
-Apples: 4.10
+Bread: 3
+Cheese: 8
+Apples: 4
 sum
 
 # Hardware store
 Paint: 24
-Brushes: 9.50
+Brushes: 9
 average",
     },
     Sample {
@@ -100,8 +101,8 @@ time in New York",
         text: "\
 # Road trip
 distance = 640 km
-consumption = 6.5
-fuel price = 1.85 EUR
+consumption = 7
+fuel price = 2 EUR
 litres = distance / 100 * consumption
 litres * fuel price",
     },
@@ -110,7 +111,7 @@ litres * fuel price",
         text: "\
 # Functions
 sqrt(144)
-round(7.65)
+round(23 / 3)
 abs(-12)
 sin(30)
 log 10 (1000)
@@ -122,7 +123,7 @@ fact(6)",
 # Design units
 em = 18px
 ppi = 132
-2.5 em in px
+3 em in px
 24 pt in px
 1 inch in px
 320 px in em",
@@ -135,16 +136,23 @@ mod tests {
 
     use super::*;
 
-    fn errors(text: &str) -> Vec<(usize, &str)> {
-        let mut engine = Engine::new(Config::default());
+    /// Returns fixed USD and EUR rates.
+    fn rates() -> Rates {
         let per_usd = [("USD", 1.), ("EUR", 0.92)]
             .into_iter()
             .map(|(code, rate)| (code.to_owned(), rate))
             .collect();
-        engine.set_rates(Rates {
+        Rates {
             per_usd,
             fetched_at: None,
-        });
+        }
+    }
+
+    /// Evaluates `text` with fixed USD and EUR rates. Returns the index and text
+    /// of each line that is an error.
+    fn errors(text: &str) -> Vec<(usize, &str)> {
+        let mut engine = Engine::new(Config::default());
+        engine.set_rates(rates());
         let results = engine.evaluate(text);
         text.lines()
             .zip(results)
@@ -160,6 +168,59 @@ mod tests {
             assert_eq!(errors(sample.text), [], "sample {}", sample.name);
         }
         assert_eq!(errors(SYNTAX_GUIDE), []);
+    }
+
+    /// Returns what each line of `text` shows with `decimal` as the decimal
+    /// separator and `grouping` between thousands, written back with a
+    /// decimal point and comma grouping.
+    fn shown(text: &str, decimal: char, grouping: char) -> Vec<Option<String>> {
+        let mut engine = Engine::new(Config {
+            decimal_separator: decimal,
+            grouping_separator: Some(grouping),
+            ..Config::default()
+        });
+        engine.set_rates(rates());
+        engine
+            .evaluate(text)
+            .into_iter()
+            .map(|result| {
+                result
+                    .display
+                    .map(|display| with_a_point(&display, decimal, grouping))
+            })
+            .collect()
+    }
+
+    /// Returns `shown` with `decimal` between digits written as a point and
+    /// `grouping` between digits as a comma.
+    fn with_a_point(shown: &str, decimal: char, grouping: char) -> String {
+        let chars: Vec<char> = shown.chars().collect();
+        let digit = |at: Option<usize>| {
+            at.and_then(|at| chars.get(at))
+                .is_some_and(char::is_ascii_digit)
+        };
+        chars
+            .iter()
+            .enumerate()
+            .map(|(at, &c)| match c {
+                c if !(digit(at.checked_sub(1)) && digit(Some(at + 1))) => c,
+                c if c == decimal => '.',
+                c if c == grouping => ',',
+                c => c,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_samples_read_the_same_with_comma_decimals() {
+        let texts = SAMPLES
+            .iter()
+            .filter(|sample| sample.name != "Dates")
+            .map(|sample| sample.text)
+            .chain([SYNTAX_GUIDE]);
+        for text in texts {
+            assert_eq!(shown(text, ',', '.'), shown(text, '.', ','), "{text}");
+        }
     }
 
     #[test]

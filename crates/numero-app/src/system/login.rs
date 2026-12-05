@@ -28,11 +28,17 @@ pub(super) fn autostarted(args: &[OsString]) -> bool {
     args.iter().any(|arg| arg == AUTOSTART_OPTION)
 }
 
+/// Always `false`: there is no login list to read on this system.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) const fn is_on() -> bool {
     false
 }
 
+/// Changes nothing, whether asked to turn opening at login on or off.
+///
+/// # Errors
+///
+/// Always: this system isn't supported.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) fn set(_on: bool) -> Result<(), String> {
     Err("opening at login isn't supported on this system".to_owned())

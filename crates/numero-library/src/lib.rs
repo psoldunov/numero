@@ -10,10 +10,11 @@
 //! folder.
 //!
 //! Another device may change the folder at any time. [`Library::rescan`]
-//! reports what changed since the library last read or wrote each file, and
-//! [`Library::save`] never overwrites a file changed behind its back: it
-//! writes a conflict copy beside it instead. [`watch`] tells the app when
-//! to rescan.
+//! reports what changed since the library last read or wrote each file;
+//! [`scan`] and [`Library::apply`] do the same with the listing made apart.
+//! [`Library::save`] writes a conflict copy when it detects an external edit
+//! before saving. On filesystems with atomic exchange, it also preserves
+//! edits that arrive during the save. [`watch`] tells the app when to rescan.
 
 mod files;
 mod id;
@@ -25,8 +26,9 @@ mod watch;
 
 use std::path::PathBuf;
 
+pub use files::MAX_FILE_BYTES;
 pub use id::CalculationId;
-pub use library::Library;
+pub use library::{Library, Scan, scan};
 pub use watch::{FolderWatcher, watch};
 
 /// The calculations folder when the user hasn't picked one:
@@ -48,15 +50,36 @@ pub struct Entry {
     /// Its first non-empty line, if it has one.
     pub title: Option<String>,
     pub text: String,
+    /// Searchable text, folded once when the entry is loaded.
+    folded: String,
 }
 
 impl Entry {
-    /// Whether `query` appears in the calculation, ignoring case. An empty
-    /// query matches everything.
-    pub fn matches(&self, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
-        query.is_empty() || self.text.to_lowercase().contains(&query)
+    /// The entry of the calculation `id`, which holds `text`.
+    pub fn new(id: CalculationId, text: String) -> Self {
+        Self {
+            id,
+            title: title(&text),
+            folded: fold_search(&text),
+            text,
+        }
     }
+
+    /// Returns `query` trimmed and folded for [`Entry::matches`].
+    pub fn needle(query: &str) -> String {
+        fold_search(query.trim())
+    }
+
+    /// Whether `needle`, as [`Entry::needle`] makes one, appears in the
+    /// calculation, ignoring case. An empty one matches everything.
+    pub fn matches(&self, needle: &str) -> bool {
+        self.folded.contains(needle)
+    }
+}
+
+/// Lowercases `text` for search, folding both forms of Greek lowercase sigma together.
+fn fold_search(text: &str) -> String {
+    text.to_lowercase().replace('ς', "σ")
 }
 
 /// The first non-empty line of `text`, trimmed.
@@ -72,9 +95,9 @@ pub fn title(text: &str) -> Option<String> {
 pub enum Saved {
     /// The text is in the calculation's file.
     Written,
-    /// The file had changed on disk since the library last read it, so it
-    /// was left alone and the text went to a new calculation, `copy`, which
-    /// is now the open one.
+    /// An external edit, unreadable file or changed filename prevented an
+    /// in-place save. The text went to the new calculation `copy`, which is
+    /// now the open one.
     Conflict { copy: CalculationId },
 }
 
@@ -85,12 +108,13 @@ pub struct Changes {
     pub added: Vec<CalculationId>,
     /// Files gone from the folder, now gone from the list.
     pub removed: Vec<CalculationId>,
-    /// Files whose text differs from what the library last read or wrote.
-    /// Each new text is reported once; [`Library::load`] accepts it.
+    /// Files whose text or readability changed. This includes a return to the
+    /// saved text after a reported edit. [`Library::load`] accepts the current text.
     pub modified: Vec<CalculationId>,
 }
 
 impl Changes {
+    /// Returns whether there are no additions, removals or modifications.
     pub fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty() && self.modified.is_empty()
     }

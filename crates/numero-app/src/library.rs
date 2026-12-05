@@ -8,11 +8,11 @@
 use std::path::{Path, PathBuf};
 
 pub(crate) use numero_library::{
-    CalculationId, Changes, Entry, FolderWatcher, Library, Saved, title, watch,
+    CalculationId, Changes, Entry, FolderWatcher, Library, Saved, Scan, scan, title, watch,
 };
 
 /// What the first run shows: Numi's own welcome sample.
-pub(crate) const SAMPLE: &str = "# Sample\n8 / (45 - 20%)\n5 inches in cm\n$9 in Euro";
+pub(crate) const SAMPLE: &str = "# Sample\n\n8 / (45 - 20%)\n5 inches in cm\n$9 in Euro";
 
 /// Where libraries live: the machine-only state, and the folder used when
 /// the user hasn't picked one.

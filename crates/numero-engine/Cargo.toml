@@ -9,8 +9,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-chrono.workspace = true
+chrono = { workspace = true, features = ["unstable-locales"] }
 chrono-tz.workspace = true
+iana-time-zone.workspace = true
 rust_decimal.workspace = true
 thiserror.workspace = true
 

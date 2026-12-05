@@ -16,6 +16,7 @@ path = "src/main.rs"
 numero-engine.workspace = true
 numero-extensions.workspace = true
 numero-rates.workspace = true
+unicode-width = "0.2.3"
 
 [lints]
 workspace = true

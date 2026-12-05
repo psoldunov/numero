@@ -12,7 +12,6 @@
 //! calculation, as Numi's `application(_:openFile:)` does.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
@@ -20,10 +19,6 @@ use serde::{Deserialize, Serialize};
 
 /// The scheme, without its colon.
 pub(crate) const SCHEME: &str = "numero";
-
-/// The largest file opened as a calculation: Numi's calculations are a few
-/// lines; anything this big is not one.
-const MAX_FILE_BYTES: u64 = 4 << 20;
 
 /// The longest text a link may carry.
 const MAX_TEXT_BYTES: usize = 1 << 20;
@@ -204,24 +199,15 @@ pub(crate) fn from_args(args: impl IntoIterator<Item = OsString>, cwd: &Path) ->
         .collect()
 }
 
-/// The text of the file at `path`, to open as a calculation.
-pub(crate) fn read_calculation(path: &Path) -> Result<String, String> {
-    let shown = path.display();
-    let metadata = fs::metadata(path).map_err(|error| format!("{shown}: {error}"))?;
-    if !metadata.is_file() {
-        return Err(format!("{shown} isn't a file"));
-    }
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err(format!("{shown} is too big to be a calculation"));
-    }
-    let bytes = fs::read(path).map_err(|error| format!("{shown}: {error}"))?;
-    String::from_utf8(bytes).map_err(|_| format!("{shown} isn't UTF-8 text"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// `url` parsed as a link.
+    ///
+    /// # Panics
+    ///
+    /// When it doesn't parse.
     fn link(url: &str) -> Link {
         parse_link(url).unwrap()
     }
@@ -340,19 +326,5 @@ mod tests {
             })
             .is_valid()
         );
-    }
-
-    #[test]
-    fn a_text_file_reads_as_a_calculation_and_anything_else_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let text = dir.path().join("a.numi");
-        fs::write(&text, "1 + 2\n").unwrap();
-        assert_eq!(read_calculation(&text).unwrap(), "1 + 2\n");
-
-        let binary = dir.path().join("b.numi");
-        fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
-        assert!(read_calculation(&binary).is_err());
-        assert!(read_calculation(dir.path()).is_err());
-        assert!(read_calculation(&dir.path().join("missing")).is_err());
     }
 }

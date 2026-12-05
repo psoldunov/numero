@@ -251,7 +251,7 @@ Numi has no postfix `!` [obs: no `!` operator or literal]. Factorial is the func
 
 - The evaluator repeatedly takes the operator with the highest priority, picking the leftmost one on ties (it compares with a strict `>` while scanning left to right), applies it to its neighbours, and repeats.
   - Every binary operator is therefore left-associative, `^` included: `2^3^2 = (2^3)^2 = 64` [obs logic; verify on a real install].
-  - `a * b ^ c` = `a * (b^c)` (300 > 200); `a + b * c` = `a + (b*c)`; `5 & 3 + 1` = `5 & 4` (200 > 100). Unlike C, the bitwise operators bind tighter than `+` and `-`.
+  - `a * b ^ c` = `a * (b^c)` (300 > 200); `a + b * c` = `a + (b*c)`; `5 & 3 + 1` = `(5 & 3) + 1` (200 > 100). Unlike C, the bitwise operators bind tighter than `+` and `-`.
   - `in`/`to` has priority 300, the same as `^`. By the leftmost rule, `1 + 2 m in cm` converts `2 m` first and then adds. Whether Numi converts the whole line first is [unk]; `ExplicitUnitConversionMatcher` probably treats a trailing `in <unit>` separately.
 - Unary minus [obs: `FUN_00090e90` gives a `-` operator with no left operand the attribute `opPriority = 1000`]: it binds tighter than everything else, so `-2^2 = 4` and `2 * -3 = -6`. A `-` written directly before digits is already part of the number token (§2.1).
 - Parentheses are grouped and evaluated as sub-expressions [inf: `ParenthesesExtractor` plus an `opPriority` attribute that overrides operator priority when present]. [oracle] A missing `)` leaves the line without a result (`(1 + 2`, `sqrt(16`), and so does `foo()`. A group with `;` keeps its first value (`(2; 3)` → `2`).
@@ -319,6 +319,11 @@ Unit rules [oracle] (the earlier reading, "left unit wins", was wrong):
 - Hex `0xFF` (either case), binary `0b1010`, octal `0o17`; the value is the integer. The result keeps its numeral system (`nsystem`), so `0xFF + 1` prints in hex [inf from how attributes propagate].
 - Scientific: `1.5e3`, `2E-4`, `1 000e3`.
 
+The Numero CLI chooses numeric separators from the first nonempty value of
+`LC_ALL`, `LC_NUMERIC`, and `LANG`. It reads the platform's locale data when
+available and uses built-in defaults otherwise. Phrase lookup uses
+`LC_MESSAGES` in place of `LC_NUMERIC`.
+
 ### 4.2 Output representation (`in hex` etc.)
 
 - `<expr> in hex | binary | bin | octal | decimal | dec | sci | scientific | exp | exponent | exponential` sets `nsystem` to `hex`, `bin`, `oct`, nothing (decimal), or `sci` [obs: `FUN_000a1680`].
@@ -354,10 +359,14 @@ Unit rules [oracle] (the earlier reading, "left unit wins", was wrong):
   - a result is added (so the bottom line's unit wins, and `today` plus `5` is `today` plus 5 seconds);
   - a line with nothing to calculate (blank, comment, header, unparsable text such as `sqrt of 16`) is skipped;
   - a failed calculation (`5 m in kg`, `1 / 0`, an empty `sum`) or a result the total cannot add (`1 m` then `1 kg`) empties the total for the rest of the document;
-  - a line Numi gives an empty value (a function called with the wrong arguments such as `log 100`, or `5 m in foo`) starts the total over: `5`, `log 100`, `3` → `3`.
+  - a line Numi gives an empty value (a function called with the wrong arguments such as `log 100`, or `5 m in foo`) resets a running total: `5`, `log 100`, `3` → `3`.
 - Headers: a line matching `\s*#.*` is a header, styled, with no result [obs]. It ends a `sum` block because it produces an empty value [inf].
 - Labels: in `Label: 5` the `Label:` part is ignored and the result is 5 [obs regex].
 - Comments: `//` to end of line, and `"quoted text"` anywhere in a line [obs]. A comment-only line has no result.
+
+Numero marks a line as an error if its calculation contains an out-of-range
+number or exceeds a parser limit. The line breaks the grand total. A note
+whose only calculation token is an out-of-range literal is skipped.
 
 ---
 
@@ -367,7 +376,7 @@ Unit rules [oracle] (the earlier reading, "left unit wins", was wrong):
 - [oracle] A conversion word followed by an unknown word fails the line (`5 m in foo`, `pi in deg`, `1 sq ft in sq in`), and so does a month (`255 in oct`). Followed by a known phrase that is not a target, or by nothing, it is ignored (`5 m in K` → `5 m`, `5 m in` → `5 m`, `1 sq in in cm2` → `1 cm²`). A bare number takes the target unit (`5 in km` → `5 km`, `pi in rad` → `3.14 rad`).
 - `ConversionOperation` only converts within one base unit. Currency goes through USD (§1.2).
 - Mixed-unit arithmetic takes the right operand's unit (§2.4) [oracle].
-- Mixed currencies: `$5 + 3 EUR` gives a USD result at the latest rates. With no rates (offline before the first fetch) the converters return NaN and the line has no result [obs: converters return `notANumber`].
+- Mixed currencies: `$5 + 3 EUR` gives a result in EUR at the latest rates. With no rates (offline before the first fetch) the converters return NaN and the line has no result [obs: converters return `notANumber`].
 - A failed conversion between incompatible categories leaves the line without a result; Numi shows nothing rather than an error message [inf].
 
 ---
@@ -431,6 +440,14 @@ Unit rules [oracle] (the earlier reading, "left unit wins", was wrong):
 | C | short | none | `10/14/26` |
 
 Selection [inf from the branch structure, which calls two calendar predicates `FUN_00095c10`/`FUN_00095d40`]: a value whose time falls on the current day uses B (`now`, `time`, `2:30 pm HKT in Berlin`); any other day uses A for `regular` and C for `short`. [oracle] The two predicates are "time is 12:00" and "date is today": a value at 12:00 (seconds ignored) shows only its date, which is how `today`, `tomorrow`, `12:00` and `today + 1 week` read; otherwise a value whose date, in the zone it is shown in, equals today's local date shows only the time; anything else shows both (`now in JST` → `10/15/26, 4:22 AM` in the evening in Berlin). macOS 27 puts U+202F before AM/PM; Numero uses a plain space (Deliberate deviations).
+
+The CLI and desktop app pass the same date and time configuration to the
+engine. The CLI and the Linux app use the first nonempty value of `LC_ALL`,
+`LC_TIME`, and `LANG`. The macOS app uses the current system locale. Dates
+are numeric, with a year-month-day fallback when Chrono's pattern includes
+words and Numero has no numeric pattern for the locale. Times in en_US,
+en_PH, en_AU, en_CA, en_IN, and en_NZ use AM/PM. Other configured locales
+use a 24-hour clock. Unrecognized locale tags use the default US formatting.
 
 ---
 

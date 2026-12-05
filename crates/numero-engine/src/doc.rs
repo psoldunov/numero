@@ -2,11 +2,11 @@
 //! `prev`, `sum`/`avg` blocks and the grand total.
 //!
 //! Every line's result (or its absence) feeds the next: `prev` is the line
-//! directly above, `sum` walks up from there to the first line without a
-//! result, and the grand total adds every result up (§5 [oracle]). A line
-//! whose calculation fails (NaN), or a result the total cannot add,
+//! directly above, `sum` folds the consecutive results above it, and the grand
+//! total adds every result up (§5 [oracle]). A line whose calculation fails
+//! (NaN), or a result the total cannot add,
 //! empties the grand total for the rest of the document; a line Numi gives
-//! an empty value (`log 100`, `5 m in foo`) starts it over; blank,
+//! an empty value (`log 100`, `5 m in foo`) resets a running total; blank,
 //! comment and unparsable lines leave it alone.
 //!
 //! Variable names ignore case and may contain spaces (`Total cost = 5`,
@@ -18,16 +18,16 @@ use crate::eval::{Scope, eval, quantity, unit_ref};
 use crate::ext::ExtFunction;
 use crate::lexer::{NumberStyle, Sym, Tok, Token, lex, normalize_name};
 use crate::num::Num;
-use crate::parser::{BinOp, Expr, P, parse, resolve};
-use crate::units::{Dim, UnitEnv, UnitTable};
-use crate::value::{Unit, Value};
+use crate::parser::{BinOp, Expr, P, ParseError, parse, resolve};
+use crate::units::{Dim, EmLength, Factor, UnitEnv, UnitTable};
+use crate::value::{Eval, Unit, Value, fail};
 use crate::vocab::{Meaning, Vocab};
 use crate::{Config, EvalContext, LineKind, LineResult, Rates, Span, TokenClass};
 
 /// CSS defaults before a document sets `ppi` or `em` (§1.5).
 pub const DEFAULT_ENV: UnitEnv = UnitEnv {
     ppi: Num::Float(96.0),
-    em_px: Num::Float(16.0),
+    em: EmLength::Pixels(Num::Float(16.0)),
 };
 /// The molar gas constant, Numi's `r`.
 const GAS_CONSTANT: &str = "8.3144598";
@@ -76,55 +76,79 @@ struct State {
     /// The keys of `vars`, for the lexer.
     names: Vec<String>,
     block: Vec<Value>,
+    block_sum: Option<Eval<Value>>,
     prev: Option<Value>,
     env: UnitEnv,
     grand_total: Total,
 }
 
+/// Evaluate a document using the given settings and runtime inputs, returning line results and the grand total.
 pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
-    let ppi = setting(inputs.config.ppi);
+    let default_ppi = setting(inputs.config.ppi);
     let mut vars: HashMap<String, Value> = HashMap::new();
     vars.insert("r".into(), Value::plain(Num::exact(GAS_CONSTANT)));
-    vars.insert("ppi".into(), Value::plain(ppi));
     vars.extend(
         inputs
             .globals
             .iter()
             .map(|(name, value)| (normalize_name(name), *value)),
     );
+    let ppi = vars
+        .get("ppi")
+        .and_then(|value| validated_ppi(*value).ok())
+        .unwrap_or(default_ppi);
+    vars.insert("ppi".into(), Value::plain(ppi));
+    let mut env = UnitEnv {
+        ppi,
+        em: EmLength::Pixels(setting(inputs.config.em_px)),
+    };
+    if let Some(em) = vars
+        .remove("em")
+        .and_then(|value| em_length(value, env, inputs.vocab))
+    {
+        env.em = em;
+    }
     let names = vars.keys().cloned().collect();
     let mut state = State {
         vars,
         names,
         block: Vec::new(),
+        block_sum: None,
         prev: None,
-        env: UnitEnv {
-            ppi,
-            em_px: setting(inputs.config.em_px),
-        },
+        env,
         grand_total: Total::Empty,
     };
     let lines = document
         .split('\n')
         .map(|line| {
+            let env_before_line = state.env;
             let (result, effect) =
                 evaluate_line(line.strip_suffix('\r').unwrap_or(line), inputs, &mut state);
             state.prev = None;
+            if !matches!(effect, Effect::Value(_)) {
+                state.block.clear();
+                state.block_sum = None;
+            }
             match effect {
                 Effect::Value(value) => {
+                    if state.env != env_before_line {
+                        rebuild_block_sum(&mut state, inputs);
+                    }
+                    state.block_sum = Some(add_to_block_sum(
+                        state.block_sum,
+                        value,
+                        &scope(inputs, &state),
+                    ));
                     state.block.push(value);
                     add_to_total(&mut state, value, inputs);
                     state.prev = Some(value);
                 }
-                Effect::Skip => state.block.clear(),
-                Effect::Reset => {
-                    state.block.clear();
+                Effect::Skip => {}
+                Effect::Reset if !matches!(state.grand_total, Total::Broken) => {
                     state.grand_total = Total::Empty;
                 }
-                Effect::Break => {
-                    state.block.clear();
-                    state.grand_total = Total::Broken;
-                }
+                Effect::Reset => {}
+                Effect::Break => state.grand_total = Total::Broken,
             }
             result
         })
@@ -138,10 +162,12 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
     }
 }
 
+/// Convert a configured floating-point setting to the closest available decimal representation.
 fn setting(value: f64) -> Num {
     Num::parse(&value.to_string()).unwrap_or(Num::Float(value))
 }
 
+/// Borrow runtime inputs and document state to construct the evaluation scope for this line.
 fn scope<'a>(inputs: &'a Inputs<'_>, state: &'a State) -> Scope<'a> {
     Scope {
         rates: inputs.rates,
@@ -149,14 +175,41 @@ fn scope<'a>(inputs: &'a Inputs<'_>, state: &'a State) -> Scope<'a> {
         ctx: inputs.ctx,
         vars: &state.vars,
         prev: state.prev.as_ref(),
-        block: &state.block,
+        block_sum: state.block_sum,
+        block_count: state.block.len(),
         env: state.env,
         functions: inputs.functions,
     }
 }
 
-/// The grand total adds every result with `+`; one that cannot be added
-/// breaks it for good (§5 [oracle]).
+/// Fold a value into the block sum using the scope's conversions.
+///
+/// # Errors
+///
+/// Returns a previous or new addition error for an incompatible block.
+fn add_to_block_sum(sum: Option<Eval<Value>>, value: Value, scope: &Scope<'_>) -> Eval<Value> {
+    match sum {
+        Some(sum) => crate::eval::binary(BinOp::Add, sum?, value, scope),
+        None => Ok(value),
+    }
+}
+
+/// Recompute the document's block sum with the current CSS settings
+/// and runtime inputs, preserving the original order of addition.
+fn rebuild_block_sum(state: &mut State, inputs: &Inputs<'_>) {
+    let scope = scope(inputs, state);
+    let mut sum = None;
+    for &value in &state.block {
+        sum = Some(add_to_block_sum(sum, value, &scope));
+        if matches!(sum, Some(Err(_))) {
+            break;
+        }
+    }
+    state.block_sum = sum;
+}
+
+/// Add this line's value to the document grand total under the current inputs.
+/// An incompatible result breaks the grand total (§5 [oracle]).
 fn add_to_total(state: &mut State, value: Value, inputs: &Inputs<'_>) {
     state.grand_total = match state.grand_total {
         Total::Empty => Total::Sum(value),
@@ -166,18 +219,22 @@ fn add_to_total(state: &mut State, value: Value, inputs: &Inputs<'_>) {
     };
 }
 
+/// Return a line without a value together with its kind, highlights, and document effect.
 fn result(kind: LineKind, spans: Vec<Span>, effect: Effect) -> (LineResult, Effect) {
     (
         LineResult {
             kind,
             display: None,
-            number: None,
             spans,
         },
         effect,
     )
 }
 
+/// Evaluate the line using the inputs and document state, applying any
+/// assignment and returning the line result and its document effect.
+/// A bare `prev` with nothing above leaves the grand total alone (§5 [oracle]).
+/// An out-of-range literal alone among free text is a note.
 fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineResult, Effect) {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -192,18 +249,18 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
         return result(LineKind::Header, vec![span], Effect::Skip);
     }
     let mut spans = Vec::new();
-    let mut start = 0;
-    if let Some(end) = label_end(line) {
+    let style = NumberStyle {
+        decimal: inputs.config.decimal_separator,
+        grouping: inputs.config.grouping_separator,
+    };
+    let mut tokens = lex(line, 0, inputs.vocab, style, &state.names);
+    if let Some(end) = label_end(line, &tokens) {
         spans.push(Span {
             range: lead..end,
             class: TokenClass::Label,
         });
-        start = end;
+        tokens = lex(line, end, inputs.vocab, style, &state.names);
     }
-    let style = NumberStyle {
-        decimal: inputs.config.decimal_separator,
-    };
-    let tokens = lex(line, start, inputs.vocab, style, &state.names);
     let assignment = split_assignment(line, &tokens);
     let body = &tokens[assignment.as_ref().map_or(0, |a| a.operator + 1)..];
     let (resolved, classes) = resolve(body);
@@ -228,49 +285,82 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
     let resets = resolved
         .iter()
         .any(|p| matches!(p, P::Fail { resets: true }));
-    let Some(expr) = parse(resolved) else {
-        let effect = if resets { Effect::Reset } else { Effect::Skip };
-        return result(LineKind::Comment, spans, effect);
+    if body
+        .iter()
+        .any(|token| matches!(token.tok, Tok::InvalidNumber))
+    {
+        if assignment.is_none()
+            && resolved.len() == 1
+            && body.iter().any(|token| matches!(token.tok, Tok::Ident))
+            && !body.windows(2).any(|pair| {
+                matches!(
+                    (&pair[0].tok, &pair[1].tok),
+                    (Tok::InvalidNumber, Tok::Phrase(meanings))
+                        | (Tok::Phrase(meanings), Tok::InvalidNumber)
+                        if meanings.iter().any(|m| matches!(m, Meaning::Currency(_) | Meaning::Unit(_)))
+                )
+            })
+        {
+            return result(LineKind::Comment, spans, Effect::Skip);
+        }
+        return result(LineKind::Error, spans, Effect::Break);
+    }
+    let expr = match parse(resolved) {
+        Ok(expr) => expr,
+        Err(ParseError::Limit) => return result(LineKind::Error, spans, Effect::Break),
+        Err(ParseError::Syntax) => {
+            let effect = if resets { Effect::Reset } else { Effect::Skip };
+            return result(LineKind::Comment, spans, effect);
+        }
     };
-    let outcome = eval(&expr, &scope(inputs, state));
+    let outcome = eval(&expr, &scope(inputs, state)).and_then(|value| {
+        if let Some(name) = assignment.and_then(|a| a.name) {
+            assign(state, name, value, inputs.vocab)?;
+        }
+        Ok(value)
+    });
     match outcome {
         Ok(value) => {
-            if let Some(name) = assignment.and_then(|a| a.name) {
-                assign(state, name, value, inputs.vocab);
-            }
             let line_result = LineResult {
                 kind: LineKind::Value,
                 display: Some(value.display(inputs.vocab, inputs.config, inputs.ctx)),
-                number: value.number(),
                 spans,
             };
             (line_result, Effect::Value(value))
         }
-        // `prev` with nothing above is empty rather than a failure, so
-        // it leaves the grand total alone (§5 [oracle]).
-        Err(_) if expr == Expr::Prev => result(LineKind::Comment, spans, Effect::Skip),
+        Err(_) if expr == Expr::Prev && state.prev.is_none() => {
+            result(LineKind::Comment, spans, Effect::Skip)
+        }
         Err(e) if e.empty => result(LineKind::Error, spans, Effect::Reset),
         Err(_) => result(LineKind::Error, spans, Effect::Break),
     }
 }
 
-/// `Label: 5` (§2.1): everything up to and including the last colon is a
-/// label, except colons inside clock times (`2:30`) or after a comment.
-fn label_end(line: &str) -> Option<usize> {
-    let code_end = [line.find("//"), line.find('"')]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(line.len());
-    let bytes = line.as_bytes();
-    let in_clock = |i: usize| {
-        i > 0 && bytes[i - 1].is_ascii_digit() && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
-    };
-    let colon = line[..code_end]
-        .char_indices()
-        .filter(|&(i, c)| c == ':' && !in_clock(i))
-        .map(|(i, _)| i)
-        .next_back()?;
+/// Return the position after the last label colon using the line's tokens
+/// to exclude valid clocks, quoted text and trailing comments (§2.1).
+fn label_end(line: &str, tokens: &[Token]) -> Option<usize> {
+    let mut ignored = tokens
+        .iter()
+        .filter_map(|token| match &token.tok {
+            Tok::Time { .. } | Tok::Comment => Some(token.span.clone()),
+            Tok::Phrase(meanings) if meanings.contains(&Meaning::GmtOffset) => {
+                let start = token.span.start;
+                let end = start + line[token.span.clone()].trim_end_matches(':').len();
+                Some(start..end)
+            }
+            _ => None,
+        })
+        .peekable();
+    let mut colon = None;
+    for (index, _) in line.match_indices(':') {
+        while ignored.peek().is_some_and(|span| span.end <= index) {
+            ignored.next();
+        }
+        if !ignored.peek().is_some_and(|span| span.contains(&index)) {
+            colon = Some(index);
+        }
+    }
+    let colon = colon?;
     line[..colon]
         .chars()
         .any(char::is_alphanumeric)
@@ -286,7 +376,8 @@ struct Assignment {
     name: Option<String>,
 }
 
-/// `name = …`, `name equal …`, `name is …`.
+/// Find the assignment operator among the line tokens and return its
+/// index and normalized variable name, when the name is valid.
 fn split_assignment(line: &str, tokens: &[Token]) -> Option<Assignment> {
     let operator = tokens.iter().position(|t| match &t.tok {
         Tok::Sym(Sym::Assign) => true,
@@ -307,25 +398,43 @@ fn split_assignment(line: &str, tokens: &[Token]) -> Option<Assignment> {
     })
 }
 
-/// Store a variable. `ppi` and `em` also retune CSS units for the lines
-/// below; `em` stays usable as a unit, so it is not stored as a variable.
-fn assign(state: &mut State, name: String, value: Value, vocab: &Vocab) {
+/// Assign a named value to the document state using its vocabulary.
+/// `em` updates the CSS length without shadowing the unit. An invalid
+/// `ppi` returns an error and preserves the previous setting.
+///
+/// # Errors
+///
+/// Returns an error when `ppi` is assigned a non-positive, non-finite,
+/// or unit-bearing value.
+fn assign(state: &mut State, name: String, value: Value, vocab: &Vocab) -> Eval<()> {
     match name.as_str() {
         "em" => {
-            if let Some(px) = pixels(value, state.env, vocab) {
-                state.env.em_px = px;
+            if let Some(em) = em_length(value, state.env, vocab) {
+                state.env.em = em;
             }
         }
         "ppi" => {
-            if let Ok(q) = quantity(value) {
-                state.env.ppi = q.n;
-            }
+            state.env.ppi = validated_ppi(value)?;
             store(state, name, value);
         }
         _ => store(state, name, value),
     }
+    Ok(())
 }
 
+/// Return the numeric PPI for a positive finite unitless value.
+///
+/// # Errors
+/// Returns a line error for any other value.
+fn validated_ppi(value: Value) -> Eval<Num> {
+    let q = quantity(value)?;
+    if q.unit != Unit::None || q.n.is_negative() || q.n.is_zero() || !q.n.is_finite() {
+        return fail();
+    }
+    Ok(q.n)
+}
+
+/// Store the named value and add a new name to the document's lexer lookup list.
 fn store(state: &mut State, name: String, value: Value) {
     if !state.vars.contains_key(&name) {
         state.names.push(name.clone());
@@ -333,13 +442,20 @@ fn store(state: &mut State, name: String, value: Value) {
     state.vars.insert(name, value);
 }
 
-fn pixels(value: Value, env: UnitEnv, vocab: &Vocab) -> Option<Num> {
+/// Interpret a CSS size using the document's settings and vocabulary.
+/// Bare numbers and pixels track PPI. Physical lengths convert to metres,
+/// and a size expressed in em scales the previous size in its own basis.
+fn em_length(value: Value, env: UnitEnv, vocab: &Vocab) -> Option<EmLength> {
     let q = quantity(value).ok()?;
     match q.unit {
-        Unit::None => Some(q.n),
-        Unit::Phys(u) if vocab.dim(u) == Dim::Length => {
-            vocab.convert(q.n, u, unit_ref(vocab, "pixel")?, env)
-        }
+        Unit::None => Some(EmLength::Pixels(q.n)),
+        Unit::Phys(u) if vocab.dim(u) == Dim::Length => match vocab.unit_def(u).factor {
+            Factor::Pixel => Some(EmLength::Pixels(q.n)),
+            Factor::Em => Some(env.em.scale(q.n)),
+            Factor::Ratio(_) => vocab
+                .convert(q.n, u, unit_ref(vocab, "meter")?, env)
+                .map(EmLength::Metres),
+        },
         _ => None,
     }
 }

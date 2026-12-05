@@ -22,8 +22,9 @@ use crate::value::{Eval, Quantity, Unit, Value, fail};
 use crate::vocab::{NumFmt, PctOp, Vocab};
 use crate::{EvalContext, Rates};
 
-/// e to the 28 digits a decimal holds.
-pub const E: &str = "2.718281828459045235360287471";
+/// The source digits of Euler's number. The numeric parser chooses the stored precision.
+pub const E: &str =
+    "2.718281828459045235360287471352662497757247093699959574966967627724076630353547";
 
 /// Everything an expression can refer to.
 #[derive(Debug)]
@@ -34,44 +35,44 @@ pub struct Scope<'a> {
     pub vars: &'a HashMap<String, Value>,
     /// The result of the line directly above, if it had one.
     pub prev: Option<&'a Value>,
-    /// The results directly above, up to the nearest line without one.
-    pub block: &'a [Value],
+    /// The consecutive block above this line, folded top to bottom with addition.
+    pub block_sum: Option<Eval<Value>>,
+    /// The number of values in the consecutive block above this line.
+    pub block_count: usize,
     pub env: UnitEnv,
     pub functions: &'a [ExtFunction],
 }
 
+/// Evaluate an expression against the scope and reject unrepresentable results.
+/// Numi's double-to-decimal conversion supplies π. An empty previous line
+/// counts as zero in the left operand of addition. Zone conversions apply
+/// after now (§1.5, §5, §8.3 [oracle]).
+///
+/// # Errors
+/// Returns a line error for invalid operations or non-displayable values.
 pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Eval<Value> {
-    match expr {
+    let value = match expr {
         Expr::Num(n, fmt) => Ok(Value::Q(Quantity {
             n: *n,
             unit: Unit::None,
             fmt: *fmt,
         })),
-        Expr::Var(name) => scope
-            .vars
-            .get(name)
-            .copied()
-            .map_or_else(|| fail(format!("unknown {name}")), Ok),
-        // π as Numi stores it: `NSDecimalNumber(double: M_PI)` (§1.5).
+        Expr::Var(name) => scope.vars.get(name).copied().map_or_else(fail, Ok),
         Expr::Pi => Ok(Value::plain(
             Num::from_double(std::f64::consts::PI).unwrap_or(Num::ZERO),
         )),
         Expr::E => Ok(Value::plain(Num::exact(E))),
-        Expr::Prev => scope
-            .prev
-            .copied()
-            .map_or_else(|| fail("no previous result"), Ok),
+        Expr::Prev => scope.prev.copied().map_or_else(fail, Ok),
         Expr::Sum => total(scope),
         Expr::Avg => average(scope),
-        Expr::Date(word) => Ok(dates::date_word(*word, scope.ctx)),
+        Expr::Date(word) => dates::date_word(*word, scope.ctx),
         Expr::Now(zone) => Ok(dates::now(*zone, scope.ctx)),
         Expr::Clock { .. } | Expr::Meridiem(..) => dates::clock(expr, None, scope.ctx),
         Expr::InZone(inner, tz) => dates::in_zone(inner, *tz, scope),
         Expr::Day(day, month) => dates::day_of_month(eval(day, scope)?, *month, scope.ctx),
         Expr::Neg(inner) => negate(eval(inner, scope)?),
-        // An empty `prev` adds as nothing: `prev + 1` is 1 (§5 [oracle]).
-        Expr::Bin(BinOp::Add, a, b) if **a == Expr::Prev && scope.prev.is_none() => eval(b, scope),
         Expr::Bin(op, a, b) => binary(*op, eval(a, scope)?, eval(b, scope)?, scope),
+        Expr::Add(terms) => add_terms(terms, scope),
         Expr::Pct(op, a, b) => percent_op(
             *op,
             quantity(eval(a, scope)?)?,
@@ -94,38 +95,83 @@ pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Eval<Value> {
         }
         Expr::Convert(inner, target) => {
             let value = eval(inner, scope)?;
-            // `in <zone>` converts only `now`; after any other time, a
-            // date or a number it is ignored (§8.3 [oracle]).
             let converts_zone = matches!(inner.as_ref(), Expr::Now(_));
             match (value, target) {
                 (_, Target::Zone(_) | Target::Local) if !converts_zone => Ok(value),
                 _ => convert(value, *target, scope),
             }
         }
+    }?;
+    valid_result(value)
+}
+
+/// Evaluate the terms in the supplied scope and apply their operators in order.
+///
+/// # Errors
+/// Returns the first term or arithmetic error.
+fn add_terms(terms: &[(BinOp, Expr)], scope: &Scope<'_>) -> Eval<Value> {
+    let terms = if scope.prev.is_none() && matches!(terms, [(_, Expr::Prev), (BinOp::Add, _), ..]) {
+        &terms[1..]
+    } else {
+        terms
+    };
+    let Some(((_, first), rest)) = terms.split_first() else {
+        return fail();
+    };
+    rest.iter().try_fold(eval(first, scope)?, |a, (op, b)| {
+        binary(*op, a, eval(b, scope)?, scope)
+    })
+}
+
+/// Return the calculated value when it can be stored and displayed.
+///
+/// # Errors
+/// Returns a line error for non-finite quantities or out-of-range wall times.
+fn valid_result(value: Value) -> Eval<Value> {
+    match value {
+        Value::Q(q) if !q.n.is_finite() => fail(),
+        Value::Date(m) if m.local().is_none() => fail(),
+        _ => Ok(value),
     }
 }
 
+/// Extract a quantity from a calculated value.
+///
+/// # Errors
+/// Returns a line error for a date.
 pub fn quantity(value: Value) -> Eval<Quantity> {
     match value {
         Value::Q(q) => Ok(q),
-        Value::Date(_) => fail("expected a number, got a date"),
+        Value::Date(_) => fail(),
     }
 }
 
+/// Negate the quantity's number while keeping its unit and format.
+///
+/// # Errors
+/// Returns a line error for a date.
 fn negate(value: Value) -> Eval<Value> {
     let q = quantity(value)?;
     Ok(Value::Q(q.map(q.n.neg())))
 }
 
+/// Apply the unit to a bare number or keep the same existing unit.
+///
+/// # Errors
+/// Returns a line error for a date or conflicting unit.
 fn with_unit(value: Value, unit: Unit) -> Eval<Value> {
     let q = quantity(value)?;
     match q.unit {
         Unit::None => Ok(Value::Q(Quantity { unit, ..q })),
         existing if existing == unit => Ok(Value::Q(q)),
-        _ => fail("a value cannot take two units"),
+        _ => fail(),
     }
 }
 
+/// Express a quantity in the given currency using the scope's exchange rates.
+///
+/// # Errors
+/// Returns a line error for non-currency units, dates or missing rates.
 fn with_currency(value: Value, code: u16, scope: &Scope<'_>) -> Eval<Value> {
     let q = quantity(value)?;
     match q.unit {
@@ -137,49 +183,57 @@ fn with_currency(value: Value, code: u16, scope: &Scope<'_>) -> Eval<Value> {
             currency(q.n, from, code, scope)?,
             Unit::Currency(code),
         ))),
-        _ => fail("a value cannot take two units"),
+        _ => fail(),
     }
 }
 
-/// `sum`: the block folded with `+` from its top line down, so the result
-/// takes the bottom line's unit; with nothing above it has no result (§5
-/// [oracle]).
+/// Return the scope's cached block sum, using the bottom line's unit (§5).
+///
+/// # Errors
+///
+/// Returns a line error for an empty or incompatible block.
 fn total(scope: &Scope<'_>) -> Eval<Value> {
-    let mut values = scope.block.iter().copied();
-    let Some(first) = values.next() else {
-        return fail("nothing to add up");
-    };
-    values.try_fold(first, |acc, v| binary(BinOp::Add, acc, v, scope))
+    scope.block_sum.unwrap_or_else(fail)
 }
 
+/// Return the scope's block total divided by its count.
+///
+/// # Errors
+/// Returns a line error for an empty or incompatible block.
 fn average(scope: &Scope<'_>) -> Eval<Value> {
-    if scope.block.is_empty() {
-        return fail("nothing to average");
+    if scope.block_count == 0 {
+        return fail();
     }
-    let count = Num::int(i64::try_from(scope.block.len()).unwrap_or(i64::MAX));
+    let count = Num::int(i64::try_from(scope.block_count).unwrap_or(i64::MAX));
     let sum = quantity(total(scope)?)?;
-    let n = sum
-        .n
-        .div(count)
-        .map_or_else(|| fail("nothing to average"), Ok)?;
+    let n = sum.n.div(count).map_or_else(fail, Ok)?;
     Ok(Value::Q(sum.map(n)))
 }
 
+/// Combine both operands with the operator and scope's conversions.
+///
+/// # Errors
+/// Returns a line error if the operation fails or its result is unrepresentable.
 pub fn binary(op: BinOp, a: Value, b: Value, scope: &Scope<'_>) -> Eval<Value> {
-    match (a, b) {
+    let value = match (a, b) {
         (Value::Q(a), Value::Q(b)) => arith(op, a, b, scope).map(Value::Q),
         (Value::Date(d), Value::Q(q)) if matches!(op, BinOp::Add | BinOp::Sub) => {
             dates::shift(d, q, op == BinOp::Sub, scope)
         }
         (Value::Q(q), Value::Date(d)) if op == BinOp::Add => dates::shift(d, q, false, scope),
         (Value::Date(a), Value::Date(b)) if op == BinOp::Sub => Ok(dates::difference(a, b, scope)),
-        _ => fail("cannot combine a date that way"),
-    }
+        _ => fail(),
+    }?;
+    valid_result(value)
 }
 
+/// Apply the operator to both quantities using the scope's conversions.
+/// The right operand's numeral system wins when it specifies one. A power
+/// preserves its base's unit, just as on Numi.
+///
+/// # Errors
+/// Returns a line error for invalid arithmetic or incompatible quantities.
 fn arith(op: BinOp, a: Quantity, b: Quantity, scope: &Scope<'_>) -> Eval<Quantity> {
-    // The right operand's numeral system wins when it has one: `1 + 0xff`
-    // and `0xff + 1` are both hex, `0xff + 1e3` is scientific.
     let fmt = if b.fmt == NumFmt::Decimal {
         a.fmt
     } else {
@@ -191,19 +245,23 @@ fn arith(op: BinOp, a: Quantity, b: Quantity, scope: &Scope<'_>) -> Eval<Quantit
         BinOp::Mul => Ok(multiply(a, b)),
         BinOp::Div => divide(a, b),
         BinOp::Mod => modulo(a, b),
-        BinOp::Pow => power(a, b),
+        BinOp::Pow => Ok(a.map(a.n.pow(b.n))),
         BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr => bitwise(op, a, b),
     }?;
     Ok(Quantity { fmt, ..result })
 }
 
+/// Add or subtract the quantities using the scope's conversions.
+/// A percentage on the right is relative to the left operand.
+///
+/// # Errors
+/// Returns a line error for incompatible units or missing rates.
 fn add(a: Quantity, b: Quantity, subtract: bool, scope: &Scope<'_>) -> Eval<Quantity> {
     let combine = |x: Num, y: Num| if subtract { x.sub(y) } else { x.add(y) };
     match (a.unit, b.unit) {
         (Unit::Percent, Unit::Percent) | (Unit::None, Unit::None) | (Unit::Percent, Unit::None) => {
             Ok(a.map(combine(a.n, b.n)))
         }
-        // PercentageAddition/Subtraction: `x ± x × p/100`.
         (_, Unit::Percent) => Ok(a.map(combine(a.n, a.n.mul(fraction(b.n))))),
         (Unit::None, _) => Ok(b.map(combine(a.n, b.n))),
         (_, Unit::None) => Ok(a.map(combine(a.n, b.n))),
@@ -214,6 +272,7 @@ fn add(a: Quantity, b: Quantity, subtract: bool, scope: &Scope<'_>) -> Eval<Quan
     }
 }
 
+/// Return the fractional equivalent of a percentage amount.
 fn fraction(percent: Num) -> Num {
     percent.div(Num::HUNDRED).unwrap_or(Num::ZERO)
 }
@@ -231,9 +290,12 @@ fn multiply(a: Quantity, b: Quantity) -> Quantity {
 
 /// By a plain number or a percentage, the left unit stays; by anything
 /// with a unit, both units drop and nothing is converted.
+///
+/// # Errors
+/// Returns a line error when the divisor is zero.
 fn divide(a: Quantity, b: Quantity) -> Eval<Quantity> {
     let Some(n) = a.n.div(b.n) else {
-        return fail("division by zero");
+        return fail();
     };
     match (a.unit, b.unit) {
         (Unit::Percent, Unit::Percent) => Ok(Quantity::plain(n)),
@@ -243,25 +305,21 @@ fn divide(a: Quantity, b: Quantity) -> Eval<Quantity> {
 }
 
 /// The remainder of the bare numbers, in the left operand's unit.
+///
+/// # Errors
+/// Returns a line error when the divisor is zero.
 fn modulo(a: Quantity, b: Quantity) -> Eval<Quantity> {
-    a.n.rem(b.n)
-        .map_or_else(|| fail("division by zero"), |n| Ok(a.map(n)))
-}
-
-/// `(2 m)^2` is `4 m`: the unit is kept, not squared.
-fn power(a: Quantity, b: Quantity) -> Eval<Quantity> {
-    let n = a.n.pow(b.n);
-    if !n.is_finite() {
-        return fail("result is not a number");
-    }
-    Ok(a.map(n))
+    a.n.rem(b.n).map_or_else(fail, |n| Ok(a.map(n)))
 }
 
 /// `& | xor << >>` on the integer parts, as Numi's `integerValue` (§2.4).
+///
+/// # Errors
+/// Returns a line error if either operand's integer part is out of range.
 fn bitwise(op: BinOp, a: Quantity, b: Quantity) -> Eval<Quantity> {
     let integer = |n: Num| n.map_integer(|d| d.trunc(), f64::trunc).to_i64();
     let (Some(x), Some(y)) = (integer(a.n), integer(b.n)) else {
-        return fail("number too large for a bitwise operator");
+        return fail();
     };
     let shift = |y: i64| u32::try_from(y).ok().filter(|s| *s < 64);
     let result = match op {
@@ -275,12 +333,16 @@ fn bitwise(op: BinOp, a: Quantity, b: Quantity) -> Eval<Quantity> {
 }
 
 /// The twelve percent operations of §3, minus the three `x ± × p%` forms
-/// that live in [`add`] and [`multiply`].
+/// that live in [`add`] and [`multiply`]. The scope supplies conversions
+/// from the left operand's unit into the right in “as a %” forms.
+///
+/// # Errors
+/// Returns a line error for invalid operands, units or divisor.
 fn percent_op(op: PctOp, a: Quantity, b: Quantity, scope: &Scope<'_>) -> Eval<Value> {
-    let divided = |x: Num, y: Num| x.div(y).map_or_else(|| fail("division by zero"), Ok);
+    let divided = |x: Num, y: Num| x.div(y).map_or_else(fail, Ok);
     if op.needs_percent_left() {
         if a.unit != Unit::Percent {
-            return fail("expected a percentage");
+            return fail();
         }
         let p = a.n;
         let y = b.n;
@@ -294,7 +356,6 @@ fn percent_op(op: PctOp, a: Quantity, b: Quantity, scope: &Scope<'_>) -> Eval<Va
         };
         return Ok(Value::Q(b.map(n)));
     }
-    // `a as a % of b`: `a` is converted to `b`'s unit first.
     let a_n = match (a.unit, b.unit) {
         (Unit::None, _) | (_, Unit::None) => a.n,
         _ => convert_quantity(a, b.unit, scope)?,
@@ -309,19 +370,25 @@ fn percent_op(op: PctOp, a: Quantity, b: Quantity, scope: &Scope<'_>) -> Eval<Va
 }
 
 /// `q`'s number expressed in `unit`.
+///
+/// # Errors
+/// Returns a line error for incompatible units or an unavailable conversion.
 fn convert_quantity(q: Quantity, unit: Unit, scope: &Scope<'_>) -> Eval<Num> {
     let units = scope.vocab;
     match (q.unit, unit) {
         (Unit::Phys(from), Unit::Phys(to)) if units.dim(from) == units.dim(to) => units
             .convert(q.n, from, to, scope.env)
-            .map_or_else(|| fail("cannot convert"), Ok),
+            .map_or_else(fail, Ok),
         (Unit::Currency(from), Unit::Currency(to)) => currency(q.n, from, to, scope),
         (from, to) if from == to => Ok(q.n),
-        _ => fail("incompatible units"),
+        _ => fail(),
     }
 }
 
 /// Units of a currency one US dollar buys.
+///
+/// # Errors
+/// Returns a line error when no positive, finite rate is available for the currency.
 fn rate(code: u16, scope: &Scope<'_>) -> Eval<Num> {
     let name = scope
         .vocab
@@ -338,26 +405,32 @@ fn rate(code: u16, scope: &Scope<'_>) -> Eval<Num> {
         .filter(|r| r.is_finite() && **r > 0.0)
     {
         Some(r) => Ok(Num::parse(&r.to_string()).unwrap_or(Num::Float(*r))),
-        None => fail(format!("no exchange rate for {name}")),
+        None => fail(),
     }
 }
 
+/// Convert the given number from one currency to another using the scope's rates.
+///
+/// # Errors
+/// Returns a line error for missing or invalid rates.
 pub fn currency(n: Num, from: u16, to: u16, scope: &Scope<'_>) -> Eval<Num> {
     if from == to {
         return Ok(n);
     }
-    let usd = n
-        .div(rate(from, scope)?)
-        .map_or_else(|| fail("no exchange rate"), Ok)?;
+    let usd = n.div(rate(from, scope)?).map_or_else(fail, Ok)?;
     Ok(usd.mul(rate(to, scope)?))
 }
 
+/// Convert the value to the target unit, zone or number format using the scope.
+///
+/// # Errors
+/// Returns a line error for incompatible conversions.
 fn convert(value: Value, target: Target, scope: &Scope<'_>) -> Eval<Value> {
     match (value, target) {
         (Value::Date(m), Target::Zone(tz)) => Ok(dates::to_zone(m, tz)),
         (Value::Date(m), Target::Local) => Ok(dates::to_zone(m, scope.ctx.local_tz)),
-        (Value::Date(_), _) => fail("dates convert only to time zones"),
-        (Value::Q(_), Target::Month) => fail("a number does not convert to a month"),
+        (Value::Date(_), _) => fail(),
+        (Value::Q(_), Target::Month) => fail(),
         (Value::Q(q), Target::Format(fmt)) => Ok(Value::Q(Quantity { fmt, ..q })),
         (Value::Q(q), Target::Unit(unit)) => convert_to(q, Unit::Phys(unit), scope),
         (Value::Q(q), Target::Currency(code)) => convert_to(q, Unit::Currency(code), scope),
@@ -368,6 +441,9 @@ fn convert(value: Value, target: Target, scope: &Scope<'_>) -> Eval<Value> {
 
 /// `in <unit>`: a bare number takes the unit; a quantity converts within
 /// its base unit (§6).
+///
+/// # Errors
+/// Returns a line error if the quantity's unit cannot be converted to the target.
 fn convert_to(q: Quantity, unit: Unit, scope: &Scope<'_>) -> Eval<Value> {
     let n = match q.unit {
         Unit::None => q.n,

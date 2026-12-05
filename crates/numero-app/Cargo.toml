@@ -26,6 +26,8 @@ numero-rates.workspace = true
 raw-window-handle.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Checking that a folder takes a new file; replacing the JSON files.
+tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -54,11 +56,14 @@ objc2-app-kit = { workspace = true, features = [
 ] }
 # `system`: the login item and whether it launched the app, whether the
 # app runs from its bundle, the menu-bar item and the global hotkey.
+# `system_locale`: the preferred languages and the region's separators.
 objc2-foundation = { workspace = true, features = [
   "NSAppleEventDescriptor",
   "NSAppleEventManager",
+  "NSArray",
   "NSBundle",
   "NSError",
+  "NSLocale",
   "NSString",
   "objc2-core-services",
 ] }
@@ -68,7 +73,6 @@ global-hotkey.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
 
 [lints]
 workspace = true

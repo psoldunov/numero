@@ -63,7 +63,6 @@ const ABBREVIATIONS: &[(&str, &str)] = &[
     ("WEST", "Europe/Lisbon"),
     ("WET", "Europe/Lisbon"),
     ("WIT", "Asia/Jakarta"),
-    // Not in the macOS table.
     ("SAST", "Africa/Johannesburg"),
     ("AEST", "Australia/Sydney"),
     ("AEDT", "Australia/Sydney"),
@@ -89,6 +88,7 @@ const NOT_CITIES: &[&str] = &[
     "North", "South", "West", "East", "Central", "Yukon", "Canberra",
 ];
 
+/// Adds the built-in time zone abbreviations and city names to the trie.
 pub fn add_zone_phrases(trie: &mut Trie) {
     for (abbreviation, name) in ABBREVIATIONS {
         if let Ok(tz) = name.parse::<Tz>() {
@@ -138,6 +138,7 @@ fn is_known(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Checks that every built-in abbreviation names a known zone.
     #[test]
     fn every_abbreviation_resolves() {
         for (abbreviation, name) in ABBREVIATIONS {
@@ -145,6 +146,7 @@ mod tests {
         }
     }
 
+    /// Checks that each offline city mapping points to a known zone.
     #[test]
     fn every_city_zone_resolves() {
         for line in CITIES

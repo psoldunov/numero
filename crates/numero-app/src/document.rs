@@ -21,11 +21,15 @@ pub(crate) fn line_starts(text: &str) -> Vec<usize> {
 ///
 /// Spans that run past their line, are empty, or don't fall on character
 /// boundaries are dropped: the engine and the editor may briefly disagree
-/// on the text, and a bad range must never reach the editor.
+/// on the text, and a bad range must never reach the editor. No results, as
+/// while they are paused, colour nothing without reading `text`.
 pub(crate) fn highlight_ranges(
     text: &str,
     results: &[LineResult],
 ) -> Vec<(Range<usize>, TokenClass)> {
+    if results.is_empty() {
+        return Vec::new();
+    }
     let starts = line_starts(text);
     starts
         .iter()
@@ -82,24 +86,25 @@ mod tests {
 
     use super::*;
 
+    /// Returns a value line's result showing `display`, with `spans`.
     fn value(display: &str, spans: Vec<Span>) -> LineResult {
         LineResult {
             kind: LineKind::Value,
             display: Some(display.to_owned()),
-            number: None,
             spans,
         }
     }
 
+    /// Returns an empty line's result.
     fn empty() -> LineResult {
         LineResult {
             kind: LineKind::Empty,
             display: None,
-            number: None,
             spans: Vec::new(),
         }
     }
 
+    /// Returns a span of `class` over the bytes `range` of a line.
     fn span(range: Range<usize>, class: TokenClass) -> Span {
         Span { range, class }
     }
@@ -160,6 +165,8 @@ mod tests {
         }
     }
 
+    /// The first span falls inside the three bytes of `€`; the third runs
+    /// into the next line.
     #[test]
     fn spans_past_their_line_or_inside_a_character_are_dropped() {
         let text = "€5\n1";
@@ -167,10 +174,8 @@ mod tests {
             value(
                 "5",
                 vec![
-                    // Inside the three bytes of `€`.
                     span(1..2, TokenClass::Currency),
                     span(3..4, TokenClass::Number),
-                    // Runs into the next line.
                     span(3..6, TokenClass::Number),
                     span(2..2, TokenClass::Number),
                 ],
