@@ -15,7 +15,7 @@ use gpui::{App, AppContext as _, Task};
 use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Handle, Icon, OfflineReason, ToolTip, TrayMethods as _};
 
-use super::{MENU, TITLE, TrayEvent, TrayItem, glyph, send};
+use super::{MENU, TITLE, TrayEvent, glyph, send};
 use crate::system::Event;
 
 /// The icon packaging installs, `hicolor/symbolic/apps/numero-symbolic.svg`.
@@ -56,10 +56,7 @@ impl std::fmt::Debug for Tray {
 impl Tray {
     /// Registers the item with [`MENU`] and reports to `events` whether it
     /// shows and what the user does with it.
-    pub(in crate::system) fn start(
-        events: Sender<Event>,
-        cx: &App,
-    ) -> Self {
+    pub(in crate::system) fn start(events: Sender<Event>, cx: &App) -> Self {
         let handle = Arc::new(Mutex::new(None));
         let shared = Arc::clone(&handle);
         let executor = cx.background_executor().clone();
