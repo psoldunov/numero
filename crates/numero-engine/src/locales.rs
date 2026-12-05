@@ -145,10 +145,19 @@ pub const LOCALES: &[(&str, &str, &str)] = &[
 /// Prefers the region variant, then the script variant and bare language.
 /// For Chinese tags without a script, CN and SG select Simplified Chinese,
 /// and TW, HK and MO select Traditional Chinese.
+/// Norwegian Bokmål and Nynorsk select the shared Norwegian table.
 /// English, C, POSIX and unsupported tags return `None`.
 pub fn locale_for_language(tag: &str) -> Option<&'static str> {
     let mut parts = tag.trim().split(['.', '@']).next()?.split(['-', '_']);
     let language = parts.next()?;
+    let language = if ["nb", "nn"]
+        .iter()
+        .any(|alias| alias.eq_ignore_ascii_case(language))
+    {
+        "no"
+    } else {
+        language
+    };
     let qualifier = parts.next();
     let script = qualifier.filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()));
     let region = if script.is_some() {
@@ -210,6 +219,9 @@ mod tests {
             ("zh-Hans-TW", Some("zh-Hans")),
             ("zh_Hant_TW.UTF-8", Some("zh-Hant")),
             ("ja_JP.UTF-8@calendar", Some("ja")),
+            ("nb_NO.UTF-8", Some("no")),
+            ("nb-NO", Some("no")),
+            ("nn_NO", Some("no")),
             ("pt", None),
             ("en-US", None),
             ("C.UTF-8", None),

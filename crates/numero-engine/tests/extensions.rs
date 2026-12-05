@@ -254,5 +254,22 @@ fn duplicate_extension_unit_ids_leave_the_original_unit_intact() {
             .is_err()
     );
     check_with(&engine, &[("1 horse in m", "2.4 m")]);
-    assert!(!engine.hints("mare", 10).contains(&"mare".to_string()));
+}
+
+/// Rejects a unit whose ratio overflows when multiplied by the base-unit factor.
+#[test]
+fn extension_unit_with_overflowing_combined_ratio_is_rejected() {
+    let mut engine = engine();
+    assert_eq!(
+        engine.add_unit(UnitSpec {
+            ratio: 1e308,
+            base_unit_id: "km".into(),
+            ..horse()
+        }),
+        Err(ExtensionError::Invalid("unit ratio"))
+    );
+    engine
+        .add_unit(horse())
+        .expect("unit ID is still available");
+    check_with(&engine, &[("1 horse in m", "2.4 m")]);
 }

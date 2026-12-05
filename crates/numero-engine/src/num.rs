@@ -41,24 +41,12 @@ impl Num {
 
     /// A decimal literal such as `12.5`, `1e3` or `2.5E-4`.
     pub fn parse(text: &str) -> Option<Self> {
-        let has_exponent = text.contains(['e', 'E']);
-        let exact = if has_exponent {
-            Decimal::from_scientific(text).ok()
-        } else {
-            Decimal::from_str_exact(text).ok()
-        };
-        if let Some(d) = exact {
+        if !text.contains(['e', 'E'])
+            && let Ok(d) = Decimal::from_str_exact(text)
+        {
             return Some(Num::Dec(d));
         }
-        let big = match text.split_once(['e', 'E']) {
-            Some((mantissa, exponent)) => {
-                let exponent: i32 = exponent.parse().ok()?;
-                Big::parse(mantissa)
-                    .and_then(|m| Big::new(false, 1, exponent).and_then(|scale| m.mul(scale)))
-            }
-            None => Big::parse(text),
-        };
-        match big {
+        match Big::parse(text) {
             Some(b) => Some(Num::from_big(b)),
             None => text
                 .parse::<f64>()
@@ -338,15 +326,11 @@ impl Num {
     }
 }
 
-/// Multiply two decimals when their normalized scales fit the decimal limit.
+/// Multiply the two decimals exactly, returning none when the coefficient
+/// or scale needs the wide decimal representation.
 fn decimal_mul(a: Decimal, b: Decimal) -> Option<Decimal> {
-    if a.scale() + b.scale() <= Decimal::MAX_SCALE
-        || a.normalize().scale() + b.normalize().scale() <= Decimal::MAX_SCALE
-    {
-        a.checked_mul(b)
-    } else {
-        None
-    }
+    let coefficient = a.mantissa().checked_mul(b.mantissa())?;
+    Decimal::try_from_i128_with_scale(coefficient, a.scale() + b.scale()).ok()
 }
 
 /// Divide two decimals, retrying in wide decimal when rounding lost digits
@@ -434,6 +418,31 @@ mod tests {
     #[test]
     fn division_by_zero_is_none() {
         assert_eq!(Num::ONE.div(Num::ZERO), None);
+    }
+
+    /// Keeps low-order product digits when the product exceeds a small decimal's coefficient.
+    #[test]
+    fn round_two_large_coefficient_product_preserves_fraction() {
+        let result = Num::exact("100000000000000000001")
+            .mul(Num::exact("1.0000000001"))
+            .sub(Num::exact("100000000010000000001"))
+            .mul(Num::exact("10000000000"));
+        assert_eq!(result, Num::ONE);
+    }
+
+    /// Uses the literal's combined exponent when testing representability.
+    #[test]
+    fn round_two_scientific_literal_combines_exponents() {
+        assert_eq!(Num::parse("10000000000e-129"), Num::parse("1e-119"));
+        assert_eq!(Num::parse("0.001e128"), Num::parse("1e125"));
+        assert_eq!(
+            Num::parse("0.000000000000000000000000000001e28"),
+            Some(Num::exact("0.01"))
+        );
+        assert_eq!(
+            Num::parse("0.000000000000000000000000000001e-100"),
+            Some(Num::ZERO)
+        );
     }
 
     /// Values read off Numi 3.35 (oracle probes): `fact(25)`, `fact(22)`,

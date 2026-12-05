@@ -25,7 +25,27 @@ fn overcomplex_expressions_leave_the_next_line_evaluable() {
 fn depth_limits_allow_wide_expressions() {
     let shallow = format!("(1;{}1)", "1;".repeat(300));
     let sum = format!("{}1", "1 + ".repeat(149));
-    check(&[(&shallow, "1"), (&sum, "150")]);
+    check(&[
+        (&shallow, "1"),
+        (&sum, "150"),
+        ("prev + 1 + 2", "3"),
+        ("100 + 20% + 15%", "138"),
+        ("1 m + 2 cm + 3 mm", "1,023 mm"),
+    ]);
+}
+
+/// Checks that parsing, evaluation, and destruction fit the default-sized stack.
+#[test]
+fn five_thousand_addends_fit_on_a_two_mib_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let sum = format!("{}1", "1 + ".repeat(4_999));
+            check(&[(&sum, "5,000")]);
+        })
+        .expect("start evaluation thread")
+        .join()
+        .expect("evaluate long sum");
 }
 
 #[test]

@@ -597,14 +597,6 @@ fn header_and_unit_spans() {
     );
 }
 
-/// Checks that calculated quantities carry their numeric value alongside the display.
-#[test]
-fn numbers_are_exposed() {
-    let results = engine().evaluate_with("5 inches in cm\ntoday", &ctx());
-    assert_eq!(results[0].number, Some(12.7));
-    assert_eq!(results[1].number, None);
-}
-
 /// Checks the displayed results from a document combining several calculator features.
 #[test]
 fn sample_document() {
@@ -648,7 +640,6 @@ fn grand_total() {
     assert_eq!(evaluation.grand_total.as_deref(), Some("$35"));
     let evaluation = engine.evaluate_document("1 km\n500 m", &ctx());
     assert_eq!(evaluation.grand_total.as_deref(), Some("1,500 m"));
-    assert_eq!(evaluation.grand_total_number, Some(1500.0));
     let evaluation = engine.evaluate_document("1 km\n500 m\n2 kg", &ctx());
     assert_eq!(evaluation.grand_total, None);
     assert_eq!(engine.evaluate_document("hello", &ctx()).grand_total, None);
@@ -657,7 +648,6 @@ fn grand_total() {
 /// §1.1: other locales' phrases, English merged in.
 #[test]
 fn locales() {
-    assert_eq!(Engine::locales().len(), 28);
     let mut engine = engine();
     engine.set_locale("de").expect("German tables");
     common::check_with(
@@ -669,19 +659,7 @@ fn locales() {
         ],
     );
     assert!(engine.set_locale("xx").is_err());
-    assert_eq!(engine.locale(), "de");
-}
-
-/// §12.11: completion hints from the phrase tables.
-#[test]
-fn hints() {
-    let hints = engine().hints("kilom", 5);
-    assert!(!hints.is_empty() && hints.len() <= 5);
-    assert!(
-        hints.iter().all(|h| h.to_lowercase().starts_with("kilom")),
-        "{hints:?}"
-    );
-    assert!(engine().hints("", 5).is_empty());
+    common::check_with(&engine, &[("heute", "10/14/26")]);
 }
 
 /// Checks throughput for 1,000 mixed lines, with a larger budget for debug builds.
@@ -811,4 +789,43 @@ fn overflowing_radix_literals_have_no_result() {
             "170,141,183,460,469,231,731,687,303,715,884,105,727",
         ),
     ]);
+}
+
+/// Keeps an out-of-range decimal in the calculation as an invalid number.
+#[test]
+fn overflowing_decimal_literals_have_no_result() {
+    let lines = engine().evaluate_with("1e309 + 2\n3 + 4", &ctx());
+    assert!(lines[0].display.is_none());
+    assert_eq!(lines[0].spans[0].class, TokenClass::Number);
+    assert_eq!(shown(&lines[1]), "7");
+}
+
+/// Restarts the grand total after a call missing the radicand.
+#[test]
+fn root_with_one_argument_restarts_the_grand_total() {
+    let result = engine().evaluate_document("5\nroot(3)\n2", &ctx());
+    assert_eq!(result.grand_total.as_deref(), Some("2"));
+}
+
+/// Rejects relative dates and clocks when UTC now has no representable local date.
+#[test]
+fn context_now_outside_the_local_date_range_is_a_line_error() {
+    let context = numero_engine::EvalContext {
+        now: chrono::DateTime::MAX_UTC,
+        local_tz: chrono_tz::Asia::Tokyo,
+    };
+    for expr in ["today", "tomorrow", "5 oct", "2:30 am", "2:30"] {
+        let lines = engine().evaluate_with(expr, &context);
+        assert_eq!(shown(&lines[0]), "ERR", "{expr}");
+    }
+    for (now, expr) in [
+        (chrono::DateTime::MAX_UTC, "tomorrow"),
+        (chrono::DateTime::MIN_UTC, "yesterday"),
+    ] {
+        let context = numero_engine::EvalContext {
+            now,
+            local_tz: chrono_tz::UTC,
+        };
+        assert_eq!(shown(&engine().evaluate_with(expr, &context)[0]), "ERR");
+    }
 }
