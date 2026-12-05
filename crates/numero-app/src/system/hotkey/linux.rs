@@ -53,15 +53,25 @@ impl Binding {
     }
 }
 
-/// Binds `hotkey` and forwards its presses until the portal stops sending
-/// them or nobody listens.
+/// Binds `hotkey` and forwards its presses to `events` until the portal
+/// stops sending them or nobody listens.
+///
+/// It binds on a connection of its own rather than ashpd's shared one, so
+/// the app id is registered before anything else is asked on it. An app
+/// outside Flatpak tells the portal who it is first; portals older than the
+/// Registry interface don't need it, so a failure there isn't one. It listens
+/// before binding, so no press is lost in between. The portal's signal isn't
+/// filtered by session, and this connection holds only one, which lives as
+/// long as the shortcut should.
+///
+/// # Errors
+///
+/// Why the shortcut couldn't be bound, or that the desktop stopped
+/// reporting its presses.
 async fn hold(hotkey: Hotkey, events: &Sender<Event>) -> Result<(), String> {
-    // A connection of its own: ashpd's shared one is GPUI's too.
     let connection = zbus::Connection::session()
         .await
         .map_err(|error| format!("the session bus can't be reached ({error})"))?;
-    // An app outside Flatpak tells the portal who it is first. Portals older
-    // than the Registry interface don't need it, so a failure isn't one.
     match APP_ID.parse::<AppID>() {
         Ok(app_id) => {
             if let Err(error) = register_host_app_with_connection(connection.clone(), app_id).await
@@ -78,7 +88,6 @@ async fn hold(hotkey: Hotkey, events: &Sender<Event>) -> Result<(), String> {
         .create_session(CreateSessionOptions::default())
         .await
         .map_err(|error| error.to_string())?;
-    // Listen before binding, so no press is lost in between.
     let mut presses = portal
         .receive_activated()
         .await
@@ -104,13 +113,10 @@ async fn hold(hotkey: Hotkey, events: &Sender<Event>) -> Result<(), String> {
         "bound the global shortcut"
     );
     while let Some(press) = presses.next().await {
-        // The signal isn't filtered by session; this connection holds only
-        // this one.
         if press.shortcut_id() == id && events.send(Event::Toggle).await.is_err() {
             return Ok(());
         }
     }
-    // The session lives as long as the shortcut should.
     drop(session);
     Err("the desktop stopped reporting shortcut presses".to_owned())
 }
