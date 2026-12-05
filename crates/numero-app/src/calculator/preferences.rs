@@ -38,8 +38,10 @@ impl Calculator {
         self.update_settings(|settings| settings.zoom = zoom.apply(settings.zoom), cx);
     }
 
-    /// Changes the settings, keeps them in range, applies them and saves
-    /// them, then tells the rest of the app.
+    /// Changes the settings with `change`, keeps them in range, applies them
+    /// and saves them, then tells the rest of the app, once this change is
+    /// over so the system's side may reach the window it came from. Does
+    /// nothing when the settings come out the same; a failed save is logged.
     pub(crate) fn update_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
@@ -62,8 +64,6 @@ impl Calculator {
             self.in_window(cx, Self::apply_appearance);
         }
         let new = self.settings.clone();
-        // After the change is over, so the system's side may reach the
-        // window this change came from.
         cx.defer(move |cx| crate::system::settings_changed(&new, cx));
         self.evaluate(cx);
     }
