@@ -68,6 +68,20 @@ fn a_file_that_doesnt_parse_is_copied_aside_before_a_save_can_replace_it() {
 }
 
 #[test]
+fn a_file_that_couldnt_be_copied_aside_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = SettingsFile::in_dir(dir.path());
+    fs::create_dir_all(dir.path().join("numero/settings.json.bad")).unwrap();
+    let written = r#"{"calculations_dir": "/synced", "precision": -1}"#;
+    fs::write(dir.path().join(FILE), written).unwrap();
+
+    assert_eq!(file.load(), Settings::default());
+    assert!(file.save(&Settings::default()).is_err());
+
+    assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), written);
+}
+
+#[test]
 fn a_partial_file_keeps_the_rest_at_their_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let file = SettingsFile::in_dir(dir.path());
