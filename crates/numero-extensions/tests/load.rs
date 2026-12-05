@@ -516,19 +516,36 @@ fn phrase_array_is_charged_for_each_utf8_alias() {
 /// Checks that overlong IDs, phrases and symbols are rejected while a 512-byte phrase is accepted.
 #[test]
 fn each_extension_alias_is_bounded_before_registration() {
-    let (engine, log, _) = loaded(&[(
-        "aliases.js",
-        r#"
-        const long = 'alpha '.repeat(100) + 'omega';
-        const nearLimit = 'b'.repeat(512);
-        numi.addFunction({id: 'stringalias', phrases: 'normal, ' + long}, () => 42);
-        numi.addFunction({id: 'arrayalias', phrases: ['normal', long]}, () => 42);
-        numi.addFunction({id: long, phrases: 'normal'}, () => 42);
-        numi.addUnit({id: long, phrases: 'normal', baseUnitId: 'm', ratio: 1, format: 'n'});
-        numi.addUnit({id: 'symbolalias', internationalSymbol: long, baseUnitId: 'm', ratio: 1});
-        numi.addFunction({id: 'validalias', phrases: [nearLimit, 'shortalias']}, () => 42);
-        "#,
-    )]);
+    let (engine, log, _) = loaded(&[
+        (
+            "0-definition.js",
+            "const long = 'alpha '.repeat(100) + 'omega';",
+        ),
+        (
+            "1-string.js",
+            "numi.addFunction({id: 'stringalias', phrases: 'normal, ' + long}, () => 42);",
+        ),
+        (
+            "2-array.js",
+            "numi.addFunction({id: 'arrayalias', phrases: ['normal', long]}, () => 42);",
+        ),
+        (
+            "3-function-id.js",
+            "numi.addFunction({id: long, phrases: 'normal'}, () => 42);",
+        ),
+        (
+            "4-unit-id.js",
+            "numi.addUnit({id: long, phrases: 'normal', baseUnitId: 'm', ratio: 1, format: 'n'});",
+        ),
+        (
+            "5-symbol.js",
+            "numi.addUnit({id: 'symbolalias', internationalSymbol: long, baseUnitId: 'm', ratio: 1});",
+        ),
+        (
+            "6-valid.js",
+            "numi.addFunction({id: 'validalias', phrases: ['b'.repeat(512), 'shortalias']}, () => 42);",
+        ),
+    ]);
     let errors: Vec<_> = log.errors().collect();
     assert_eq!(errors.len(), 5, "{errors:?}");
     assert!(
