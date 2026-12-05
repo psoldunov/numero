@@ -321,6 +321,15 @@ fn script_logs_starting_with_error_are_plain_output() {
 }
 
 #[test]
+fn original_diagnostics_survive_display_log_edits() {
+    let (_, mut log, _) = loaded(&[("a.js", "throw new Error('original');")]);
+    let original = log.errors().next().expect("error").to_owned();
+    log.lines.clear();
+    log.lines.push("Error: unrelated display line".into());
+    assert_eq!(log.errors().collect::<Vec<_>>(), [original.as_str()]);
+}
+
+#[test]
 fn preferred_value_fields_take_precedence() {
     let (engine, log, _) = loaded(&[(
         "vars.js",
@@ -437,4 +446,16 @@ fn startup_deadline_includes_exception_text_conversion() {
     ]);
     assert!(log.errors().any(|error| error.contains("ran longer than")));
     assert_eq!(result(&engine, "after").as_deref(), Some("1"));
+}
+
+#[test]
+fn large_engine_rejections_are_bounded_in_both_log_views() {
+    let (_, log, _) = loaded(&[(
+        "unit.js",
+        "numi.setVariable('x', {double: 1, unitId: 'z'.repeat(256 * 1024)});",
+    )]);
+    let diagnostic = "Error: startup diagnostics truncated";
+    assert_eq!(log.errors().collect::<Vec<_>>(), [diagnostic]);
+    assert!(log.lines.iter().any(|line| line == diagnostic));
+    assert!(log.lines.iter().map(String::len).sum::<usize>() < 1024);
 }

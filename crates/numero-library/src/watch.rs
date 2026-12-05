@@ -82,4 +82,26 @@ mod tests {
         let event = Event::new(EventKind::Other).set_flag(Flag::Rescan);
         assert!(touches_calculation(&event));
     }
+
+    #[test]
+    fn read_open_and_close_without_write_do_not_request_a_rescan() {
+        for kind in [
+            AccessKind::Read,
+            AccessKind::Open(AccessMode::Any),
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            let event = Event::new(EventKind::Access(kind)).add_path("Rent.txt".into());
+            assert!(
+                !touches_calculation(&event),
+                "unexpected rescan for {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn closing_a_calculation_after_writing_requests_a_rescan() {
+        let event = Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
+            .add_path("Rent.txt".into());
+        assert!(touches_calculation(&event));
+    }
 }

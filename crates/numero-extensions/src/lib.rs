@@ -52,20 +52,32 @@ pub fn extensions_dir() -> Option<PathBuf> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadLog {
     pub lines: Vec<String>,
-    error_lines: Vec<usize>,
+    diagnostics: Vec<String>,
+    diagnostic_bytes: usize,
+    diagnostics_truncated: bool,
 }
 
 impl LoadLog {
-    /// The lines that report an error.
+    /// Returns the original startup diagnostics in the order they were reported.
     pub fn errors(&self) -> impl Iterator<Item = &str> {
-        self.error_lines
-            .iter()
-            .filter_map(|&index| self.lines.get(index).map(String::as_str))
+        self.diagnostics.iter().map(String::as_str)
     }
 
-    /// Appends a host or engine diagnostic to the display log and marks it as an error.
+    /// Records `line` in the display log and diagnostic list within the byte limit.
+    /// After overflow, emits a single notice.
     fn push_error(&mut self, line: String) {
-        self.error_lines.push(self.lines.len());
+        if self.diagnostics_truncated {
+            return;
+        }
+        let bytes = self.diagnostic_bytes.saturating_add(line.len());
+        let line = if bytes <= host::LOG_BYTES {
+            self.diagnostic_bytes = bytes;
+            line
+        } else {
+            self.diagnostics_truncated = true;
+            "Error: startup diagnostics truncated".into()
+        };
+        self.diagnostics.push(line.clone());
         self.lines.push(line);
     }
 }

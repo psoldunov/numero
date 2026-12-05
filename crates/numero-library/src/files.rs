@@ -153,6 +153,7 @@ pub(crate) fn write_new(
 ///
 /// # Errors
 /// Returns an error when staging, exchange or exclusive recreation fails.
+/// Returns `Unsupported` when the filesystem or kernel rejects atomic exchange.
 pub(crate) fn replace(
     folder: &Path,
     id: &CalculationId,
@@ -189,7 +190,7 @@ pub(crate) fn replace(
         }
         Err(error) => {
             close_directory(staging);
-            return Err(error.into());
+            return Err(exchange_error(error));
         }
     }
     let staging = staging.keep();
@@ -201,6 +202,18 @@ pub(crate) fn replace(
         Some(staged)
     };
     Ok((stamp, recovery))
+}
+
+/// Classifies an exchange syscall error, normalizing platform-specific errors
+/// for an unavailable exchange operation and preserving other errors.
+fn exchange_error(error: rustix::io::Errno) -> io::Error {
+    use rustix::io::Errno;
+
+    if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) {
+        io::Error::new(io::ErrorKind::Unsupported, error)
+    } else {
+        error.into()
+    }
 }
 
 /// Removes an owned temporary file and logs a cleanup failure.
@@ -334,6 +347,19 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn unsupported_exchange_errors_are_distinguished_from_permission_errors() {
+        use rustix::io::Errno;
+
+        for error in [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP] {
+            assert_eq!(exchange_error(error).kind(), io::ErrorKind::Unsupported);
+        }
+        assert_eq!(
+            exchange_error(Errno::ACCES).kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
 
     #[test]
     fn exchange_keeps_the_displaced_bytes_when_they_do_not_match() {

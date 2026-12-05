@@ -33,7 +33,8 @@ impl Library {
     /// since the library last read or wrote it: then the file is left alone
     /// and `text` goes to a conflict copy, `<name> (conflict).txt` (then
     /// `(conflict 2)`, `(conflict 3)`…), listed right above it and made
-    /// the open one. A file gone from disk is written back. If the file
+    /// the open one. Uses a conflict copy on filesystems without atomic
+    /// exchange. A file gone from disk is written back. If the file
     /// changes between the read and exchange, the displaced file is preserved
     /// separately and the editor keeps the original name.
     ///
@@ -46,7 +47,12 @@ impl Library {
             Ok((on_disk, _)) if self.known.get(id).is_some_and(|known| *known != on_disk) => {
                 return self.save_conflict(id, text);
             }
-            Ok((on_disk, _)) => files::replace(&self.folder, id, text, &on_disk),
+            Ok((on_disk, _)) => match files::replace(&self.folder, id, text, &on_disk) {
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                    return self.save_conflict(id, text);
+                }
+                result => result,
+            },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 files::write_new(&self.folder, id, text).map(|stamp| (stamp, None))
             }
@@ -136,7 +142,7 @@ impl Library {
             naming::conflict,
         )?;
         self.remember(&copy, text.to_owned(), stamp);
-        tracing::warn!(%id, %copy, "the calculation changed on disk; saved a conflict copy");
+        tracing::warn!(%id, %copy, "saved a calculation conflict copy");
         let position = self.order.iter().position(|kept| kept == id).unwrap_or(0);
         self.order.insert(position, copy.clone());
         self.set_last_open(&copy);

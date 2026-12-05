@@ -40,7 +40,7 @@ const REPLY_SLACK: Duration = Duration::from_millis(50);
 const BURST_GAP: Duration = Duration::from_millis(100);
 /// Time available to all calls in one burst, including time queued.
 const BURST_TIMEOUT: Duration = Duration::from_millis(350);
-const LOG_BYTES: usize = 64 * 1024;
+pub(super) const LOG_BYTES: usize = 64 * 1024;
 
 /// Functions are rooted in Rust for the lifetime of the worker's context.
 type Functions = RefCell<Vec<Persistent<Function<'static>>>>;
