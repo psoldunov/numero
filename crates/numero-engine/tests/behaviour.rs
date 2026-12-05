@@ -906,12 +906,38 @@ fn short_date_and_time_formats_preserve_the_value_selection() {
     );
 }
 
+/// Checks AM/PM in each of the supported 12-hour regions and in the default locale.
+#[test]
+fn short_clocks_follow_the_region() {
+    for tag in [
+        "C",
+        "en",
+        "en_US.UTF-8",
+        "en-PH",
+        "en-AU",
+        "en-CA",
+        "en-IN",
+        "en-NZ",
+        "en-US",
+    ] {
+        let locale = numero_engine::date_time_locale(tag);
+        assert_eq!(locale.is_none(), tag == "C", "{tag}");
+        let engine = Engine::new(Config {
+            date_time: locale,
+            ..Config::default()
+        });
+        let lines = engine.evaluate_with("2:30 pm", &ctx());
+        assert_eq!(shown(&lines[0]), "2:30 PM", "{tag}");
+    }
+}
+
+/// Checks numeric dates and short clocks across the available regional formats.
 #[test]
 fn configured_short_dates_and_times_are_numeric() {
     for tag in [
         "af", "ar", "bs-BA", "cs", "da", "de", "de-AT", "de-CH", "el", "en", "he-IL", "en-GB",
-        "en-PH", "es", "fi", "fr", "it", "ja", "ko", "nb", "nl", "nl-BE", "nn", "no", "pl", "pt",
-        "pt-BR", "pt-PT", "ro", "ru", "sv", "tr", "uk", "zh-Hans", "zh-Hant",
+        "en-PH", "en-US", "es", "fi", "fr", "it", "ja", "ko", "nb", "nl", "nl-BE", "nn", "no",
+        "pl", "pt", "pt-BR", "pt-PT", "ro", "ru", "sv", "tr", "uk", "zh-Hans", "zh-Hant",
     ] {
         let locale = numero_engine::date_time_locale(tag).expect(tag);
         let engine = Engine::new(Config {
@@ -919,17 +945,22 @@ fn configured_short_dates_and_times_are_numeric() {
             ..Config::default()
         });
         let lines = engine.evaluate_with("today\nnow", &ctx());
-        if tag == "en-PH" {
+        if matches!(tag, "en-PH" | "en-US") {
             assert_eq!(
                 lines.iter().map(shown).collect::<Vec<_>>(),
-                ["10/14/26", "14:00"]
+                ["10/14/26", "2:00 PM"]
             );
         }
-        for line in lines {
+        for (index, line) in lines.into_iter().enumerate() {
             let display = line.display.expect(tag);
+            let digits = if index == 1 && matches!(tag, "en" | "en-PH" | "en-US") {
+                display.strip_suffix(" PM").expect(tag)
+            } else {
+                &display
+            };
             assert!(
-                display.chars().any(|c| c.is_ascii_digit())
-                    && !display.chars().any(char::is_alphabetic),
+                digits.chars().any(|c| c.is_ascii_digit())
+                    && !digits.chars().any(char::is_alphabetic),
                 "{tag}: {display}"
             );
         }
@@ -977,5 +1008,92 @@ fn rounding_a_float_beyond_its_precision_keeps_it_finite() {
     check(&[
         ("round(1e200 / 3e200; 309) in dec", "0.33"),
         ("round(1.49 / 1e308; 309) * 1e308", "1.5E0"),
+    ]);
+}
+
+/// Checks case-sensitive unit symbols inside folded area and volume phrases.
+#[test]
+fn powered_unit_templates_preserve_symbol_case() {
+    check(&[
+        ("1 sq mm in mm²", "1 mm²"),
+        ("1 SQ mm in mm²", "1 mm²"),
+        ("1 Sq   Mm in km²", "1,000,000 km²"),
+        ("1 CUBIC mm in mm³", "1 mm³"),
+    ]);
+}
+
+/// Checks that Russian and English prefix names work in the Russian vocabulary.
+#[test]
+fn localized_prefix_names_apply_to_plain_and_powered_units() {
+    let mut engine = engine();
+    engine.set_locale("ru").expect("Russian vocabulary");
+    common::check_with(
+        &engine,
+        &[
+            ("1 километр in m", "1,000 м"),
+            ("1 square километр in m²", "1,000,000 м²"),
+            ("1 kilometer in m", "1,000 м"),
+        ],
+    );
+}
+
+/// Checks that an overflowing amount with a currency or unit breaks the total.
+#[test]
+fn overflowing_quantities_with_units_break_the_total() {
+    let engine = engine();
+    for line in [
+        "$1e309 for rent",
+        "1e309 USD for rent",
+        "1e309 m for cable",
+        "m 1e309 for cable",
+    ] {
+        let evaluation = engine.evaluate_document(&format!("100\n{line}\n7"), &ctx());
+        assert_eq!(evaluation.lines[1].kind, LineKind::Error, "{line}");
+        assert_eq!(evaluation.grand_total, None, "{line}");
+    }
+}
+
+/// Checks that empty function results cannot recover a failed grand total.
+#[test]
+fn a_wrong_arity_call_cannot_reset_a_broken_total() {
+    let result = engine().evaluate_document("1 / 0\nlog 100\n3", &ctx());
+    assert_eq!(result.grand_total, None);
+}
+
+/// Checks that clocks keep their colons and numeric labels still parse.
+#[test]
+fn only_valid_clock_colons_escape_label_parsing() {
+    check(&[
+        ("2026:5", "5"),
+        ("12:60", "60"),
+        ("GMT+3: 7", "7"),
+        ("GMT+03:30: 7", "7"),
+        ("Meet: 14:30:15", "2:30 PM"),
+        ("At 14:30: price 5", "5"),
+    ]);
+}
+
+/// Checks that conversion succeeds when only the intermediate base value overflows.
+#[test]
+fn conversion_can_cancel_unit_scales_before_overflow() {
+    check(&[("1e308 GB in TB", "1E305 TB")]);
+}
+
+/// Checks that equivalent fractions round to the same wide decimal.
+#[test]
+fn wide_division_rounds_a_quotient_that_already_fits() {
+    check(&[(
+        "(200000000000000000000000000000000000002 / 300000000000000000000000000000000000003 - 2 / 3) * 1e38 in dec",
+        "0",
+    )]);
+}
+
+/// Checks scientific display of decimals at the exponent limit.
+#[test]
+fn scientific_output_strips_zeros_stored_at_the_exponent_limit() {
+    check(&[
+        ("1e128", "1E128"),
+        ("-1e129", "-1E129"),
+        ("12e128", "1.2E129"),
     ]);
 }

@@ -468,7 +468,8 @@ impl Vocab {
         symbols
     }
 
-    /// `km`, `kilometre`, `MiB`, `mebibytes`, `ml`, `millilitres`…
+    /// Register plain prefixed units from the supplied locale and English tables.
+    /// Keep the case of symbols and fold the prefix names and unit words.
     fn add_prefixed_units(&mut self, tables: &[Table<'_>]) {
         let mut generated: Vec<(String, bool, Meaning)> = Vec::new();
         for (index, def) in self.units.iter().enumerate() {
@@ -497,12 +498,10 @@ impl Vocab {
                         generated.push((format!("{ps}{symbol}"), true, Meaning::Unit(unit)));
                     }
                 }
-                for word in &words {
-                    generated.push((
-                        format!("{}{}", prefix.id, word.to_lowercase()),
-                        false,
-                        Meaning::Unit(unit),
-                    ));
+                for name in all(tables, &format!("{}.prefix", prefix.id)) {
+                    for word in &words {
+                        generated.push((format!("{name}{word}"), false, Meaning::Unit(unit)));
+                    }
                 }
             }
         }
@@ -513,30 +512,39 @@ impl Vocab {
         }
     }
 
-    /// `square meter`, `m²`, `sq ft`, `cubic inch`, `cm³`, `m3` (§1.3): on
-    /// metres (all prefixes), inches, feet, yards and miles only.
+    /// Register area and volume aliases from the supplied tables for supported lengths.
+    /// In a spelling such as `sq Mm`, only the symbol is case-sensitive.
     fn add_power_templates(&mut self, tables: &[Table<'_>]) {
         let area: Vec<String> = all(tables, "area.templates")
             .into_iter()
-            .map(String::from)
+            .map(|template| template.split_whitespace().collect::<Vec<_>>().join(" "))
             .chain(["%@2".to_string()])
             .collect();
         let volume: Vec<String> = all(tables, "volume.templates")
             .into_iter()
-            .map(String::from)
+            .map(|template| template.split_whitespace().collect::<Vec<_>>().join(" "))
             .chain(["%@3".to_string()])
             .collect();
         for (phrase, sensitive, unit) in self.length_phrases(tables) {
             for (templates, power) in [(&area, 2u8), (&volume, 3u8)] {
                 for template in templates {
-                    let text = template.replace("%@", &phrase);
-                    let sensitive = sensitive && !template.chars().any(char::is_alphabetic);
-                    let unit = UnitRef {
+                    let Some((before, after)) = template.split_once("%@") else {
+                        continue;
+                    };
+                    let text = format!("{before}{phrase}{after}");
+                    let unit = Meaning::Unit(UnitRef {
                         superscript: template.contains(['²', '³']),
                         ..unit.with_power(power)
-                    };
-                    if !self.trie.contains(&text) {
-                        self.trie.insert(&text, sensitive, Meaning::Unit(unit));
+                    });
+                    if self.trie.contains(&text) {
+                        continue;
+                    }
+                    if sensitive {
+                        let start = before.len();
+                        self.trie
+                            .insert_with_symbol(text, start..start + phrase.len(), unit);
+                    } else {
+                        self.trie.insert(&text, false, unit);
                     }
                 }
             }
@@ -565,17 +573,16 @@ impl Vocab {
                     ..UnitRef::plain(index)
                 };
                 let symbols = Self::prefix_symbols(tables, prefix.id);
+                let names = all(tables, &format!("{}.prefix", prefix.id));
                 for variant in &variants {
                     if variant.chars().count() == 1 {
                         for symbol in &symbols {
                             out.push((format!("{symbol}{variant}"), true, unit));
                         }
                     } else if variant.chars().all(char::is_alphabetic) {
-                        out.push((
-                            format!("{}{}", prefix.id, variant.to_lowercase()),
-                            false,
-                            unit,
-                        ));
+                        for name in &names {
+                            out.push((format!("{name}{variant}"), false, unit));
+                        }
                     }
                 }
             }

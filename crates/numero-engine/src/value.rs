@@ -243,10 +243,19 @@ fn display_moment(m: &Moment, ctx: &EvalContext, locale: Option<Locale>) -> Stri
     }
 }
 
-/// Format a moment's local time to the minute using the given regional style.
+/// Format the given moment to the minute using the locale's short clock style.
+/// The default and the listed English regions use AM/PM.
 fn short_time(m: &Moment, locale: Option<Locale>) -> String {
     let pattern = match locale {
-        None => "%-I:%M %p",
+        None
+        | Some(
+            Locale::en_US
+            | Locale::en_PH
+            | Locale::en_AU
+            | Locale::en_CA
+            | Locale::en_IN
+            | Locale::en_NZ,
+        ) => "%-I:%M %p",
         Some(Locale::fi_FI) => "%H.%M",
         Some(_) => "%H:%M",
     };

@@ -156,7 +156,12 @@ fn custom_functions() {
 #[test]
 fn extensions_survive_a_locale_change() {
     let mut engine = engine();
-    engine.add_unit(horse()).expect("valid unit");
+    engine
+        .add_unit(UnitSpec {
+            phrases: "horse, horses".into(),
+            ..horse()
+        })
+        .expect("valid unit");
     engine
         .add_function(
             FunctionSpec {
@@ -172,6 +177,18 @@ fn extensions_survive_a_locale_change() {
         .expect("valid function");
     engine.set_locale("fr").expect("French tables");
     check_with(&engine, &[("2 horses in m", "4.8 m"), ("zum(1;1)", "2")]);
+}
+
+/// Checks that a locale change cannot hide an existing extension alias behind a new built-in unit.
+#[test]
+fn a_new_locale_cannot_take_over_an_extension_unit_alias() {
+    let mut engine = engine();
+    engine.add_unit(horse()).expect("valid unit");
+    assert_eq!(
+        engine.set_locale("fr"),
+        Err(ExtensionError::Invalid("unit phrase conflicts with unit"))
+    );
+    check_with(&engine, &[("2 hrs in m", "4.8 m")]);
 }
 
 /// Checks that an extension receives and returns dates as Unix seconds.
@@ -360,4 +377,74 @@ fn global_em_sets_the_css_conversion_without_shadowing_the_unit() {
         engine.set_global_variable("em", em).expect("valid em");
         check_with(&engine, &[("2 em in px", "40 px")]);
     }
+}
+
+/// Checks that extension IDs and aliases cannot occupy built-in document names.
+#[test]
+fn extension_functions_cannot_shadow_document_context() {
+    for name in ["ppi", "PPI", "r", "em", "prev"] {
+        for (id, phrases) in [(name, ""), ("myfn", name)] {
+            let mut engine = engine();
+            assert!(
+                engine
+                    .add_function(
+                        FunctionSpec {
+                            id: id.into(),
+                            phrases: phrases.into()
+                        },
+                        Arc::new(|_| Ok(0.0.into())),
+                    )
+                    .is_err(),
+                "{id:?} {phrases:?}"
+            );
+        }
+    }
+}
+
+/// Checks that numeric lexemes cannot be registered as extension IDs or aliases.
+#[test]
+fn extension_functions_cannot_register_unreachable_numeric_spellings() {
+    for name in ["42", "1e2", "0x20", "12:30", ".5", ",5", "2example", "٫5"] {
+        for (id, phrases) in [(name, ""), ("myfn", name)] {
+            let mut engine = Engine::new(numero_engine::Config {
+                decimal_separator: '٫',
+                ..numero_engine::Config::default()
+            });
+            assert!(
+                engine
+                    .add_function(
+                        FunctionSpec {
+                            id: id.into(),
+                            phrases: phrases.into()
+                        },
+                        Arc::new(|_| Ok(0.0.into())),
+                    )
+                    .is_err(),
+                "{id:?} {phrases:?}"
+            );
+        }
+    }
+}
+
+/// Checks that a conflicting unit ID or alias leaves the existing unit intact.
+#[test]
+fn conflicting_extension_units_preserve_the_existing_meaning() {
+    let mut engine = engine();
+    let mut unit = horse();
+    unit.id = "feet".into();
+    assert!(engine.add_unit(unit).is_err());
+    engine.add_unit(horse()).expect("first unit");
+    let conflicting = UnitSpec {
+        id: "pony".into(),
+        phrases: "Horses".into(),
+        ratio: 5.0,
+        ..horse()
+    };
+    assert!(engine.add_unit(conflicting).is_err());
+    assert!(
+        engine
+            .set_global_variable("x", ScriptValue::new(1.0, Some("pony")))
+            .is_err()
+    );
+    check_with(&engine, &[("1 horses in m", "2.4 m")]);
 }

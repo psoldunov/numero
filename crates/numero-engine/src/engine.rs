@@ -104,6 +104,7 @@ impl Engine {
                 u16::try_from(index).unwrap_or(u16::MAX),
                 &function.id,
                 &function.phrases,
+                next.config.decimal_separator,
             )?;
         }
         *self = next;
@@ -136,8 +137,8 @@ impl Engine {
     ///
     /// Returns an error for an invalid or duplicate ID, an invalid ratio
     /// (including overflow when combined with the base ratio), or an unknown
-    /// or unsupported base unit. Unit spellings cannot conflict with a
-    /// registered extension function.
+    /// or unsupported base unit. A spelling cannot conflict with another
+    /// unit or an extension function.
     pub fn add_unit(&mut self, spec: UnitSpec) -> Result<(), ExtensionError> {
         if spec.id.trim().is_empty() {
             return Err(ExtensionError::Invalid("unit id"));
@@ -181,12 +182,12 @@ impl Engine {
         Ok(())
     }
 
-    /// `numi.addFunction`: callable as `id(2; 3)` or by any phrase.
+    /// Registers the supplied script function under its ID and aliases, callable as `id(2; 3)`.
     ///
     /// # Errors
     ///
-    /// Returns an error for an empty ID, a conflicting ID or phrase, or a full
-    /// function table.
+    /// Returns an error for an empty ID, a conflicting or numeric spelling,
+    /// or a full function table.
     pub fn add_function(
         &mut self,
         spec: FunctionSpec,
@@ -195,7 +196,12 @@ impl Engine {
         let index = u16::try_from(self.functions.len())
             .map_err(|_| ExtensionError::Invalid("function table size"))?;
         let vocab = Arc::make_mut(&mut self.vocab);
-        vocab.add_function(index, &spec.id, &spec.phrases)?;
+        vocab.add_function(
+            index,
+            &spec.id,
+            &spec.phrases,
+            self.config.decimal_separator,
+        )?;
         self.functions.push(ExtFunction {
             id: spec.id,
             phrases: spec.phrases,
