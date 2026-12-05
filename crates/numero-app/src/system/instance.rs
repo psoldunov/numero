@@ -6,16 +6,21 @@
 //! app's own data directory, also the user's alone.
 //!
 //! A message is one line of JSON: `{"open":[…]}`, each entry an
-//! [`Opening`]. A socket left behind by an app that crashed refuses the
+//! [`Opening`], one message per connection; more than a message may hold go
+//! in several. A socket left behind by an app that crashed refuses the
 //! connection; the next launch removes it and listens in its place.
+//!
+//! The running app also holds an exclusive lock on a file beside the socket.
+//! Only the launch that takes the lock may remove or bind the socket, so
+//! launches that start together can't both become the app.
 
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use serde::{Deserialize, Serialize};
@@ -24,8 +29,9 @@ use super::Event;
 use super::opening::Opening;
 use crate::app::APP_ID;
 
-/// The longest message read, in bytes.
-const MAX_MESSAGE: u64 = 4 << 20;
+/// The longest message read, in bytes: room for the largest single opening,
+/// a link's 1 MiB of text with every byte escaped to six.
+const MAX_MESSAGE: u64 = 8 << 20;
 
 /// The most openings one message may carry.
 const MAX_OPENINGS: usize = 64;
@@ -37,6 +43,10 @@ const OFF_SWITCH: &str = "NUMERO_NO_SINGLE_INSTANCE";
 
 /// How long either side waits on the other.
 const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long a launch waits before it looks again for a Numero that holds the
+/// lock and doesn't listen yet, or any more.
+const RETRY: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Message {
@@ -51,6 +61,24 @@ fn encode(openings: &[Opening]) -> io::Result<Vec<u8>> {
     .map_err(io::Error::other)?;
     line.push(b'\n');
     Ok(line)
+}
+
+/// `openings` as message lines the running app accepts, in order: each of no
+/// more than [`MAX_OPENINGS`] and [`MAX_MESSAGE`] bytes. An opening that
+/// can't be encoded (a path that isn't UTF-8) is left out and logged.
+fn batches(openings: &[Opening]) -> Vec<Vec<u8>> {
+    let fits = |line: &[u8]| openings.len() <= MAX_OPENINGS && line.len() as u64 <= MAX_MESSAGE;
+    match encode(openings) {
+        Ok(line) if openings.len() <= 1 || fits(&line) => vec![line],
+        Err(error) if openings.len() <= 1 => {
+            tracing::warn!(%error, ?openings, "can't hand this to the running Numero");
+            Vec::new()
+        }
+        _ => {
+            let (front, back) = openings.split_at(openings.len() / 2);
+            [batches(front), batches(back)].concat()
+        }
+    }
 }
 
 /// Reads a message line, checking every opening in it.
@@ -75,7 +103,8 @@ fn socket_path() -> Option<PathBuf> {
 /// What a launch found.
 #[derive(Debug)]
 pub(crate) enum Claim {
-    /// Another Numero runs and took the openings; this one should exit.
+    /// Another Numero runs and was handed the openings, as far as it took
+    /// them; this one should exit.
     Forwarded,
     /// This is the one Numero, listening when it could.
     First(Option<Instance>),
@@ -95,32 +124,90 @@ pub(crate) fn claim(openings: &[Opening]) -> Claim {
     claim_at(&path, openings)
 }
 
+/// [`claim`] on the socket at `path`.
+///
+/// Whatever listens on the socket is the running Numero, even one that
+/// answers late or refuses a message: this launch hands over what it can and
+/// ends. With nothing listening, the launch that takes the lock becomes the
+/// app. One that finds the lock held waits for its holder to listen, or to
+/// let go, and gives up after [`TIMEOUT`] without becoming a second app.
+/// Where the socket or the lock can't be used at all, the launch runs on its
+/// own.
 fn claim_at(path: &Path, openings: &[Opening]) -> Claim {
-    match UnixStream::connect(path) {
-        Ok(stream) => match forward(stream, openings) {
-            Ok(()) => return Claim::Forwarded,
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match UnixStream::connect(path) {
+            Ok(stream) => {
+                if let Err(error) = forward(stream, path, openings) {
+                    tracing::warn!(%error, path = %path.display(), "the running Numero didn't take everything");
+                }
+                return Claim::Forwarded;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) => {}
             Err(error) => {
-                // Something listens but doesn't answer: leave its socket be.
-                tracing::warn!(%error, path = %path.display(), "the running Numero didn't answer; starting another");
+                tracing::warn!(%error, path = %path.display(), "can't reach the socket; a second launch will start a second Numero");
                 return Claim::First(None);
             }
-        },
-        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-            tracing::info!(path = %path.display(), "removing the socket a closed Numero left");
-            if let Err(error) = fs::remove_file(path) {
-                tracing::warn!(%error, "couldn't remove the old socket");
+        }
+        match lock(path) {
+            Ok(Some(lock)) => return take_over(path, lock),
+            Ok(None) if Instant::now() < deadline => thread::sleep(RETRY),
+            Ok(None) => {
+                tracing::warn!(path = %path.display(), "another Numero holds the lock and doesn't listen; leaving it be");
+                return Claim::Forwarded;
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "can't take the lock; a second launch will start a second Numero");
+                return Claim::First(None);
             }
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "can't reach the socket; a second launch will start a second Numero");
-            return Claim::First(None);
-        }
     }
-    match listen(path) {
+}
+
+/// Takes the lock beside the socket at `path`, making the folder, the
+/// user's alone, if it isn't there. Returns the locked file, which holds the
+/// lock until it is closed, or `None` when another holds it.
+///
+/// # Errors
+///
+/// When the folder or the file can't be made, or can't be locked at all.
+fn lock(path: &Path) -> io::Result<Option<File>> {
+    if let Some(parent) = path.parent()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent)?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Listens at `path` as the one Numero, holding `lock`, after removing a
+/// socket a closed Numero left there. Only the holder of the lock may call
+/// it.
+fn take_over(path: &Path, lock: File) -> Claim {
+    match fs::remove_file(path) {
+        Ok(()) => tracing::info!(path = %path.display(), "removed the socket a closed Numero left"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(%error, "couldn't remove the old socket"),
+    }
+    match UnixListener::bind(path) {
         Ok(listener) => Claim::First(Some(Instance {
             listener,
             path: path.to_owned(),
+            lock,
         })),
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "couldn't listen for a second launch");
@@ -129,10 +216,35 @@ fn claim_at(path: &Path, openings: &[Opening]) -> Claim {
     }
 }
 
-fn forward(mut stream: UnixStream, openings: &[Opening]) -> io::Result<()> {
+/// Sends `openings` to the Numero listening at `path`, the first message over
+/// `connected` and each further one over a connection of its own.
+///
+/// # Errors
+///
+/// When it can't be reached, doesn't answer in time, or refuses a message;
+/// the messages after that one aren't sent.
+fn forward(connected: UnixStream, path: &Path, openings: &[Opening]) -> io::Result<()> {
+    let mut connected = Some(connected);
+    for line in batches(openings) {
+        let stream = match connected.take() {
+            Some(stream) => stream,
+            None => UnixStream::connect(path)?,
+        };
+        send(stream, &line)?;
+    }
+    Ok(())
+}
+
+/// Writes the message `line` to `stream` and waits for the answer.
+///
+/// # Errors
+///
+/// When writing or reading fails or takes longer than [`TIMEOUT`], or the
+/// answer isn't `ok`.
+fn send(mut stream: UnixStream, line: &[u8]) -> io::Result<()> {
     stream.set_write_timeout(Some(TIMEOUT))?;
     stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.write_all(&encode(openings)?)?;
+    stream.write_all(line)?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
@@ -143,21 +255,13 @@ fn forward(mut stream: UnixStream, openings: &[Opening]) -> io::Result<()> {
     }
 }
 
-fn listen(path: &Path) -> io::Result<UnixListener> {
-    if let Some(parent) = path.parent()
-        && !parent.exists()
-    {
-        fs::create_dir_all(parent)?;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-    }
-    UnixListener::bind(path)
-}
-
 /// The listening socket of the one Numero.
 #[derive(Debug)]
 pub(crate) struct Instance {
     listener: UnixListener,
     path: PathBuf,
+    /// Keeps other launches from taking the socket over.
+    lock: File,
 }
 
 impl Instance {
@@ -165,10 +269,15 @@ impl Instance {
     /// asks for to `events` as [`Event::Open`]. Returns the socket's path,
     /// to remove on quitting.
     pub(crate) fn serve(self, events: Sender<Event>) -> PathBuf {
-        let Self { listener, path } = self;
+        let Self {
+            listener,
+            path,
+            lock,
+        } = self;
         let spawned = thread::Builder::new()
             .name("numero-instance".to_owned())
             .spawn(move || {
+                let _held = lock;
                 for stream in listener.incoming() {
                     match stream {
                         Ok(stream) => {
