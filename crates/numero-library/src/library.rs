@@ -96,8 +96,9 @@ impl Library {
         &self.folder
     }
 
-    /// The calculation to open at start, and its text: the one open last,
-    /// else the newest, else a new one holding `welcome`.
+    /// Returns the calculation to open at start and its text. Tries the last
+    /// open calculation if it is still listed, then the newest readable one,
+    /// then creates one holding `welcome`.
     ///
     /// # Errors
     /// Returns an error if no file can be read and creating the welcome calculation fails.
@@ -105,7 +106,8 @@ impl Library {
         let candidates: Vec<CalculationId> = self
             .last_open
             .iter()
-            .chain(self.order.iter())
+            .filter(|id| self.order.contains(id))
+            .chain(&self.order)
             .cloned()
             .collect();
         for id in candidates {

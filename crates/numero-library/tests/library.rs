@@ -36,6 +36,23 @@ fn the_calculation_open_last_reopens_at_start() {
     assert_eq!((opened, text.as_str()), (first, "one\n1 + 1"));
 }
 
+#[test]
+fn a_case_only_rename_reopens_under_the_listed_name() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let original = library.create("Rent\n1200").unwrap();
+    let folder = setup.folder();
+    fs::rename(folder.join(original.as_str()), folder.join("temp")).unwrap();
+    fs::rename(folder.join("temp"), folder.join("rent.txt")).unwrap();
+
+    let mut reopened = setup.open();
+    assert_eq!(
+        reopened.open_last(WELCOME).unwrap(),
+        (id("rent.txt"), "Rent\n1200".into())
+    );
+    assert_eq!(reopened.ids(), [id("rent.txt")]);
+}
+
 /// Checks that startup selects the newest calculation when no selection was saved.
 #[test]
 fn without_a_last_open_the_newest_opens() {
