@@ -7,6 +7,8 @@
 //! AppKit owns the status item, so it is made on the main thread and lives
 //! in the app's state until menu-bar mode is turned off.
 
+use std::sync::Arc;
+
 use async_channel::Sender;
 use gpui::App;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
@@ -58,8 +60,9 @@ impl Tray {
 }
 
 impl Drop for Tray {
+    /// Takes the handlers of the menu's choices and the item's clicks away.
     fn drop(&mut self) {
-        MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
+        MenuEvent::set_event_handler(None);
         TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
     }
 }
@@ -69,6 +72,13 @@ fn send(events: &Sender<Event>, event: TrayEvent) {
     let _gone = events.try_send(Event::Tray(event));
 }
 
+/// Puts a status item in the menu bar with a menu of `entries`, a `None`
+/// being a separator, and sends its clicks and the menu's choices to
+/// `events`. Returns the item, which stays up while it lives.
+///
+/// # Errors
+///
+/// What the menu, the glyph or the system refused, in words.
 fn build(
     entries: &[Option<(&'static str, TrayItem)>],
     events: &Sender<Event>,
@@ -95,11 +105,11 @@ fn build(
         .build()
         .map_err(|error| error.to_string())?;
     let chosen = events.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if let Some((_, item)) = items.iter().find(|(id, _)| *id == event.id) {
             send(&chosen, TrayEvent::Chose(*item));
         }
-    }));
+    })));
     let clicked = events.clone();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if let TrayIconEvent::Click {

@@ -9,14 +9,23 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, Context, InteractiveElement as _, IntoElement, Keystroke, OperatingSystem,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 use gpui_component::{Icon, IconName, Sizable as _, h_flex};
 
 use super::Preferences;
 use super::controls::hint;
 use super::look::Look;
+
+/// The system this build runs on, whose names for the modifiers keystrokes
+/// are read and written in.
+const HOST_OS: OperatingSystem = if cfg!(target_os = "macos") {
+    OperatingSystem::Mac
+} else {
+    OperatingSystem::Linux
+};
 
 /// What a keystroke does to a recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,13 +59,13 @@ pub(crate) fn outcome(keystroke: &Keystroke) -> Outcome {
         key: key.to_owned(),
         key_char: None,
     };
-    Outcome::Take(pressed.unparse())
+    Outcome::Take(pressed.unparse(HOST_OS))
 }
 
 /// A shortcut as the platform writes one: `⌃⌥Space` on macOS,
 /// `Ctrl+Alt+Space` elsewhere.
 pub(crate) fn describe(hotkey: &str) -> String {
-    let Ok(keystroke) = Keystroke::parse(hotkey) else {
+    let Ok(keystroke) = Keystroke::parse_with_os(hotkey, HOST_OS) else {
         return hotkey.to_owned();
     };
     let held = keystroke.modifiers;
@@ -264,7 +273,8 @@ const REFUSED: &str = if cfg!(target_os = "macos") {
 mod tests {
     use super::*;
 
-    fn press(source: &str) -> Outcome {
+    /// What pressing the chord `source` does to a recording.
+    fn press(source: &'static str) -> Outcome {
         outcome(&Keystroke::parse(source).unwrap())
     }
 
