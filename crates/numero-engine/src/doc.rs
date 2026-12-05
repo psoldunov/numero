@@ -6,7 +6,7 @@
 //! total adds every result up (§5 [oracle]). A line whose calculation fails
 //! (NaN), or a result the total cannot add,
 //! empties the grand total for the rest of the document; a line Numi gives
-//! an empty value (`log 100`, `5 m in foo`) starts it over; blank,
+//! an empty value (`log 100`, `5 m in foo`) resets a running total; blank,
 //! comment and unparsable lines leave it alone.
 //!
 //! Variable names ignore case and may contain spaces (`Total cost = 5`,
@@ -144,7 +144,10 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
                     state.prev = Some(value);
                 }
                 Effect::Skip => {}
-                Effect::Reset => state.grand_total = Total::Empty,
+                Effect::Reset if !matches!(state.grand_total, Total::Broken) => {
+                    state.grand_total = Total::Empty;
+                }
+                Effect::Reset => {}
                 Effect::Break => state.grand_total = Total::Broken,
             }
             result
@@ -246,19 +249,18 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
         return result(LineKind::Header, vec![span], Effect::Skip);
     }
     let mut spans = Vec::new();
-    let mut start = 0;
-    if let Some(end) = label_end(line) {
-        spans.push(Span {
-            range: lead..end,
-            class: TokenClass::Label,
-        });
-        start = end;
-    }
     let style = NumberStyle {
         decimal: inputs.config.decimal_separator,
         grouping: inputs.config.grouping_separator,
     };
-    let tokens = lex(line, start, inputs.vocab, style, &state.names);
+    let mut tokens = lex(line, 0, inputs.vocab, style, &state.names);
+    if let Some(end) = label_end(line, &tokens) {
+        spans.push(Span {
+            range: lead..end,
+            class: TokenClass::Label,
+        });
+        tokens = lex(line, end, inputs.vocab, style, &state.names);
+    }
     let assignment = split_assignment(line, &tokens);
     let body = &tokens[assignment.as_ref().map_or(0, |a| a.operator + 1)..];
     let (resolved, classes) = resolve(body);
@@ -290,6 +292,14 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
         if assignment.is_none()
             && resolved.len() == 1
             && body.iter().any(|token| matches!(token.tok, Tok::Ident))
+            && !body.windows(2).any(|pair| {
+                matches!(
+                    (&pair[0].tok, &pair[1].tok),
+                    (Tok::InvalidNumber, Tok::Phrase(meanings))
+                        | (Tok::Phrase(meanings), Tok::InvalidNumber)
+                        if meanings.iter().any(|m| matches!(m, Meaning::Currency(_) | Meaning::Unit(_)))
+                )
+            })
         {
             return result(LineKind::Comment, spans, Effect::Skip);
         }
@@ -326,21 +336,28 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
     }
 }
 
-/// Return the byte after the last label colon on the line, ignoring
-/// colons in clock times, in quoted text or after an unquoted comment (§2.1).
-fn label_end(line: &str) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let in_clock = |i: usize| {
-        i > 0 && bytes[i - 1].is_ascii_digit() && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
-    };
-    let mut quoted = false;
+/// Return the position after the last label colon using the line's tokens
+/// to exclude valid clocks, quoted text and trailing comments (§2.1).
+fn label_end(line: &str, tokens: &[Token]) -> Option<usize> {
+    let mut ignored = tokens
+        .iter()
+        .filter_map(|token| match &token.tok {
+            Tok::Time { .. } | Tok::Comment => Some(token.span.clone()),
+            Tok::Phrase(meanings) if meanings.contains(&Meaning::GmtOffset) => {
+                let start = token.span.start;
+                let end = start + line[token.span.clone()].trim_end_matches(':').len();
+                Some(start..end)
+            }
+            _ => None,
+        })
+        .peekable();
     let mut colon = None;
-    for (i, &byte) in bytes.iter().enumerate() {
-        match byte {
-            b'"' => quoted = !quoted,
-            b'/' if !quoted && bytes.get(i + 1) == Some(&b'/') => break,
-            b':' if !quoted && !in_clock(i) => colon = Some(i),
-            _ => {}
+    for (index, _) in line.match_indices(':') {
+        while ignored.peek().is_some_and(|span| span.end <= index) {
+            ignored.next();
+        }
+        if !ignored.peek().is_some_and(|span| span.contains(&index)) {
+            colon = Some(index);
         }
     }
     let colon = colon?;

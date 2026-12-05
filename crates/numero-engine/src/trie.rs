@@ -5,6 +5,8 @@
 //! (million) versus `m` (metre) are stored case-sensitive and checked
 //! against the original text first, then against its lower-cased form.
 
+use std::ops::Range;
+
 use crate::vocab::Meaning;
 
 #[derive(Debug, Default, Clone)]
@@ -16,8 +18,25 @@ struct Node {
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub phrase: String,
-    pub case_sensitive: bool,
+    case_sensitive: bool,
+    symbol: Option<Range<usize>>,
     pub meaning: Meaning,
+}
+
+impl Entry {
+    /// Check the spelling's case rules after the trie has matched its folded text.
+    fn matches_case(&self, text: &str) -> bool {
+        if let Some(symbol) = &self.symbol {
+            let text = text.split_whitespace().flat_map(str::chars);
+            return self
+                .phrase
+                .char_indices()
+                .filter(|&(_, c)| !c.is_whitespace())
+                .zip(text)
+                .all(|((i, expected), actual)| !symbol.contains(&i) || expected == actual);
+        }
+        !self.case_sensitive || same_words(&self.phrase, text)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +101,22 @@ impl Trie {
     /// keeps its first meaning, so earlier tables win ties.
     pub fn insert(&mut self, phrase: &str, case_sensitive: bool, meaning: Meaning) {
         let phrase = phrase.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.insert_normalized(phrase, case_sensitive, None, meaning);
+    }
+
+    /// Add a normalized spelling whose template words fold but whose symbol retains its case.
+    pub fn insert_with_symbol(&mut self, phrase: String, symbol: Range<usize>, meaning: Meaning) {
+        self.insert_normalized(phrase, true, Some(symbol), meaning);
+    }
+
+    /// Store the normalized spelling, its case rules, and its meaning, keeping the first duplicate.
+    fn insert_normalized(
+        &mut self,
+        phrase: String,
+        case_sensitive: bool,
+        symbol: Option<Range<usize>>,
+        meaning: Meaning,
+    ) {
         if phrase.is_empty() {
             return;
         }
@@ -98,6 +133,7 @@ impl Trie {
         self.entries.push(Entry {
             phrase,
             case_sensitive,
+            symbol,
             meaning,
         });
         self.nodes[node].entries.push(index);
@@ -128,8 +164,7 @@ impl Trie {
         node.is_some_and(|node| {
             self.nodes[node].entries.iter().any(|&index| {
                 let entry = &self.entries[index as usize];
-                accepts(entry.meaning)
-                    && (!case_sensitive || !entry.case_sensitive || entry.phrase == phrase)
+                accepts(entry.meaning) && (!case_sensitive || entry.matches_case(phrase))
             })
         })
     }
@@ -216,13 +251,13 @@ impl Trie {
                     })
             };
             let mut meanings: Vec<Meaning> = entries()
-                .filter(|e| !e.case_sensitive || same_words(&e.phrase, text))
+                .filter(|e| e.matches_case(text))
                 .map(|e| e.meaning)
                 .collect();
             if meanings.is_empty() && lower_case_retry {
                 let lower = text.to_lowercase();
                 meanings = entries()
-                    .filter(|e| same_words(&e.phrase, &lower))
+                    .filter(|e| e.matches_case(&lower))
                     .map(|e| e.meaning)
                     .collect();
             }

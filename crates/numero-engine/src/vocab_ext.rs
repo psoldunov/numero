@@ -2,7 +2,7 @@
 //! and functions.
 
 use crate::ext::ExtensionError;
-use crate::lexer::symbol;
+use crate::lexer::{starts_number, symbol};
 use crate::num::Num;
 use crate::units::{Dim, Factor, PREFIXES, Prefixes, UnitDef, UnitRef, UnitTable, unit_index};
 use crate::vocab::{Func, Meaning, Vocab, english, is_case_sensitive, split_variants};
@@ -99,7 +99,7 @@ impl Vocab {
     ///
     /// # Errors
     ///
-    /// Returns an error if a spelling is already used by an extension function.
+    /// Returns an error if a spelling already names a unit or extension function.
     pub fn add_unit(
         &mut self,
         id: &str,
@@ -110,16 +110,32 @@ impl Vocab {
         format: &str,
     ) -> Result<(), ExtensionError> {
         let spellings = || split_variants(phrases).chain([id]).chain(symbol);
-        if spellings().any(|phrase| {
+        for phrase in spellings() {
             let normalized = phrase.split_whitespace().collect::<Vec<_>>().join(" ");
-            self.trie
-                .conflicts(&normalized, is_case_sensitive(phrase), |meaning| {
-                    matches!(meaning, Meaning::Func(Func::Custom(_)))
-                })
-        }) {
-            return Err(ExtensionError::Invalid(
-                "unit phrase conflicts with function",
-            ));
+            let sensitive = is_case_sensitive(phrase);
+            if self.trie.conflicts(&normalized, sensitive, |meaning| {
+                matches!(meaning, Meaning::Func(Func::Custom(_)))
+            }) {
+                return Err(ExtensionError::Invalid(
+                    "unit phrase conflicts with function",
+                ));
+            }
+            if self.trie.conflicts(&normalized, sensitive, |meaning| {
+                matches!(meaning, Meaning::Unit(_))
+            }) || matches!(self.unit_by_id(&normalized), Some(UnitLike::Unit(_)))
+                || self
+                    .trie
+                    .longest_match(&normalized, 0)
+                    .is_some_and(|matched| {
+                        matched.end == normalized.len()
+                            && matched
+                                .meanings
+                                .iter()
+                                .any(|meaning| matches!(meaning, Meaning::Unit(_)))
+                    })
+            {
+                return Err(ExtensionError::Invalid("unit phrase conflicts with unit"));
+            }
         }
         self.units.push(UnitDef {
             id: id.to_string(),
@@ -144,16 +160,19 @@ impl Vocab {
         Ok(())
     }
 
-    /// Register the function ID and aliases at its engine-owned index.
+    /// Register a function's ID and aliases at its engine-owned index.
+    /// The decimal separator identifies otherwise unreachable numeric spellings.
     ///
     /// # Errors
     ///
-    /// Returns an error for an empty ID or any spelling that is already in use.
+    /// Returns an error for an empty ID or any spelling that conflicts with
+    /// the vocabulary, built-in document variables or numeric literals.
     pub fn add_function(
         &mut self,
         index: u16,
         id: &str,
         phrases: &str,
+        decimal_separator: char,
     ) -> Result<(), ExtensionError> {
         if id.trim().is_empty() {
             return Err(ExtensionError::Invalid("function id"));
@@ -167,6 +186,12 @@ impl Vocab {
             if self
                 .trie
                 .conflicts(phrase, is_case_sensitive(phrase), |_| true)
+                || ["ppi", "em", "r"]
+                    .iter()
+                    .any(|name| phrase.eq_ignore_ascii_case(name))
+                || ['.', ',', decimal_separator]
+                    .into_iter()
+                    .any(|separator| starts_number(phrase, separator))
                 || symbol(phrase).is_some_and(|(_, len)| len == phrase.len())
             {
                 return Err(ExtensionError::Invalid(if position == 0 {
