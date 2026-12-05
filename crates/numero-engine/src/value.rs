@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use chrono::format::{Fixed, Item, Numeric, Padding, StrftimeItems};
+use chrono::format::{Fixed, Item, Numeric, Pad, StrftimeItems};
 use chrono::{DateTime, Locale, NaiveDateTime, Offset, Timelike};
 use chrono_tz::Tz;
 
@@ -261,7 +261,7 @@ fn short_time(m: &Moment, locale: Option<Locale>) -> String {
                 }
             }
             Item::Numeric(Numeric::Hour12, _) => {
-                items.push(Item::Numeric(Numeric::Hour12, Padding::None))
+                items.push(Item::Numeric(Numeric::Hour12, Pad::None))
             }
             _ => items.push(item),
         }
