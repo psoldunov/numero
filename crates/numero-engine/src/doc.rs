@@ -18,7 +18,7 @@ use crate::eval::{Scope, eval, quantity, unit_ref};
 use crate::ext::ExtFunction;
 use crate::lexer::{NumberStyle, Sym, Tok, Token, lex, normalize_name};
 use crate::num::Num;
-use crate::parser::{BinOp, Expr, P, parse, resolve};
+use crate::parser::{BinOp, Expr, P, ParseError, parse, resolve};
 use crate::units::{Dim, EmLength, Factor, UnitEnv, UnitTable};
 use crate::value::{Eval, Unit, Value, fail};
 use crate::vocab::{Meaning, Vocab};
@@ -84,16 +84,20 @@ struct State {
 
 /// Evaluate a document using the given settings and runtime inputs, returning line results and the grand total.
 pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
-    let ppi = setting(inputs.config.ppi);
+    let default_ppi = setting(inputs.config.ppi);
     let mut vars: HashMap<String, Value> = HashMap::new();
     vars.insert("r".into(), Value::plain(Num::exact(GAS_CONSTANT)));
-    vars.insert("ppi".into(), Value::plain(ppi));
     vars.extend(
         inputs
             .globals
             .iter()
             .map(|(name, value)| (normalize_name(name), *value)),
     );
+    let ppi = vars
+        .get("ppi")
+        .and_then(|value| validated_ppi(*value).ok())
+        .unwrap_or(default_ppi);
+    vars.insert("ppi".into(), Value::plain(ppi));
     let names = vars.keys().cloned().collect();
     let mut state = State {
         vars,
@@ -271,9 +275,19 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
     let resets = resolved
         .iter()
         .any(|p| matches!(p, P::Fail { resets: true }));
-    let Some(expr) = parse(resolved) else {
-        let effect = if resets { Effect::Reset } else { Effect::Skip };
-        return result(LineKind::Comment, spans, effect);
+    if body
+        .iter()
+        .any(|token| matches!(token.tok, Tok::InvalidNumber))
+    {
+        return result(LineKind::Error, spans, Effect::Break);
+    }
+    let expr = match parse(resolved) {
+        Ok(expr) => expr,
+        Err(ParseError::Limit) => return result(LineKind::Error, spans, Effect::Break),
+        Err(ParseError::Syntax) => {
+            let effect = if resets { Effect::Reset } else { Effect::Skip };
+            return result(LineKind::Comment, spans, effect);
+        }
     };
     let outcome = eval(&expr, &scope(inputs, state)).and_then(|value| {
         if let Some(name) = assignment.and_then(|a| a.name) {
@@ -368,16 +382,24 @@ fn assign(state: &mut State, name: String, value: Value, vocab: &Vocab) -> Eval<
             }
         }
         "ppi" => {
-            let q = quantity(value)?;
-            if q.unit != Unit::None || q.n.is_negative() || q.n.is_zero() || !q.n.is_finite() {
-                return fail();
-            }
-            state.env.ppi = q.n;
+            state.env.ppi = validated_ppi(value)?;
             store(state, name, value);
         }
         _ => store(state, name, value),
     }
     Ok(())
+}
+
+/// Return the numeric PPI for a positive finite unitless value.
+///
+/// # Errors
+/// Returns a line error for any other value.
+fn validated_ppi(value: Value) -> Eval<Num> {
+    let q = quantity(value)?;
+    if q.unit != Unit::None || q.n.is_negative() || q.n.is_zero() || !q.n.is_finite() {
+        return fail();
+    }
+    Ok(q.n)
 }
 
 /// Store the named value and add a new name to the document's lexer lookup list.

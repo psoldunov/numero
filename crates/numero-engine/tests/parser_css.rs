@@ -12,13 +12,16 @@ fn overcomplex_expressions_leave_the_next_line_evaluable() {
     let ctx = ctx();
     for expression in [
         format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000)),
-        format!("{}1", "1 + ".repeat(99_999)),
+        format!("{}1", "1 + ".repeat(5_000)),
+        format!("{}1 abs", "1 + ".repeat(5_000)),
+        format!("{}1", "1 * ".repeat(300)),
         format!("{}(1)", "-".repeat(300)),
         format!("{}9", "sqrt ".repeat(300)),
     ] {
-        let lines = engine.evaluate_with(&format!("{expression}\n2 + 3"), &ctx);
-        assert!(lines[0].display.is_none());
-        assert_eq!(shown(&lines[1]), "5");
+        let result = engine.evaluate_document(&format!("10\n{expression}\n2 + 3"), &ctx);
+        assert_eq!(shown(&result.lines[1]), "ERR");
+        assert_eq!(shown(&result.lines[2]), "5");
+        assert_eq!(result.grand_total, None);
     }
 }
 
@@ -31,6 +34,10 @@ fn depth_limits_allow_wide_expressions() {
         (&shallow, "1"),
         (&sum, "150"),
         ("prev + 1 + 2", "3"),
+        ("prev + 5 - 2", "3"),
+        ("prev - 1 + 2", "ERR"),
+        ("10 - (3 - 1)", "8"),
+        ("100 - 20% + 15%", "92"),
         ("100 + 20% + 15%", "138"),
         ("1 m + 2 cm + 3 mm", "1,023 mm"),
     ]);
@@ -43,7 +50,9 @@ fn five_thousand_addends_fit_on_a_two_mib_stack() {
         .stack_size(2 << 20)
         .spawn(|| {
             let sum = format!("{}1", "1 + ".repeat(4_999));
-            check(&[(&sum, "5,000")]);
+            let alternating = format!("1 {}+ 1", "+ 1 - 1 ".repeat(2_499));
+            assert_eq!(shown(&engine().evaluate_with(&sum, &ctx())[0]), "5,000");
+            assert_eq!(shown(&engine().evaluate_with(&alternating, &ctx())[0]), "2");
         })
         .expect("start evaluation thread")
         .join()
@@ -57,7 +66,10 @@ fn a_leading_decimal_point_uses_the_configured_separator() {
         decimal_separator: ',',
         ..Config::default()
     });
-    check_with(&engine, &[(",5 + 1", "1,5")]);
+    check_with(
+        &engine,
+        &[(",5 + 1", "1,5"), ("3 x ,5", "1,5"), ("3x,5", "1,5")],
+    );
 }
 
 /// Checks that scientific literals accept recognized unit suffixes.

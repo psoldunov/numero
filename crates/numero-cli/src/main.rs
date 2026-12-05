@@ -7,9 +7,11 @@
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
-use numero_engine::{Config, Engine, EvalContext, LineKind, locale_for_language};
+use numero_engine::{
+    Config, Engine, EvalContext, LineKind, date_time_locale, locale_for_language, number_separators,
+};
 use unicode_width::UnicodeWidthStr;
 
 const USAGE: &str = "usage: numero [--fetch] [--no-extensions] [FILE]\n\nEvaluates FILE (or stdin) line by line.\n  --fetch           refresh currency rates before evaluating\n  --no-extensions   skip the JavaScript extensions folder";
@@ -102,69 +104,21 @@ fn effective_locale(category: &str) -> Option<OsString> {
         .find(|tag| !tag.is_empty())
 }
 
-/// Returns the platform decimal and grouping characters for an installed locale.
-/// Returns no pair if the locale utility or a supported separator is unavailable.
-fn system_separators(tag: &str) -> Option<(char, char)> {
-    let output = Command::new("locale")
-        .args(["decimal_point", "thousands_sep"])
-        .env("LC_ALL", tag)
-        .output()
-        .ok()?;
-    if !output.status.success() || !output.stderr.is_empty() {
-        return None;
-    }
-    let mut lines = str::from_utf8(&output.stdout).ok()?.lines();
-    let decimal = lines.next()?.parse::<char>().ok()?;
-    let grouping = lines.next()?.parse::<char>().ok()?;
-    (decimal != grouping
-        && matches!(decimal, '.' | ',')
-        && matches!(
-            grouping,
-            '.' | ',' | ' ' | '\u{a0}' | '\u{202f}' | '\'' | '’'
-        ))
-    .then_some((decimal, grouping))
-}
-
-/// Configures number parsing and display using the effective numeric locale.
-/// Uses common separators when the operating system lacks the requested locale.
-fn numeric_config() -> Config {
-    let Some(tag) = effective_locale("LC_NUMERIC") else {
-        return Config::default();
-    };
-    let Some(tag) = tag.to_str() else {
-        return Config::default();
-    };
-    let (decimal_separator, grouping_separator) =
-        system_separators(tag).unwrap_or_else(|| fallback_separators(tag));
+/// Configure separators and regional date and time formatting for the CLI.
+fn locale_config() -> Config {
+    let (decimal_separator, grouping_separator) = effective_locale("LC_NUMERIC")
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .map_or(('.', ','), number_separators);
+    let date_time = effective_locale("LC_TIME")
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(date_time_locale);
     Config {
         decimal_separator,
         grouping_separator: Some(grouping_separator),
+        date_time,
         ..Config::default()
-    }
-}
-
-/// Returns the fallback number separators for a POSIX or BCP-47 locale tag.
-fn fallback_separators(tag: &str) -> (char, char) {
-    let Some(base) = tag.split(['.', '@']).next() else {
-        return ('.', ',');
-    };
-    let base = base.to_ascii_lowercase().replace('_', "-");
-    match (locale_for_language(tag), base.as_str()) {
-        (
-            _,
-            "es-419" | "es-cu" | "es-do" | "es-gt" | "es-hn" | "es-mx" | "es-ni" | "es-pa"
-            | "es-pe" | "es-pr" | "es-sv" | "es-us",
-        ) => ('.', ','),
-        (_, "es-cr" | "fr-ca") => (',', '\u{a0}'),
-        (Some("af" | "cs" | "de-AT" | "fi" | "no" | "pl" | "pt-PT" | "ru" | "sv" | "uk"), _) => {
-            (',', '\u{a0}')
-        }
-        (Some("fr"), _) => (',', '\u{202f}'),
-        (Some("bs-BA" | "da" | "de" | "es" | "it" | "nl" | "nl-BE" | "pt-BR" | "ro" | "tr"), _) => {
-            (',', '.')
-        }
-        (Some("de-CH"), _) => ('.', '’'),
-        _ => ('.', ','),
     }
 }
 
@@ -185,7 +139,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut engine = Engine::new(numeric_config());
+    let mut engine = Engine::new(locale_config());
     if let Some(tag) = effective_locale("LC_MESSAGES")
         && let Some(locale) = tag.to_str().and_then(locale_for_language)
         && let Err(error) = engine.set_locale(locale)
@@ -208,6 +162,26 @@ fn main() -> ExitCode {
     ))
 }
 
+/// Expand tabs in the supplied line at eight-column terminal stops.
+fn expand_tabs(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains('\t') {
+        return line.into();
+    }
+    const TAB_WIDTH: usize = 8;
+    let mut expanded = String::new();
+    let mut column = 0;
+    for (index, segment) in line.split('\t').enumerate() {
+        if index != 0 {
+            let spaces = TAB_WIDTH - column % TAB_WIDTH;
+            expanded.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        }
+        expanded.push_str(segment);
+        column += segment.width();
+    }
+    expanded.into()
+}
+
 /// Writes each document line beside its result and appends the grand total.
 ///
 /// # Errors
@@ -220,15 +194,16 @@ fn write_evaluation(
 ) -> io::Result<()> {
     let lines = document
         .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+        .map(|line| expand_tabs(line.strip_suffix('\r').unwrap_or(line)))
+        .collect::<Vec<_>>();
     const TOTAL_LABEL: &str = "Total";
     let width = lines
-        .clone()
-        .map(UnicodeWidthStr::width)
+        .iter()
+        .map(|line| line.width())
         .chain(evaluation.grand_total.as_ref().map(|_| TOTAL_LABEL.len()))
         .max()
         .unwrap_or(0);
-    for (line, result) in lines.zip(evaluation.lines) {
+    for (line, result) in lines.into_iter().zip(evaluation.lines) {
         let shown = match result.kind {
             LineKind::Error => "⚠".to_string(),
             _ => result.display.unwrap_or_default(),

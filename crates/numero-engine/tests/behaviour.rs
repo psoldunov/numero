@@ -65,6 +65,8 @@ fn precedence() {
 fn word_operators() {
     check(&[
         ("3 plus 4", "7"),
+        ("1 plus kg 5", "6 kg"),
+        ("1 plus kg about 5", "6 kg"),
         ("5 and 6", "11"),
         ("5 with 2", "7"),
         ("10 minus 3", "7"),
@@ -790,10 +792,10 @@ fn overflowing_radix_literals_have_no_result() {
     let binary = format!("0b1{} in decimal", "0".repeat(127));
     let octal = format!("0o2{} in decimal", "0".repeat(42));
     check(&[
-        (&binary, ""),
-        (&octal, ""),
-        ("0x80000000000000000000000000000000 in decimal", ""),
-        ("999 0x80000000000000000000000000000000", ""),
+        (&binary, "ERR"),
+        (&octal, "ERR"),
+        ("0x80000000000000000000000000000000 in decimal", "ERR"),
+        ("999 0x80000000000000000000000000000000", "ERR"),
         (
             "0x7fffffffffffffffffffffffffffffff in decimal",
             "170,141,183,460,469,231,731,687,303,715,884,105,727",
@@ -804,10 +806,12 @@ fn overflowing_radix_literals_have_no_result() {
 /// Keeps an out-of-range decimal in the calculation as an invalid number.
 #[test]
 fn overflowing_decimal_literals_have_no_result() {
-    let lines = engine().evaluate_with("1e309 + 2\n3 + 4", &ctx());
-    assert!(lines[0].display.is_none());
-    assert_eq!(lines[0].spans[0].class, TokenClass::Number);
-    assert_eq!(shown(&lines[1]), "7");
+    let result = engine().evaluate_document("100\n1e309 + 2\n3 + 4", &ctx());
+    assert_eq!(result.lines[1].kind, LineKind::Error);
+    assert_eq!(result.lines[1].spans[0].class, TokenClass::Number);
+    assert_eq!(shown(&result.lines[2]), "7");
+    assert_eq!(result.grand_total, None);
+    check(&[("x = 1e309", "ERR"), ("1 // 1e309", "1")]);
 }
 
 /// Restarts the grand total after a call missing the radicand.
@@ -838,4 +842,60 @@ fn context_now_outside_the_local_date_range_is_a_line_error() {
         };
         assert_eq!(shown(&engine().evaluate_with(expr, &context)[0]), "ERR");
     }
+}
+
+#[test]
+fn wide_addition_and_subtraction_preserve_small_differences() {
+    check(&[
+        (
+            "(10000000000000000000000000000 + 0.01) - 10000000000000000000000000000",
+            "0.01",
+        ),
+        (
+            "(10000000000000000000000000000 - 0.01) - 10000000000000000000000000000",
+            "-0.01",
+        ),
+    ]);
+}
+
+#[test]
+fn greek_mu_prefixes_powered_units() {
+    check(&[("1 μm² in nm²", "1,000,000 nm²")]);
+}
+
+#[test]
+fn tiny_literals_round_once_at_the_minimum_exponent() {
+    check(&[
+        ("4.9e-129", "0E0"),
+        ("5e-129", "1E-128"),
+        ("-4.9e-129", "0E0"),
+        ("4.99999999999999999999999999999999999999999e-129", "0E0"),
+        ("49e-128 * 0.01", "0E0"),
+    ]);
+}
+
+#[test]
+fn rounding_a_large_integral_float_keeps_it_finite() {
+    check(&[
+        ("round(1e308; 1) in sci", "1E308"),
+        ("round(-1e308; 1) in sci", "-1E308"),
+    ]);
+}
+
+#[test]
+fn e_preserves_wide_decimal_precision() {
+    check(&[("(e - 2.718281828459045235360287471) * 1e28 in dec", "3.53")]);
+}
+
+#[test]
+fn short_date_and_time_formats_preserve_the_value_selection() {
+    let engine = Engine::new(Config {
+        date_time: numero_engine::date_time_locale("de-DE"),
+        ..Config::default()
+    });
+    let cases = engine.evaluate_with("today\nnow\nfromunix(0)", &ctx());
+    assert_eq!(
+        cases.iter().map(shown).collect::<Vec<_>>(),
+        ["14.10.26", "14:00", "01.01.70, 01:00"]
+    );
 }

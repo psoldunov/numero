@@ -196,9 +196,116 @@ pub fn locale_for_language(tag: &str) -> Option<&'static str> {
         .or_else(|| shipped(None))
 }
 
+/// Return the OS separators for a numeric locale tag, with a fallback for
+/// unavailable locales or separator pairs outside the supported alphabet.
+pub fn number_separators(tag: &str) -> (char, char) {
+    system_separators(tag).unwrap_or_else(|| fallback_separators(tag))
+}
+
+/// Returns the platform decimal and grouping characters for an installed locale.
+/// Returns no pair if the locale utility or a supported separator is unavailable.
+fn system_separators(tag: &str) -> Option<(char, char)> {
+    let output = std::process::Command::new("locale")
+        .args(["decimal_point", "thousands_sep"])
+        .env("LC_ALL", tag)
+        .output()
+        .ok()?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return None;
+    }
+    let mut lines = str::from_utf8(&output.stdout).ok()?.lines();
+    let decimal = lines.next()?.parse::<char>().ok()?;
+    let grouping = lines.next()?.parse::<char>().ok()?;
+    (decimal != grouping
+        && matches!(decimal, '.' | ',')
+        && matches!(
+            grouping,
+            '.' | ',' | ' ' | '\u{a0}' | '\u{202f}' | '\'' | '’'
+        ))
+    .then_some((decimal, grouping))
+}
+
+/// Returns the fallback number separators for a POSIX or BCP-47 locale tag.
+fn fallback_separators(tag: &str) -> (char, char) {
+    let Some(base) = tag.split(['.', '@']).next() else {
+        return ('.', ',');
+    };
+    let base = base.to_ascii_lowercase().replace('_', "-");
+    match (locale_for_language(tag), base.as_str()) {
+        (
+            _,
+            "es-419" | "es-cu" | "es-do" | "es-gt" | "es-hn" | "es-mx" | "es-ni" | "es-pa"
+            | "es-pe" | "es-pr" | "es-sv" | "es-us",
+        ) => ('.', ','),
+        (_, "es-cr" | "fr-ca") => (',', '\u{a0}'),
+        (Some("af" | "cs" | "de-AT" | "fi" | "no" | "pl" | "pt-PT" | "ru" | "sv" | "uk"), _) => {
+            (',', '\u{a0}')
+        }
+        (Some("fr"), _) => (',', '\u{202f}'),
+        (Some("bs-BA" | "da" | "de" | "es" | "it" | "nl" | "nl-BE" | "pt-BR" | "ro" | "tr"), _) => {
+            (',', '.')
+        }
+        (Some("de-CH"), _) => ('.', '’'),
+        _ => ('.', ','),
+    }
+}
+
+/// Match a POSIX or BCP-47 tag to Chrono's date and time locale data.
+///
+/// A language-only tag uses the usual region for that language. The C
+/// locale and unrecognized tags use the engine's default formatting.
+pub fn date_time_locale(tag: &str) -> Option<chrono::Locale> {
+    let (base, modifier) = tag.split_once('@').unwrap_or((tag, ""));
+    let base = base.split('.').next()?.replace('-', "_");
+    let mut parts = base.split('_');
+    let language = parts.next()?.to_ascii_lowercase();
+    let language = if language == "no" { "nb" } else { &language };
+    let qualifier = parts.next();
+    let (script, region) = match qualifier {
+        Some(part) if part.len() == 4 => (Some(part), parts.next()),
+        other => (None, other),
+    };
+    let default_region = match language {
+        "af" => "ZA",
+        "ar" => "SA",
+        "bs" => "BA",
+        "cs" => "CZ",
+        "da" => "DK",
+        "en" => "US",
+        "el" => "GR",
+        "ja" => "JP",
+        "ko" => "KR",
+        "nb" | "nn" => "NO",
+        "sv" => "SE",
+        "uk" => "UA",
+        "zh" if script.is_some_and(|s| s.eq_ignore_ascii_case("Hant")) => "TW",
+        "zh" => "CN",
+        _ => language,
+    };
+    let base = format!(
+        "{language}_{}",
+        region.unwrap_or(default_region).to_ascii_uppercase()
+    );
+    if !modifier.is_empty()
+        && let Ok(locale) = format!("{base}@{modifier}").parse()
+    {
+        return Some(locale);
+    }
+    base.parse()
+        .or_else(|_| format!("{language}_{}", default_region.to_ascii_uppercase()).parse())
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_time_tags_keep_regions_and_accept_norwegian_aliases() {
+        assert_eq!(date_time_locale("en-GB"), Some(chrono::Locale::en_GB));
+        assert_eq!(date_time_locale("no_NO.UTF-8"), Some(chrono::Locale::nb_NO));
+        assert_eq!(date_time_locale("C.UTF-8"), None);
+    }
 
     /// Checks POSIX and BCP-47 tags against the shipped phrase-table IDs.
     #[test]

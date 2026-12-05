@@ -199,12 +199,12 @@ impl Num {
 
     /// Add the other number, widening the representation when needed.
     pub fn add(self, other: Num) -> Self {
-        self.combine(other, Decimal::checked_add, Big::add, |a, b| a + b)
+        self.combine(other, decimal_add, Big::add, |a, b| a + b)
     }
 
     /// Subtract the other number, widening the representation when needed.
     pub fn sub(self, other: Num) -> Self {
-        self.combine(other, Decimal::checked_sub, Big::sub, |a, b| a - b)
+        self.combine(other, |a, b| decimal_add(a, -b), Big::sub, |a, b| a - b)
     }
 
     /// Multiply by the other number, widening when the product loses scale.
@@ -256,6 +256,7 @@ impl Num {
                 Num::Dec(d.round_dp_with_strategy(dp, RoundingStrategy::MidpointAwayFromZero))
             }
             Num::Big(b) => Num::from_big(b.round_dp(dp)),
+            Num::Float(f) if f.fract() == 0.0 => self,
             Num::Float(f) => {
                 let scale = 10f64.powi(i32::try_from(dp).unwrap_or(i32::MAX));
                 Num::Float((f * scale).round() / scale)
@@ -324,6 +325,14 @@ impl Num {
         }
         Num::Float(float(self.to_f64(), other.to_f64()))
     }
+}
+
+/// Add the supplied decimals exactly, returning none when their sum needs wider storage.
+fn decimal_add(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let scale = a.scale().max(b.scale());
+    let left = a.mantissa().checked_mul(10i128.pow(scale - a.scale()))?;
+    let right = b.mantissa().checked_mul(10i128.pow(scale - b.scale()))?;
+    Decimal::try_from_i128_with_scale(left.checked_add(right)?, scale).ok()
 }
 
 /// Multiply the two decimals exactly, returning none when the coefficient
