@@ -29,6 +29,16 @@ pub(super) const SAVE_FRAME_AFTER: Duration = Duration::from_millis(400);
 /// How long an X11 window manager takes to place a new window.
 const PLACED_AFTER: Duration = Duration::from_millis(250);
 
+/// How much smaller than a maximized window, in pixels, a frame must be one
+/// way or the other to be the one it goes back to.
+///
+/// # Remarks
+///
+/// X11 may report a window's new size before it says the window is
+/// maximized, so the frame noted just before can be the screen-sized one,
+/// short of it only by the client inset.
+const FILLS_WITHIN: f32 = 64.;
+
 /// Shows the window, or hides it if it is in front.
 pub(super) fn toggle(cx: &mut App) {
     let in_front = main_window::window(cx).is_some_and(|window| {
@@ -116,7 +126,9 @@ fn open(cx: &mut App) {
     let Some(window) = crate::app::open_window(bounds, display, cx) else {
         return;
     };
-    if let Frame::At(saved) = placement.frame {
+    if let Frame::At(saved) = placement.frame
+        && !placement.maximized
+    {
         put_back_once_placed(window, saved.origin, cx);
     }
     let placed = window.update(cx, |_, window, _| {
@@ -193,6 +205,10 @@ pub(super) fn closed(cx: &mut App, id: WindowId) {
 /// its bounds, the size asked for being the inner bounds; Wayland reports
 /// the size asked for as the bounds, and its inner bounds are smaller
 /// still. The place is the outer corner on X11, where alone it is known.
+///
+/// X11 also reports a maximized window's own rectangle as the one it goes
+/// back to, so the size and place there are those noted before it was
+/// maximized, from the frame not yet saved or the file.
 pub(super) fn frame_of(window: &Window, cx: &App) -> SavedFrame {
     let (bounds, maximized) = unpack(window.window_bounds());
     let size = if window_level::is_x11(window) {
@@ -201,14 +217,42 @@ pub(super) fn frame_of(window: &Window, cx: &App) -> SavedFrame {
         bounds.size
     };
     let positioned = window_level::knows_position(window);
-    SavedFrame {
+    let live = SavedFrame {
         width: size.width.as_f32(),
         height: size.height.as_f32(),
         x: positioned.then(|| bounds.origin.x.as_f32()),
         y: positioned.then(|| bounds.origin.y.as_f32()),
         display: window.display(cx).map(|display| u64::from(display.id())),
         maximized,
+    };
+    if !(maximized && window_level::is_x11(window)) {
+        return live;
     }
+    let desktop = cx.try_global::<Desktop>();
+    let unsaved = desktop.and_then(|desktop| desktop.unsaved_frame);
+    let saved = desktop
+        .and_then(|desktop| desktop.frame_file.as_ref())
+        .and_then(FrameFile::load);
+    going_back_to(live, [unsaved, saved])
+}
+
+/// The maximized frame `live` with the size and place the window goes back
+/// to: those of the first of `earlier`, newest first, that doesn't fill what
+/// `live` does. Returns `live` as it is when none qualifies.
+fn going_back_to(live: SavedFrame, earlier: [Option<SavedFrame>; 2]) -> SavedFrame {
+    earlier
+        .into_iter()
+        .flatten()
+        .find(|frame| {
+            live.width - frame.width > FILLS_WITHIN || live.height - frame.height > FILLS_WITHIN
+        })
+        .map_or(live, |normal| SavedFrame {
+            width: normal.width,
+            height: normal.height,
+            x: normal.x,
+            y: normal.y,
+            ..live
+        })
 }
 
 /// The rectangle inside `bounds`, and whether the window is maximized.
@@ -246,5 +290,35 @@ mod tests {
             Some(frame(700.))
         );
         assert_eq!(last_frame(None, Some(&file)), Some(frame(500.)));
+    }
+
+    #[test]
+    fn a_maximized_window_keeps_the_size_it_goes_back_to() {
+        let screen = SavedFrame {
+            maximized: true,
+            ..frame(1920.)
+        };
+        let live = SavedFrame {
+            height: 1080.,
+            ..screen
+        };
+        let nearly = SavedFrame {
+            width: 1896.,
+            height: 1056.,
+            maximized: false,
+            ..live
+        };
+
+        let kept = going_back_to(live, [Some(nearly), Some(frame(500.))]);
+
+        assert_eq!(
+            kept,
+            SavedFrame {
+                maximized: true,
+                ..frame(500.)
+            }
+        );
+        assert_eq!(going_back_to(live, [Some(kept), None]), kept);
+        assert_eq!(going_back_to(live, [None, Some(nearly)]), live);
     }
 }
