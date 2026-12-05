@@ -53,6 +53,11 @@ use crate::theme::Palette;
 /// imported text may have millions.
 pub(crate) const LIVE_LINES: usize = 10_000;
 
+/// The most bytes a calculation may have and still be evaluated as it is
+/// edited: one line within [`LIVE_LINES`] may hold megabytes, all of which
+/// the engine reads on every edit.
+pub(crate) const LIVE_BYTES: usize = 1 << 20;
+
 /// Where the calculator keeps things. `None` keeps nothing, as in tests.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
@@ -305,11 +310,11 @@ impl Calculator {
     }
 
     /// Evaluates the whole calculation and shows the results and the total.
-    /// One longer than [`LIVE_LINES`] lines gets neither: its results are
-    /// paused.
+    /// One longer than [`LIVE_LINES`] lines or [`LIVE_BYTES`] bytes gets
+    /// neither: its results are paused.
     pub(crate) fn evaluate(&mut self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
-        if text.matches('\n').count() < LIVE_LINES {
+        if text.len() <= LIVE_BYTES && text.matches('\n').count() < LIVE_LINES {
             numero_extensions::reset_evaluation_budget();
             let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
             self.results = evaluation.lines;

@@ -25,8 +25,13 @@ impl Calculator {
     }
 
     /// Copies the results alone, one per line, to the clipboard through
-    /// `cx`.
-    pub(crate) fn copy_results_only(&self, cx: &mut App) {
+    /// `cx`. While results are paused there are none: the clipboard stays
+    /// as it was, which the footer says.
+    pub(crate) fn copy_results_only(&mut self, cx: &mut Context<'_, Self>) {
+        if self.results_paused() {
+            self.show_notice("Results paused: nothing copied", cx);
+            return;
+        }
         let text = export::results_only(&self.results);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }

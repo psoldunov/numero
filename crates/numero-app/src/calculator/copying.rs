@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{ClipboardItem, Context, SharedString};
 
-use super::{Calculator, LIVE_LINES};
+use super::Calculator;
 
 /// How long a copy or a command says so in the footer.
 const NOTICE_FOR: Duration = Duration::from_millis(1200);
@@ -70,7 +70,7 @@ impl Calculator {
         if let Some(notice) = &self.notice {
             Some(notice.clone())
         } else if self.results_paused() {
-            Some(format!("Results paused: over {LIVE_LINES} lines").into())
+            Some("Results paused: calculation too long".into())
         } else if self.hovered_result.is_some() || self.hovered_total {
             Some("Click to copy".into())
         } else {
