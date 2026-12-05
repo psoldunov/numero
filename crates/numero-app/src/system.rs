@@ -320,15 +320,53 @@ fn set_hotkey(keystroke: Option<&str>, cx: &mut App) {
         tracing::info!("no global shortcut");
         return;
     };
-    match Hotkey::parse(keystroke) {
-        Ok(parsed) => {
-            let desktop = cx.global_mut::<Desktop>();
-            let previous = desktop.hotkey.take();
-            let events = desktop.events.clone();
-            let binding = hotkey::Binding::bind(parsed, previous, events, cx);
-            cx.global_mut::<Desktop>().hotkey = binding;
+    drop(register_hotkey(keystroke, cx));
+}
+
+/// Asks the desktop for the global shortcut `keystroke`, keeping the one
+/// bound before until it has the new one. Returns whether it took the keys,
+/// or why not.
+fn register_hotkey(keystroke: &str, cx: &mut App) -> Task<Result<(), String>> {
+    let parsed = match Hotkey::parse(keystroke) {
+        Ok(parsed) => parsed,
+        Err(reason) => {
+            tracing::warn!(%reason, keystroke, "can't bind the global shortcut");
+            return Task::ready(Err(reason));
         }
-        Err(reason) => tracing::warn!(%reason, keystroke, "can't bind the global shortcut"),
+    };
+    let desktop = cx.global_mut::<Desktop>();
+    let previous = desktop.hotkey.take();
+    let events = desktop.events.clone();
+    let (binding, outcome) = hotkey::Binding::bind(parsed, previous, events, cx);
+    cx.global_mut::<Desktop>().hotkey = binding;
+    outcome
+}
+
+/// Binds `keystroke`, a shortcut not yet in the settings. Returns the
+/// desktop's answer; once it is `Ok`, saving `keystroke` in the settings
+/// binds nothing anew. Without a desktop to ask, as in tests, the answer is
+/// `Ok`.
+pub(crate) fn bind_hotkey(keystroke: String, cx: &mut App) -> Task<Result<(), String>> {
+    if !cx.has_global::<Desktop>() {
+        return Task::ready(Ok(()));
+    }
+    let outcome = register_hotkey(&keystroke, cx);
+    cx.spawn(async move |cx| {
+        outcome.await?;
+        cx.update(|cx| {
+            if let Some(applied) = &mut cx.global_mut::<Desktop>().applied {
+                applied.hotkey = Some(keystroke);
+            }
+        });
+        Ok(())
+    })
+}
+
+/// Opens the calculator's window or brings it forward, where there is a
+/// desktop to do it.
+pub(crate) fn show_window(cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        windows::show(cx);
     }
 }
 

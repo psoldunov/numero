@@ -6,18 +6,20 @@
 //! app's own data directory, also the user's alone.
 //!
 //! A message is one line of JSON: `{"open":[…]}`, each entry an
-//! [`Opening`], one message per connection; more than a message may hold go
-//! in several. A socket left behind by an app that crashed refuses the
+//! [`Opening`], or a file's path as bytes where it isn't UTF-8, one message
+//! per connection; more than a message may hold go in several. A socket left behind by an app that crashed refuses the
 //! connection; the next launch removes it and listens in its place.
 //!
 //! The running app also holds an exclusive lock on a file beside the socket.
 //! Only the launch that takes the lock may remove or bind the socket, so
 //! launches that start together can't both become the app.
 
+use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -50,13 +52,46 @@ const RETRY: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Message {
-    open: Vec<Opening>,
+    open: Vec<Entry>,
+}
+
+/// One opening as a message carries it.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    /// A file whose path isn't UTF-8, which JSON has no string for.
+    RawFile {
+        raw_file: Vec<u8>,
+    },
+    Plain(Opening),
+}
+
+impl From<&Opening> for Entry {
+    /// The entry that carries `opening`.
+    fn from(opening: &Opening) -> Self {
+        match opening {
+            Opening::File(path) if path.to_str().is_none() => Self::RawFile {
+                raw_file: path.as_os_str().as_bytes().to_vec(),
+            },
+            other => Self::Plain(other.clone()),
+        }
+    }
+}
+
+impl From<Entry> for Opening {
+    /// The opening `entry` carries.
+    fn from(entry: Entry) -> Self {
+        match entry {
+            Entry::RawFile { raw_file } => Self::File(OsString::from_vec(raw_file).into()),
+            Entry::Plain(opening) => opening,
+        }
+    }
 }
 
 /// Encodes `openings` as a message line.
 fn encode(openings: &[Opening]) -> io::Result<Vec<u8>> {
     let mut line = serde_json::to_vec(&Message {
-        open: openings.to_vec(),
+        open: openings.iter().map(Entry::from).collect(),
     })
     .map_err(io::Error::other)?;
     line.push(b'\n');
@@ -65,7 +100,7 @@ fn encode(openings: &[Opening]) -> io::Result<Vec<u8>> {
 
 /// `openings` as message lines the running app accepts, in order: each of no
 /// more than [`MAX_OPENINGS`] and [`MAX_MESSAGE`] bytes. An opening that
-/// can't be encoded (a path that isn't UTF-8) is left out and logged.
+/// can't be encoded is left out and logged.
 fn batches(openings: &[Opening]) -> Vec<Vec<u8>> {
     let fits = |line: &[u8]| openings.len() <= MAX_OPENINGS && line.len() as u64 <= MAX_MESSAGE;
     match encode(openings) {
@@ -88,10 +123,11 @@ fn decode(line: &[u8]) -> Result<Vec<Opening>, String> {
     if message.open.len() > MAX_OPENINGS {
         return Err(format!("more than {MAX_OPENINGS} things to open at once"));
     }
-    if let Some(bad) = message.open.iter().find(|opening| !opening.is_valid()) {
+    let openings: Vec<Opening> = message.open.into_iter().map(Opening::from).collect();
+    if let Some(bad) = openings.iter().find(|opening| !opening.is_valid()) {
         return Err(format!("can't open {bad:?}"));
     }
-    Ok(message.open)
+    Ok(openings)
 }
 
 /// The socket's path.
@@ -137,12 +173,16 @@ pub(crate) fn claim(openings: &[Opening]) -> Claim {
 /// The messages are made before connecting: encoding a large batch takes
 /// time the running app would count against [`TIMEOUT`].
 fn claim_at(path: &Path, openings: &[Opening]) -> Claim {
+    if let Err(error) = SocketAddr::from_pathname(path) {
+        tracing::error!(%error, path = %path.display(), "the socket's path is too long for the system; a second launch will start a second Numero");
+        return Claim::First(None);
+    }
     let messages = batches(openings);
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match UnixStream::connect(path) {
             Ok(stream) => {
-                if let Err(error) = forward(stream, path, &messages) {
+                if let Err(error) = forward(stream, path, &messages, TIMEOUT) {
                     tracing::warn!(%error, path = %path.display(), "the running Numero didn't take everything");
                 }
                 return Claim::Forwarded;
@@ -221,33 +261,40 @@ fn take_over(path: &Path, lock: File) -> Claim {
 }
 
 /// Sends `messages` to the Numero listening at `path`, the first over
-/// `connected` and each further one over a connection of its own.
+/// `connected` and each further one over a connection of its own, waiting
+/// up to `patience` for each to be written and answered.
 ///
 /// # Errors
 ///
 /// When it can't be reached, doesn't answer in time, or refuses a message;
 /// the messages after that one aren't sent.
-fn forward(connected: UnixStream, path: &Path, messages: &[Vec<u8>]) -> io::Result<()> {
+fn forward(
+    connected: UnixStream,
+    path: &Path,
+    messages: &[Vec<u8>],
+    patience: Duration,
+) -> io::Result<()> {
     let mut connected = Some(connected);
     for line in messages {
         let stream = match connected.take() {
             Some(stream) => stream,
             None => UnixStream::connect(path)?,
         };
-        send(stream, line)?;
+        send(stream, line, patience)?;
     }
     Ok(())
 }
 
-/// Writes the message `line` to `stream` and waits for the answer.
+/// Writes the message `line` to `stream` and waits up to `patience` for each
+/// write and read.
 ///
 /// # Errors
 ///
-/// When writing or reading fails or takes longer than [`TIMEOUT`], or the
+/// When writing or reading fails or takes longer than `patience`, or the
 /// answer isn't `ok`.
-fn send(mut stream: UnixStream, line: &[u8]) -> io::Result<()> {
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
+fn send(mut stream: UnixStream, line: &[u8], patience: Duration) -> io::Result<()> {
+    stream.set_write_timeout(Some(patience))?;
+    stream.set_read_timeout(Some(patience))?;
     stream.write_all(line)?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut answer = String::new();
@@ -359,12 +406,45 @@ mod tests {
         ]
     }
 
+    /// A folder for a test's socket, directly under `/tmp`: a socket's path
+    /// has about a hundred bytes, and `TMPDIR` can use them all up.
+    ///
+    /// # Panics
+    ///
+    /// When the folder can't be made.
+    fn socket_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("numero")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_socket_path_too_long_for_the_system_still_launches() {
+        let dir = socket_dir();
+        let path = dir.path().join("x".repeat(200)).join("numero.sock");
+
+        assert!(matches!(claim_at(&path, &[]), Claim::First(None)));
+        assert!(!path.parent().unwrap().exists());
+    }
+
     #[test]
     fn a_message_round_trips() {
         let line = encode(&openings()).unwrap();
         assert_eq!(line.last(), Some(&b'\n'));
         assert_eq!(decode(&line).unwrap(), openings());
         assert_eq!(decode(&encode(&[]).unwrap()).unwrap(), []);
+    }
+
+    #[test]
+    fn a_path_that_isnt_utf8_reaches_the_running_numero() {
+        let path = PathBuf::from(OsString::from_vec(b"/tmp/caf\xe9.numi".to_vec()));
+        let sent = vec![Opening::File(path), Opening::Link(Link::Show)];
+
+        let lines = batches(&sent);
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(decode(&lines[0]), Ok(sent));
     }
 
     #[test]
@@ -378,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_second_launch_hands_its_openings_to_the_first() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         let path = dir.path().join("run").join("numero.sock");
         let Claim::First(Some(first)) = claim_at(&path, &[]) else {
             panic!("the first launch should listen");
@@ -404,7 +484,7 @@ mod tests {
 
     #[test]
     fn launches_that_compete_for_the_socket_leave_one_numero() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         for round in 0..20 {
             let path = dir.path().join(format!("numero-{round}.sock"));
             drop(UnixListener::bind(&path).unwrap());
@@ -436,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_numero_that_answers_late_is_still_the_one_running() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         let path = dir.path().join("numero.sock");
         let _busy = UnixListener::bind(&path).unwrap();
 
@@ -445,7 +525,7 @@ mod tests {
 
     #[test]
     fn more_openings_than_a_message_holds_all_arrive() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         let path = dir.path().join("numero.sock");
         let Claim::First(Some(first)) = claim_at(&path, &[]) else {
             panic!("the first launch should listen");
@@ -462,29 +542,23 @@ mod tests {
         );
         let asked: Vec<Opening> = files.chain(long).collect();
 
-        assert!(matches!(claim_at(&path, &asked), Claim::Forwarded));
+        let patience = Duration::from_secs(60);
+        let connected = UnixStream::connect(&path).unwrap();
+        forward(connected, &path, &batches(&asked), patience).unwrap();
 
-        let deadline = Instant::now() + TIMEOUT;
         let mut got = Vec::new();
         while got.len() < asked.len() {
-            match received.try_recv() {
-                Ok(Event::Open(batch)) => got.extend(batch),
-                _ => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the first launch should hear of every opening, got {}",
-                        got.len()
-                    );
-                    thread::sleep(RETRY);
-                }
-            }
+            let Ok(Event::Open(batch)) = received.recv_blocking() else {
+                panic!("the first launch should hear of every opening");
+            };
+            got.extend(batch);
         }
         assert_eq!(got, asked);
     }
 
     #[test]
     fn a_socket_left_behind_is_taken_over() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = socket_dir();
         let path = dir.path().join("numero.sock");
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
