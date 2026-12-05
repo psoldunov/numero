@@ -13,10 +13,12 @@
 //! connection, which ends the portal session and with it the shortcut.
 
 use ashpd::desktop::CreateSessionOptions;
-use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
+use ashpd::desktop::global_shortcuts::{
+    BindShortcutsOptions, GlobalShortcuts, NewShortcut, Shortcut,
+};
 use ashpd::{AppID, register_host_app_with_connection, zbus};
 use async_channel::Sender;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, stream};
 use gpui::{App, AppContext as _, Task};
 
 use super::Hotkey;
@@ -25,6 +27,15 @@ use crate::system::Event;
 
 /// What the desktop's shortcut settings call it.
 const DESCRIPTION: &str = "Show or hide Numero";
+
+/// What the portal says about a bound shortcut.
+enum Heard {
+    /// A shortcut was pressed: whether it is the one bound.
+    Press(bool),
+    /// Some shortcuts changed: the new description of the keys that work the
+    /// one bound, when it is among them.
+    Change(Option<String>),
+}
 
 /// The shortcut, bound for as long as this lives.
 pub(in crate::system) struct Binding {
@@ -48,7 +59,8 @@ impl Binding {
     /// until the desktop has bound the new one, and for good if it won't.
     /// Returns the binding that holds both until then, and what the desktop
     /// says: that it bound `hotkey`, or why not. The keys the desktop says
-    /// work it are kept for [`Hotkey::assigned_keys`].
+    /// work it, then and after each change, are kept for
+    /// [`Hotkey::assigned_keys`].
     pub(in crate::system) fn bind(
         hotkey: Hotkey,
         previous: Option<Self>,
@@ -57,12 +69,7 @@ impl Binding {
     ) -> (Option<Self>, Task<Result<(), String>>) {
         let (report, answer) = async_channel::bounded(1);
         let (describe, described) = async_channel::bounded(1);
-        cx.spawn(async move |cx| {
-            if let Ok(keys) = described.recv().await {
-                cx.update(|cx| hotkey.assigned(keys, cx));
-            }
-        })
-        .detach();
+        hotkey.follow_assigned(described, cx);
         let task = cx.background_spawn(async move {
             let mut previous = previous;
             if let Err(reason) = hold(hotkey, &events, &mut previous, &report, describe).await {
@@ -86,16 +93,16 @@ impl Binding {
 /// Binds `hotkey` and forwards its presses to `events` until the portal
 /// stops sending them or nobody listens. Once the desktop has bound it,
 /// `previous` is dropped, which unbinds the shortcut before, `describe` is
-/// sent the desktop's description of the keys that work it and `report` is
-/// told.
+/// sent the desktop's description of the keys that work it, again whenever
+/// the desktop changes them, and `report` is told.
 ///
 /// It binds on a connection of its own rather than ashpd's shared one, so
 /// the app id is registered before anything else is asked on it. An app
 /// outside Flatpak tells the portal who it is first; portals older than the
 /// Registry interface don't need it, so a failure there isn't one. It listens
-/// before binding, so no press is lost in between. The portal's signal isn't
-/// filtered by session, and this connection holds only one, which lives as
-/// long as the shortcut should.
+/// before binding, so no press or change is lost in between. The portal's
+/// signals aren't filtered by session, and this connection holds only one,
+/// which lives as long as the shortcut should.
 ///
 /// # Errors
 ///
@@ -127,8 +134,12 @@ async fn hold(
         .create_session(CreateSessionOptions::default())
         .await
         .map_err(|error| error.to_string())?;
-    let mut presses = portal
+    let presses = portal
         .receive_activated()
+        .await
+        .map_err(|error| error.to_string())?;
+    let changes = portal
+        .receive_shortcuts_changed()
         .await
         .map_err(|error| error.to_string())?;
     let id = shortcut_id(&hotkey);
@@ -139,28 +150,41 @@ async fn hold(
         .await
         .and_then(|request| request.response())
         .map_err(|error| error.to_string())?;
-    let Some(shortcut) = bound
-        .shortcuts()
-        .iter()
-        .find(|shortcut| shortcut.id() == id)
-    else {
+    let Some(keys) = described_keys(bound.shortcuts(), &id) else {
         return Err("the desktop bound no shortcut".to_owned());
     };
     drop(previous.take());
-    let _described = describe.try_send(shortcut.trigger_description().to_owned());
+    tracing::info!(asked = %trigger, %keys, "bound the global shortcut");
+    let _described = describe.send(keys).await;
     let _answered = report.try_send(Ok(()));
-    tracing::info!(
-        asked = %trigger,
-        keys = shortcut.trigger_description(),
-        "bound the global shortcut"
+    let mut heard = stream::select(
+        presses.map(|press| Heard::Press(press.shortcut_id() == id)),
+        changes.map(|change| Heard::Change(described_keys(change.shortcuts(), &id))),
     );
-    while let Some(press) = presses.next().await {
-        if press.shortcut_id() == id && events.send(Event::Toggle).await.is_err() {
-            return Ok(());
+    while let Some(signal) = heard.next().await {
+        match signal {
+            Heard::Press(true) => {
+                if events.send(Event::Toggle).await.is_err() {
+                    return Ok(());
+                }
+            }
+            Heard::Change(Some(keys)) => {
+                let _described = describe.send(keys).await;
+            }
+            Heard::Press(false) | Heard::Change(None) => {}
         }
     }
     drop(session);
     Err("the desktop stopped reporting shortcut presses".to_owned())
+}
+
+/// The desktop's description of the keys that work the shortcut `id`, or
+/// `None` when it isn't among `shortcuts`.
+fn described_keys(shortcuts: &[Shortcut], id: &str) -> Option<String> {
+    shortcuts
+        .iter()
+        .find(|shortcut| shortcut.id() == id)
+        .map(|shortcut| shortcut.trigger_description().to_owned())
 }
 
 /// The id the portal keeps the shortcut under: its keys, so changing them
