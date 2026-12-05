@@ -10,7 +10,7 @@ use super::{
     ImportFile, Minimize, NewCalculation, OpenDocs, OpenExtensionsFolder, OpenPreferences,
     OpenSample, ShowAll, ShowList, SurroundWithParentheses, ZoomWindow,
 };
-use crate::calculator::main_window::{self, with_calculator};
+use crate::calculator::main_window::{self, with_calculator, with_shown_calculator};
 use crate::settings_panel;
 
 /// Handles every command app-wide, through `cx`. Closing the calculator's
@@ -95,25 +95,6 @@ fn on_shown_calculator<A: Action>(
     ),
 ) {
     cx.on_action(move |_: &A, cx| with_shown_calculator(cx, act));
-}
-
-/// Runs `act` on the calculator once the current dispatch is over, after
-/// opening its window if it is closed: macOS leaves the app running without
-/// one, with its menu bar.
-fn with_shown_calculator(
-    cx: &mut App,
-    act: impl FnOnce(
-        &mut crate::calculator::Calculator,
-        &mut Window,
-        &mut gpui::Context<'_, crate::calculator::Calculator>,
-    ) + 'static,
-) {
-    cx.defer(move |cx| {
-        if main_window::calculator(cx).is_none() {
-            crate::system::show_window(cx);
-        }
-        with_calculator(cx, act);
-    });
 }
 
 /// Registers on `cx` a handler that runs `act` once the dispatch of `A` is

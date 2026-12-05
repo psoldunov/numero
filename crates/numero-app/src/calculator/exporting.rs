@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, ClipboardItem, Context, PathPromptOptions};
 
 use super::Calculator;
-use super::main_window::with_calculator;
+use super::main_window::with_shown_calculator;
 use crate::{export, json_file};
 
 /// The largest file opened as a calculation, by Import or by the system: the
@@ -74,8 +74,9 @@ impl Calculator {
         .detach();
     }
 
-    /// Asks for a text file and opens it as a new calculation. Numi reads
-    /// `.txt` and `.numi`; any UTF-8 text file is taken.
+    /// Asks for a text file and opens it as a new calculation, opening the
+    /// calculator's window again if it was closed while the file was read.
+    /// Numi reads `.txt` and `.numi`; any UTF-8 text file is taken.
     pub(crate) fn import_file(&mut self, cx: &mut Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -100,7 +101,7 @@ impl Calculator {
                 .spawn(async move { read_text_file(&path, FILE_LIMIT) })
                 .await;
             cx.update(|cx| match read {
-                Ok(text) => with_calculator(cx, move |calculator, window, cx| {
+                Ok(text) => with_shown_calculator(cx, move |calculator, window, cx| {
                     calculator.open_new_with(&text, window, cx);
                 }),
                 Err(error) => {

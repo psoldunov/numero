@@ -71,7 +71,15 @@ pub(crate) struct Sources {
 impl Sources {
     /// Returns everything where the platform keeps an app's data and
     /// settings. Logs a warning when there is no data directory.
+    ///
+    /// # Remarks
+    ///
+    /// Tests get nothing kept: one that opens the app's own window must not
+    /// reach the user's data.
     pub(crate) fn from_env() -> Self {
+        if cfg!(test) {
+            return Self::default();
+        }
         let library = LibraryPaths::from_env();
         if library.is_none() {
             tracing::warn!("no data directory; calculations won't be saved");
