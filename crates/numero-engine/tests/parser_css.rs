@@ -10,8 +10,8 @@ fn overcomplex_expressions_leave_the_next_line_evaluable() {
     let engine = engine();
     let ctx = ctx();
     for expression in [
-        format!("{}1{}", "(".repeat(300), ")".repeat(300)),
-        format!("{}1", "1 + ".repeat(300)),
+        format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000)),
+        format!("{}1", "1 + ".repeat(99_999)),
         format!("{}(1)", "-".repeat(300)),
         format!("{}9", "sqrt ".repeat(300)),
     ] {
