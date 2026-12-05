@@ -49,7 +49,9 @@ struct PreferencesWindow(AnyWindowHandle);
 
 impl Global for PreferencesWindow {}
 
-/// Brings the Preferences window forward, opening it if it isn't open.
+/// Brings the Preferences window forward, opening it if it isn't open. With
+/// no calculator, as on macOS after its window was closed, one is opened
+/// first.
 pub(crate) fn open(cx: &mut App) {
     if let Some(PreferencesWindow(window)) = cx.try_global::<PreferencesWindow>()
         && window
@@ -57,6 +59,9 @@ pub(crate) fn open(cx: &mut App) {
             .is_ok()
     {
         return;
+    }
+    if main_window::calculator(cx).is_none() {
+        crate::system::show_window(cx);
     }
     let Some(calculator) = main_window::calculator(cx) else {
         tracing::warn!("no calculator to show the preferences of");
