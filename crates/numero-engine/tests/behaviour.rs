@@ -796,3 +796,19 @@ fn audit_scientific_rounding_is_half_up() {
         ("-0.004", "-0"),
     ]);
 }
+
+#[test]
+fn overflowing_radix_literals_have_no_result() {
+    let binary = format!("0b1{} in decimal", "0".repeat(127));
+    let octal = format!("0o2{} in decimal", "0".repeat(42));
+    check(&[
+        (&binary, ""),
+        (&octal, ""),
+        ("0x80000000000000000000000000000000 in decimal", ""),
+        ("999 0x80000000000000000000000000000000", ""),
+        (
+            "0x7fffffffffffffffffffffffffffffff in decimal",
+            "170,141,183,460,469,231,731,687,303,715,884,105,727",
+        ),
+    ]);
+}

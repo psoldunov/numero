@@ -143,6 +143,8 @@ pub const LOCALES: &[(&str, &str, &str)] = &[
 
 /// Returns the shipped phrase-table ID for a POSIX or BCP-47 language tag.
 /// Prefers the region variant, then the script variant and bare language.
+/// For Chinese tags without a script, CN and SG select Simplified Chinese,
+/// and TW, HK and MO select Traditional Chinese.
 /// English, C, POSIX and unsupported tags return `None`.
 pub fn locale_for_language(tag: &str) -> Option<&'static str> {
     let mut parts = tag.trim().split(['.', '@']).next()?.split(['-', '_']);
@@ -172,6 +174,16 @@ pub fn locale_for_language(tag: &str) -> Option<&'static str> {
         .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
         .and_then(|region| shipped(Some(region)))
         .or_else(|| script.and_then(|script| shipped(Some(script))))
+        .or_else(|| {
+            if !language.eq_ignore_ascii_case("zh") || script.is_some() {
+                return None;
+            }
+            match region?.to_ascii_uppercase().as_str() {
+                "CN" | "SG" => shipped(Some("Hans")),
+                "TW" | "HK" | "MO" => shipped(Some("Hant")),
+                _ => None,
+            }
+        })
         .or_else(|| shipped(None))
 }
 
@@ -188,6 +200,14 @@ mod tests {
             ("PT_br", Some("pt-BR")),
             ("pt-PT-u-nu-latn", Some("pt-PT")),
             ("zh-Hans-CN", Some("zh-Hans")),
+            ("zh_CN.UTF-8", Some("zh-Hans")),
+            ("zh-CN", Some("zh-Hans")),
+            ("zh-SG", Some("zh-Hans")),
+            ("zh-TW", Some("zh-Hant")),
+            ("zh-hk", Some("zh-Hant")),
+            ("zh-MO", Some("zh-Hant")),
+            ("zh-Hant-CN", Some("zh-Hant")),
+            ("zh-Hans-TW", Some("zh-Hans")),
             ("zh_Hant_TW.UTF-8", Some("zh-Hant")),
             ("ja_JP.UTF-8@calendar", Some("ja")),
             ("pt", None),

@@ -38,6 +38,8 @@ pub enum Sym {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Num(Num, NumFmt),
+    /// A radix literal whose value exceeds the supported integer range.
+    InvalidNumber,
     /// A clock time such as `14:30` or `2:30:15`; `padded` when the hour
     /// was written with a leading zero (`09:30`), which rules out PM.
     Time {
@@ -162,7 +164,8 @@ impl Lexer<'_> {
         prev_char.is_none_or(|p| !is_word_char(p) || p.is_ascii_digit())
     }
 
-    /// Consume a numeric literal or clock time and report whether it was recognized.
+    /// Consume a clock time or numeric literal, including an overflowing radix literal,
+    /// and return whether the cursor advanced.
     fn number(&mut self) -> bool {
         let rest = self.rest();
         let starts_number = rest.as_bytes().first().is_some_and(u8::is_ascii_digit)
@@ -174,8 +177,8 @@ impl Lexer<'_> {
         }
         if let Some((tok, len)) = clock_time(rest) {
             self.push(tok, self.i + len);
-        } else if let Some((num, fmt, len)) = radix_literal(rest) {
-            self.push(Tok::Num(num, fmt), self.i + len);
+        } else if let Some((tok, len)) = radix_literal(rest) {
+            self.push(tok, self.i + len);
         } else {
             let (text, len, scientific) = decimal_literal(rest, self.style.decimal, |suffix| {
                 self.vocab
@@ -488,27 +491,38 @@ fn clock_time(rest: &str) -> Option<(Tok, usize)> {
     ))
 }
 
-/// Return the leading radix literal's value, format, and byte length, if valid.
-fn radix_literal(rest: &str) -> Option<(Num, NumFmt, usize)> {
-    let (radix, fmt) = match rest.get(..2)? {
-        "0x" | "0X" => (16, NumFmt::Hex),
-        "0b" | "0B" => (2, NumFmt::Binary),
-        "0o" | "0O" => (8, NumFmt::Octal),
-        _ => return None,
-    };
+/// Return the base and output format for a radix prefix at the start of the input.
+fn radix_prefix(rest: &str) -> Option<(u32, NumFmt)> {
+    match rest.get(..2)? {
+        "0x" | "0X" => Some((16, NumFmt::Hex)),
+        "0b" | "0B" => Some((2, NumFmt::Binary)),
+        "0o" | "0O" => Some((8, NumFmt::Octal)),
+        _ => None,
+    }
+}
+
+/// Return the token and consumed byte count for a leading radix literal.
+/// A recognized prefix with digits outside the signed integer range
+/// consumes the whole literal as an invalid number.
+fn radix_literal(rest: &str) -> Option<(Tok, usize)> {
+    let (radix, fmt) = radix_prefix(rest)?;
     let digits = rest[2..].chars().take_while(|c| c.is_digit(radix)).count();
     if digits == 0 {
         return None;
     }
-    let value = i128::from_str_radix(&rest[2..2 + digits], radix).ok()?;
-    Some((Num::from_i128(value), fmt, 2 + digits))
+    let end = 2 + digits;
+    let token = i128::from_str_radix(&rest[2..end], radix).map_or(Tok::InvalidNumber, |value| {
+        Tok::Num(Num::from_i128(value), fmt)
+    });
+    Some((token, end))
 }
 
 /// A decimal literal: the longest run of digits and separators that ends
 /// in a digit, then an optional exponent. Returns the literal in
 /// `1234.5` form, its length in the line, and whether it had an exponent.
 /// `decimal` is the input separator, and `unit_suffix` recognizes an
-/// attached unit or currency after a complete exponent.
+/// attached unit or currency after a complete exponent. A radix literal
+/// after whitespace begins a new token.
 fn decimal_literal(
     rest: &str,
     decimal: char,
@@ -519,6 +533,14 @@ fn decimal_literal(
     let mut points = 0;
     for (i, c) in rest.char_indices() {
         if c.is_ascii_digit() {
+            if c == '0'
+                && rest[..i].ends_with([' ', '\u{a0}'])
+                && radix_prefix(&rest[i..]).is_some_and(|(radix, _)| {
+                    rest[i + 2..].starts_with(|digit: char| digit.is_digit(radix))
+                })
+            {
+                break;
+            }
             end = i + 1;
         } else if c == decimal {
             points += 1;

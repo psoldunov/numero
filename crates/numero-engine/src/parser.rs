@@ -274,11 +274,13 @@ pub fn resolve(tokens: &[Token]) -> (Vec<P>, Vec<TokenClass>) {
     (out, classes)
 }
 
-/// Resolve a lexed token with its surrounding context and return its highlight class.
+/// Resolve a lexed token using its surrounding context and return its parser
+/// token and highlight class. An invalid number prevents a result for the line.
 fn resolve_one(tok: &Tok, context: &Context<'_>) -> (Option<P>, TokenClass) {
     use TokenClass as C;
     match tok {
         Tok::Num(n, fmt) => (Some(P::Num(*n, *fmt)), C::Number),
+        Tok::InvalidNumber => (Some(P::Fail { resets: false }), C::Number),
         Tok::Time {
             hour,
             minute,
