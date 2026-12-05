@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 
 use common::{Setup, id, ids};
-use numero_library::{Library, title};
+use numero_library::{Entry, Library, Saved, title};
 
 const WELCOME: &str = "# Sample\n8 / (45 - 20%)";
 
@@ -93,10 +93,11 @@ fn search_ignores_case_and_an_empty_query_matches_all() {
     library.create("Groceries\n$40").unwrap();
 
     let matching = |query: &str| -> Vec<String> {
+        let needle = Entry::needle(query);
         library
             .entries()
             .into_iter()
-            .filter(|entry| entry.matches(query))
+            .filter(|entry| entry.matches(&needle))
             .map(|entry| entry.id.to_string())
             .collect()
     };
@@ -199,4 +200,34 @@ fn set_modified(setup: &Setup, name: &str, seconds: u64) {
         .unwrap();
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
     file.set_modified(time).unwrap();
+}
+
+/// Checks that reading a list entry accepts what was read, except for the open calculation, whose
+/// unsaved edits are still checked against the text it had.
+#[test]
+fn a_list_entry_is_accepted_unless_its_calculation_is_open() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let rent = library.create("Rent").unwrap();
+    let trip = library.create("Trip").unwrap();
+    let folder = library.folder().to_owned();
+
+    fs::write(folder.join(rent.as_str()), "Rent, changed elsewhere").unwrap();
+    library.rescan();
+    assert_eq!(
+        library.entry(&rent).unwrap().text,
+        "Rent, changed elsewhere"
+    );
+    fs::write(folder.join(rent.as_str()), "Rent").unwrap();
+    assert_eq!(library.rescan().modified, vec![rent]);
+
+    fs::write(folder.join(trip.as_str()), "Trip, changed elsewhere").unwrap();
+    assert_eq!(
+        library.entry(&trip).unwrap().text,
+        "Trip, changed elsewhere"
+    );
+    assert!(matches!(
+        library.save(&trip, "Trip, mine").unwrap(),
+        Saved::Conflict { .. }
+    ));
 }

@@ -17,6 +17,7 @@ use gpui::{Context, Window};
 
 use super::Calculator;
 use crate::library::{self, Changes, Library};
+use crate::settings::Settings;
 
 /// How long after the watcher fires the folder is read: sync tools write
 /// in bursts.
@@ -86,7 +87,7 @@ impl Calculator {
         if let Some(focused) = focused {
             focused.focus(window, cx);
         }
-        self.refresh_open_list(cx);
+        self.refresh_open_list(&changes.modified, cx);
     }
 
     /// Follows what `changes` did to the open calculation, in `window`. With
@@ -108,7 +109,8 @@ impl Calculator {
             match library.load(&current) {
                 Ok(text) => self.reload(&text, window, cx),
                 Err(error) => {
-                    tracing::error!(%error, ?current, "couldn't read the changed calculation")
+                    tracing::error!(%error, ?current, "couldn't read the changed calculation");
+                    self.show_notice("Couldn't read the changed calculation", cx);
                 }
             }
         } else if changes.removed.contains(&current) {
@@ -151,8 +153,8 @@ impl Calculator {
     /// # Errors
     ///
     /// Says why, and keeps the folder in use, when there is no data folder,
-    /// the new one can't be made or takes no files, or the open calculation
-    /// can't be saved first.
+    /// the new one can't be made or takes no files, the open calculation
+    /// can't be saved first, or the choice can't be saved.
     pub(crate) fn set_calculations_dir(
         &mut self,
         folder: Option<PathBuf>,
@@ -167,8 +169,16 @@ impl Calculator {
         if !self.save_now(cx) {
             return Err("Couldn't save the open calculation, so the folder is unchanged.".into());
         }
+        let next = Settings {
+            calculations_dir: folder,
+            ..self.settings.clone()
+        }
+        .checked();
+        self.save_settings(&next).map_err(|error| {
+            format!("Couldn't save the settings, so the folder is unchanged: {error}")
+        })?;
         let old = self.library.take();
-        self.update_settings(|settings| settings.calculations_dir = folder, cx);
+        self.apply_settings(next, cx);
         let library = paths.open(self.settings.calculations_dir.as_deref());
         self.move_offer = old
             .filter(|old| !old.is_empty() && library.is_empty() && old.folder() != library.folder())
@@ -199,7 +209,7 @@ impl Calculator {
             return Ok(0);
         };
         let source = Library::open(&old, &paths.state_dir);
-        let count = source.entries().len();
+        let count = source.ids().len();
         self._watcher = None;
         match source.move_into(&target) {
             Ok(library) => {
@@ -216,20 +226,21 @@ impl Calculator {
     }
 
     /// Uses `library` from now on: opens its last calculation in the
-    /// calculator's window and watches its folder.
+    /// calculator's window and watches its folder. An open list is read
+    /// again, since the new folder may name its files as the old one did.
     fn switch_library(&mut self, library: Library, cx: &mut Context<'_, Self>) {
         self.library = Some(library);
         self.current = None;
+        self.entries.clear();
+        self.refresh_open_list(&[], cx);
         self.watch_library(cx);
-        self.in_window(cx, |this, window, cx| {
-            this.open_last(window, cx);
-            this.refresh_open_list(cx);
-        });
+        self.in_window(cx, Self::open_last);
     }
 
     /// Opens in `window` the calculation open last in the library. An empty
     /// library shows an empty calculation, written once the user types, so a
-    /// new synced folder gets no file it didn't ask for.
+    /// new synced folder gets no file it didn't ask for. The footer says
+    /// when none can be opened.
     pub(super) fn open_last(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(library) = self.library.as_mut() else {
             return;
@@ -240,20 +251,24 @@ impl Calculator {
         }
         match library.open_last("") {
             Ok((id, text)) => self.show(Some(id), &text, window, cx),
-            Err(error) => tracing::error!(%error, "couldn't open a calculation"),
+            Err(error) => {
+                tracing::error!(%error, "couldn't open a calculation");
+                self.show_notice("Couldn't open a calculation", cx);
+            }
         }
     }
 }
 
-/// Makes `folder` if need be and checks that it takes a new file, by writing
-/// one and removing it again.
+/// Makes `folder` if need be and checks that it takes a new file, by making
+/// one under a name nothing has yet and removing it again.
 ///
 /// # Errors
 ///
 /// The error of making the folder, or of writing or removing the file.
 fn check_writable(folder: &Path) -> io::Result<()> {
     fs::create_dir_all(folder)?;
-    let probe = folder.join(format!(".numero-probe-{}", std::process::id()));
-    fs::File::create(&probe)?;
-    fs::remove_file(probe)
+    tempfile::Builder::new()
+        .prefix(".numero-probe-")
+        .tempfile_in(folder)?
+        .close()
 }

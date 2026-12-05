@@ -1,6 +1,7 @@
 //! The calculations folder as other devices change it, and choosing
 //! another folder.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 
 use super::saving::set_writable;
 use super::{kept_in, library_in, open, text, type_document, with_view};
-use crate::calculator::Calculator;
+use crate::calculator::{Calculator, Sources};
 use crate::library::CalculationId;
 use crate::settings::SettingsFile;
 
@@ -306,4 +307,120 @@ fn a_failed_move_can_be_tried_again(cx: &mut TestAppContext) {
         view.read_with(cx, |calculator, _| calculator.move_offer.clone()),
         None
     );
+}
+
+/// The text the open list of `view` holds for the calculation `id`.
+fn listed(view: &Entity<Calculator>, id: &CalculationId, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |calculator, _| {
+        calculator
+            .entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .map(|entry| entry.text.clone())
+            .unwrap_or_default()
+    })
+}
+
+#[gpui::test]
+fn a_synced_change_reads_only_the_changed_calculations_into_the_open_list(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, second) = two_calculations(&view, "second", cx);
+    with_view(&view, cx, Calculator::new_calculation);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+    let untouched = listed(&view, &first, cx);
+    let locked = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(path_of(dir.path(), &first), locked).unwrap();
+
+    std::fs::write(path_of(dir.path(), &second), "changed elsewhere").unwrap();
+    rescan(&view, cx);
+
+    assert_eq!(listed(&view, &second, cx), "changed elsewhere");
+    assert_eq!(listed(&view, &first, cx), untouched, "not read again");
+}
+
+#[gpui::test]
+fn a_change_taken_back_elsewhere_shows_in_the_open_list(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, _) = two_calculations(&view, "second", cx);
+    let original = std::fs::read_to_string(path_of(dir.path(), &first)).unwrap();
+    std::fs::write(path_of(dir.path(), &first), "changed while closed").unwrap();
+    rescan(&view, cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+    assert_eq!(listed(&view, &first, cx), "changed while closed");
+
+    std::fs::write(path_of(dir.path(), &first), &original).unwrap();
+    rescan(&view, cx);
+
+    assert_eq!(listed(&view, &first, cx), original);
+}
+
+#[gpui::test]
+fn a_new_calculation_joins_the_open_list(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.open_new_with("# Linked", window, cx);
+    });
+
+    let id = current(&view, cx);
+    assert_eq!(listed(&view, &id, cx), "# Linked");
+}
+
+#[gpui::test]
+fn checking_a_folder_leaves_every_file_in_it_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let synced = dir.path().join("synced");
+    std::fs::create_dir(&synced).unwrap();
+    let theirs = synced.join(format!(".numero-probe-{}", std::process::id()));
+    std::fs::write(&theirs, "keep me").unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator
+            .set_calculations_dir(Some(synced.clone()), cx)
+            .unwrap();
+    });
+
+    assert_eq!(std::fs::read_to_string(theirs).unwrap(), "keep me");
+    let left: Vec<_> = std::fs::read_dir(&synced).unwrap().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+}
+
+#[gpui::test]
+fn a_folder_whose_choice_cannot_be_saved_is_not_switched_to(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    set_writable(&config, false);
+    let sources = Sources {
+        settings: Some(SettingsFile::in_dir(&config)),
+        ..kept_in(dir.path())
+    };
+    let (view, cx) = open(cx, sources);
+
+    let switched = view.update(cx, |calculator, cx| {
+        calculator.set_calculations_dir(Some(dir.path().join("synced")), cx)
+    });
+    cx.run_until_parked();
+    set_writable(&config, true);
+
+    assert!(switched.is_err());
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(
+            calculator.calculations_folder(),
+            Some(dir.path().join("calculations"))
+        );
+        assert_eq!(calculator.settings.calculations_dir, None);
+        assert_eq!(calculator.move_offer, None);
+    });
 }

@@ -16,6 +16,7 @@
 //!   of calculations, the settings, the bottom corners and their controls.
 //! - `assets`: the icons.
 //! - `rates`: cached and fetched currency rates.
+//! - `system_locale`: the system's language and number separators.
 //! - `frame`, `title_bar` and `blur`: the window's own rounded frame and
 //!   title bar, and the blur behind its translucent background.
 //! - `menus`: the macOS menu bar.
@@ -40,6 +41,7 @@ mod results;
 mod settings;
 mod settings_panel;
 mod system;
+mod system_locale;
 mod theme;
 mod title_bar;
 mod ui_font;

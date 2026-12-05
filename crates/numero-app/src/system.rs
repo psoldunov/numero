@@ -46,7 +46,7 @@ pub(crate) use self::opening::Opening;
 pub(crate) use self::saved_frame::MIN_SIZE as MIN_WINDOW_SIZE;
 use self::saved_frame::{FrameFile, SavedFrame};
 use self::tray::{TrayEvent, TrayItem};
-use crate::calculator::main_window;
+use crate::calculator::{FILE_LIMIT, main_window, read_text_file};
 use crate::library::CalculationId;
 use crate::menus;
 use crate::settings::Settings;
@@ -358,7 +358,7 @@ fn open(openings: Vec<Opening>, cx: &mut App) {
     windows::show(cx);
     for opening in openings {
         match opening {
-            Opening::File(path) => match opening::read_calculation(&path) {
+            Opening::File(path) => match read_text_file(&path, FILE_LIMIT) {
                 Ok(text) => {
                     tracing::info!(path = %path.display(), "opening a file as a new calculation");
                     open_new_with(text, cx);
@@ -382,8 +382,7 @@ fn open_new_with(text: String, cx: &mut App) {
 /// Opens the calculation [`named`] `name`, if there is one.
 fn open_named(name: String, cx: &mut App) {
     main_window::with_calculator(cx, move |calculator, window, cx| {
-        calculator.refresh_entries(cx);
-        let ids = calculator.entries.iter().map(|entry| &entry.id);
+        let ids = calculator.calculation_ids().iter();
         match named(ids, &name).cloned() {
             Some(id) => calculator.open_calculation(&id, window, cx),
             None => tracing::warn!(name, "numero://open: no calculation of that name"),
