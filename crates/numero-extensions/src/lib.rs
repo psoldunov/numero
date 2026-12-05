@@ -42,7 +42,7 @@ use numero_engine::Engine;
 pub use files::{DEFAULT_FILE, DEFAULT_SOURCE};
 pub use host::reset_evaluation_budget;
 
-use host::{Event, Host, Script};
+use host::{Event, Host};
 
 /// The folder extensions load from: `<data dir>/numero/extensions`.
 pub fn extensions_dir() -> Option<PathBuf> {
@@ -84,8 +84,8 @@ impl LoadLog {
     }
 }
 
-/// Run every extension under `dir` into `engine`, creating `dir` and
-/// seeding `Default.js` first when they are missing.
+/// Runs extensions under `dir` into `engine` and returns their startup log.
+/// Creates the folder and seeds `Default.js` if needed. Logs unreadable or oversized scripts.
 pub fn load(dir: &Path, engine: &mut Engine) -> LoadLog {
     let mut log = LoadLog::default();
     log.lines.push(format!("Extension path: {}", dir.display()));
@@ -99,15 +99,7 @@ pub fn load(dir: &Path, engine: &mut Engine) -> LoadLog {
     if found.is_empty() {
         return log;
     }
-    let scripts = found
-        .into_iter()
-        .map(|file| Script {
-            source: std::fs::read_to_string(&file.path)
-                .map_err(|e| format!("could not read {}: {e}", file.name)),
-            name: file.name,
-        })
-        .collect();
-    match host::start(scripts) {
+    match host::start(found) {
         Ok(host) => apply(host, engine, &mut log),
         Err(error) => log.push_error(format!("Error: {error}")),
     }

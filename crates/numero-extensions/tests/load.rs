@@ -511,3 +511,59 @@ fn phrase_array_is_charged_for_each_utf8_alias() {
     assert_eq!(result(&engine, "tooLarge(1)").as_deref(), Some("1"));
     assert_eq!(result(&engine, "after").as_deref(), Some("1"));
 }
+
+/// Checks that explicit and fallback formats are bounded while normal formats still render.
+#[test]
+fn display_format_limits_cover_explicit_and_fallback_formats() {
+    let (engine, log, _) = loaded(&[
+        (
+            "a-explicit.js",
+            "numi.addUnit({id: 'wide', baseUnitId: 'm', ratio: 1, format: '%@'.repeat(1024)});",
+        ),
+        (
+            "b-fallback.js",
+            "numi.addUnit({id: 'ü'.repeat(129), phrases: 'fallback', baseUnitId: 'm', ratio: 1});",
+        ),
+        (
+            "b-empty.js",
+            "numi.addUnit({id: 'ö'.repeat(129), phrases: 'emptyformat', baseUnitId: 'm', ratio: 1, format: ''});",
+        ),
+        (
+            "c-formats.js",
+            r#"
+            numi.addUnit({id: 'prefixunit', baseUnitId: 'm', ratio: 1, format: '~%@'});
+            numi.addUnit({id: 'suffixunit', baseUnitId: 'm', ratio: 1, format: 'su'});
+            "#,
+        ),
+    ]);
+    let errors: Vec<_> = log.errors().collect();
+    assert_eq!(errors.len(), 3, "{log:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.contains("format") && error.contains("byte")),
+        "{errors:?}"
+    );
+    assert_eq!(result(&engine, "2 prefixunit").as_deref(), Some("~2"));
+    assert_eq!(result(&engine, "2 suffixunit").as_deref(), Some("2 su"));
+}
+
+/// Checks that an oversized script is skipped and the following script still runs.
+#[test]
+fn oversized_script_is_skipped_before_evaluation() {
+    let source = format!(
+        "/*{}*/ numi.setVariable('skipme', 1);",
+        "x".repeat(2 * 1024 * 1024)
+    );
+    let (engine, log, _) = loaded(&[
+        ("a-oversized.js", &source),
+        ("b-small.js", "numi.setVariable('after', 7);"),
+    ]);
+    assert!(
+        log.errors()
+            .any(|error| error.contains("a-oversized.js") && error.contains("byte")),
+        "{log:?}"
+    );
+    assert_eq!(result(&engine, "skipme"), None);
+    assert_eq!(result(&engine, "after").as_deref(), Some("7"));
+}
