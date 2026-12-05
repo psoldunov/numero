@@ -216,7 +216,8 @@ impl Calculator {
 
     /// Opens or closes the list of calculations, as `open` says. Opening
     /// reads them afresh and gives the search field in `window` the
-    /// keyboard; closing gives it back to the editor.
+    /// keyboard; closing drops what was read and gives the keyboard back to
+    /// the editor.
     pub(crate) fn set_list_open(
         &mut self,
         open: bool,
@@ -233,6 +234,8 @@ impl Calculator {
             self.entries.clear();
             self.update_entries(&[], cx);
         } else {
+            self.entries = Vec::new();
+            self.matches = Vec::new();
             self.editor
                 .update(cx, |editor, cx| editor.focus(window, cx));
         }

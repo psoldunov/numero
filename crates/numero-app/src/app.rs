@@ -47,9 +47,9 @@ pub(crate) fn run() {
 }
 
 /// Sets up the starting app `cx`: gpui-component, the theme, the shortcuts,
-/// the menus and the system's language and separators. Then hands `launch`
-/// and the saved settings to `system`, which opens the window at its saved
-/// frame.
+/// the menus and the system's language and separators. Then makes the
+/// settings file if there is none, and hands `launch` and the saved settings
+/// to `system`, which opens the window at its saved frame.
 ///
 /// The frame's plugins go either side of gpui-component's own, which would
 /// otherwise wrap the window in its square border.
@@ -69,7 +69,10 @@ fn start(launch: Launch, cx: &mut App) {
     keep_language(system_locale::language().as_deref(), cx);
     keep_rates_fresh(cx);
     let settings = SettingsFile::from_env()
-        .map(|file| file.load())
+        .map(|file| {
+            file.create_if_missing();
+            file.load()
+        })
         .unwrap_or_default();
     system::start(launch, &settings, cx);
 }

@@ -401,7 +401,10 @@ fn open(openings: Vec<Opening>, cx: &mut App) {
                     tracing::info!(path = %path.display(), "opening a file as a new calculation");
                     open_new_with(text, cx);
                 }
-                Err(error) => tracing::warn!(%error, "couldn't open the file"),
+                Err(error) => {
+                    tracing::warn!(%error, "couldn't open the file");
+                    notify(error, cx);
+                }
             },
             Opening::Link(Link::New { text }) => open_new_with(text, cx),
             Opening::Link(Link::Open { name }) => open_named(name, cx),
@@ -417,13 +420,23 @@ fn open_new_with(text: String, cx: &mut App) {
     });
 }
 
-/// Opens the calculation [`named`] `name`, if there is one.
+/// Says `message` in the footer of the main window.
+fn notify(message: String, cx: &mut App) {
+    main_window::with_calculator(cx, move |calculator, _, cx| {
+        calculator.show_notice(message, cx);
+    });
+}
+
+/// Opens the calculation [`named`] `name`, or says there is none.
 fn open_named(name: String, cx: &mut App) {
     main_window::with_calculator(cx, move |calculator, window, cx| {
         let ids = calculator.calculation_ids().iter();
         match named(ids, &name).cloned() {
             Some(id) => calculator.open_calculation(&id, window, cx),
-            None => tracing::warn!(name, "numero://open: no calculation of that name"),
+            None => {
+                tracing::warn!(name, "numero://open: no calculation of that name");
+                calculator.show_notice(format!("No calculation named “{name}”"), cx);
+            }
         }
     });
 }
@@ -544,6 +557,35 @@ mod tests {
         save_frame(&mut desktop);
         assert_eq!(desktop.unsaved_frame, None);
         assert_eq!(FrameFile::in_dir(&in_the_way).load(), Some(frame));
+    }
+
+    #[gpui::test]
+    fn an_open_the_system_asks_for_that_fails_says_so(cx: &mut gpui::TestAppContext) {
+        use crate::calculator::{Calculator, Sources};
+
+        cx.update(gpui_component::init);
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Calculator::new(Sources::default(), window, cx));
+        cx.run_until_parked();
+        let dir = tempfile::tempdir().unwrap();
+        let picture = dir.path().join("picture.numi");
+        std::fs::write(&picture, [0xff, 0x00]).unwrap();
+        let said = |opening| {
+            cx.cx.update(|cx| open(vec![opening], cx));
+            cx.run_until_parked();
+            view.read_with(cx, |calculator, _| calculator.notice.clone())
+        };
+
+        assert_eq!(
+            said(Opening::File(picture)),
+            Some("picture.numi isn't a text file".into())
+        );
+        assert_eq!(
+            said(Opening::Link(Link::Open {
+                name: "Taxes".to_owned()
+            })),
+            Some("No calculation named “Taxes”".into())
+        );
     }
 
     #[test]

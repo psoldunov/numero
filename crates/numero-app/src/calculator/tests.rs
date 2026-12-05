@@ -12,8 +12,15 @@ use crate::app::{ZoomIn, ZoomOut};
 use crate::library::{Library, LibraryPaths, SAMPLE};
 use crate::settings::{MAX_ZOOM, MIN_ZOOM, SettingsFile};
 
-/// Sources kept under `dir`, as the app keeps them under the user's.
+/// Sources kept under `dir`, as the app keeps them under the user's, whose
+/// library holds the welcome sample in a file when it held nothing.
 pub(super) fn kept_in(dir: &Path) -> Sources {
+    library_in(dir).open_last(SAMPLE).unwrap();
+    first_run_in(dir)
+}
+
+/// Sources kept under `dir` with nothing kept there yet.
+pub(super) fn first_run_in(dir: &Path) -> Sources {
     Sources {
         library: Some(LibraryPaths::in_dir(dir)),
         settings: Some(SettingsFile::in_dir(dir)),
@@ -76,7 +83,7 @@ pub(super) fn with_view(
 #[gpui::test]
 fn the_first_run_opens_the_sample_with_a_result_per_line(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (view, cx) = open(cx, first_run_in(dir.path()));
 
     assert_eq!(text(&view, cx), SAMPLE);
     view.read_with(cx, |calculator, _| {
@@ -353,6 +360,50 @@ fn only_the_results_in_view_are_built(cx: &mut TestAppContext) {
     scroll_to(400., cx);
     assert!(cx.debug_bounds("result-400").is_some());
     assert!(cx.debug_bounds("result-0").is_none());
+}
+
+#[gpui::test]
+fn a_result_scrolled_out_of_view_drops_its_hint(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    type_document(&view, &format!("1{}", "\n".repeat(500)), cx);
+    let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
+    let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
+    let scroll_to = |line: f32, cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            editor.set_scroll_offset(point(px(0.), -line_height * line), cx);
+        });
+        draw(cx);
+        draw(cx);
+        cx.run_until_parked();
+    };
+    let hint =
+        |cx: &mut VisualTestContext| view.read_with(cx, |calculator, _| calculator.footer_hint());
+    scroll_to(0., cx);
+    let result = cx
+        .debug_bounds("result-0")
+        .expect("the first result is drawn");
+    cx.simulate_mouse_move(result.center(), None, Modifiers::none());
+    draw(cx);
+    assert_eq!(hint(cx), Some("Click to copy".into()));
+
+    scroll_to(300., cx);
+
+    assert_eq!(hint(cx), None);
+}
+
+#[gpui::test]
+fn coming_to_the_front_evaluates_again(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    type_document(&view, "40 + 2", cx);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    view.update(cx, |calculator, _| calculator.rows.clear());
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    let rows = view.read_with(cx, |calculator, _| calculator.rows.clone());
+    assert_eq!(rows.first().map(|row| row.display.as_str()), Some("42"));
 }
 
 mod app_run;

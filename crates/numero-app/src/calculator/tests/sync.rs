@@ -10,7 +10,7 @@ use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use super::saving::set_writable;
 use super::{kept_in, library_in, open, text, type_document, with_view};
 use crate::calculator::{Calculator, Sources};
-use crate::library::CalculationId;
+use crate::library::{CalculationId, Entry};
 use crate::settings::SettingsFile;
 
 /// Returns the id of the calculation open in `view`, read through `cx`.
@@ -327,10 +327,19 @@ fn a_synced_change_reads_only_the_changed_calculations_into_the_open_list(cx: &m
     let (view, cx) = open(cx, kept_in(dir.path()));
     let (first, second) = two_calculations(&view, "second", cx);
     with_view(&view, cx, Calculator::new_calculation);
+    type_document(&view, "third", cx);
+    let third = current(&view, cx);
+    with_view(&view, cx, Calculator::new_calculation);
     with_view(&view, cx, |calculator, window, cx| {
         calculator.set_list_open(true, window, cx);
     });
-    let untouched = listed(&view, &first, cx);
+    view.update(cx, |calculator, _| {
+        let held = calculator
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == third);
+        *held.unwrap() = Entry::new(third.clone(), "as held".to_owned());
+    });
     let locked = std::fs::Permissions::from_mode(0o000);
     std::fs::set_permissions(path_of(dir.path(), &first), locked).unwrap();
 
@@ -338,7 +347,8 @@ fn a_synced_change_reads_only_the_changed_calculations_into_the_open_list(cx: &m
     rescan(&view, cx);
 
     assert_eq!(listed(&view, &second, cx), "changed elsewhere");
-    assert_eq!(listed(&view, &first, cx), untouched, "not read again");
+    assert_eq!(listed(&view, &first, cx), "", "unreadable, so dropped");
+    assert_eq!(listed(&view, &third, cx), "as held", "not read again");
 }
 
 #[gpui::test]
@@ -423,4 +433,51 @@ fn a_folder_whose_choice_cannot_be_saved_is_not_switched_to(cx: &mut TestAppCont
         assert_eq!(calculator.settings.calculations_dir, None);
         assert_eq!(calculator.move_offer, None);
     });
+}
+
+#[gpui::test]
+fn the_folder_is_read_again_every_minute(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    type_document(&view, "before", cx);
+    let_save(cx);
+    let id = current(&view, cx);
+
+    std::fs::write(path_of(dir.path(), &id), "after, from another machine").unwrap();
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+
+    assert_eq!(text(&view, cx), "after, from another machine");
+}
+
+#[gpui::test]
+fn closing_the_list_drops_what_it_read(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    two_calculations(&view, "second", cx);
+
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+        calculator.set_list_open(false, window, cx);
+    });
+
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.entries.capacity(), 0);
+        assert_eq!(calculator.visible_count(), 0);
+    });
+}
+
+#[gpui::test]
+fn a_calculation_turned_unreadable_leaves_the_open_list(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, _) = two_calculations(&view, "second", cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    std::fs::write(path_of(dir.path(), &first), [0xff, 0xfe, 0x00]).unwrap();
+    rescan(&view, cx);
+
+    assert_eq!(listed(&view, &first, cx), "");
 }
