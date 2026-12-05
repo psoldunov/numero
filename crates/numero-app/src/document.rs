@@ -87,7 +87,6 @@ mod tests {
         LineResult {
             kind: LineKind::Value,
             display: Some(display.to_owned()),
-            number: None,
             spans,
         }
     }
@@ -97,7 +96,6 @@ mod tests {
         LineResult {
             kind: LineKind::Empty,
             display: None,
-            number: None,
             spans: Vec::new(),
         }
     }

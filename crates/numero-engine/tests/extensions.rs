@@ -187,6 +187,7 @@ fn dates_cross_as_unix_seconds() {
     assert_eq!(shown(&results[0]), "3:00 PM");
 }
 
+/// Checks that English prefixed units keep their canonical IDs after a locale switch.
 #[test]
 fn english_prefixed_units_keep_their_ids_in_russian() {
     let mut engine = engine();
@@ -221,6 +222,7 @@ fn english_prefixed_units_keep_their_ids_in_russian() {
     );
 }
 
+/// Checks that a registered unit ID can end with a digit without becoming a powered unit.
 #[test]
 fn exact_extension_ids_win_over_power_suffixes() {
     let mut engine = engine();
@@ -240,6 +242,7 @@ fn exact_extension_ids_win_over_power_suffixes() {
     );
 }
 
+/// Checks that duplicate unit registrations preserve the first definition.
 #[test]
 fn duplicate_extension_unit_ids_leave_the_original_unit_intact() {
     let mut engine = engine();
@@ -254,5 +257,22 @@ fn duplicate_extension_unit_ids_leave_the_original_unit_intact() {
             .is_err()
     );
     check_with(&engine, &[("1 horse in m", "2.4 m")]);
-    assert!(!engine.hints("mare", 10).contains(&"mare".to_string()));
+}
+
+/// Rejects a unit whose ratio overflows when multiplied by the base-unit factor.
+#[test]
+fn extension_unit_with_overflowing_combined_ratio_is_rejected() {
+    let mut engine = engine();
+    assert_eq!(
+        engine.add_unit(UnitSpec {
+            ratio: 1e308,
+            base_unit_id: "km".into(),
+            ..horse()
+        }),
+        Err(ExtensionError::Invalid("unit ratio"))
+    );
+    engine
+        .add_unit(horse())
+        .expect("unit ID is still available");
+    check_with(&engine, &[("1 horse in m", "2.4 m")]);
 }

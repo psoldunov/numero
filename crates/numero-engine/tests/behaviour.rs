@@ -597,14 +597,6 @@ fn header_and_unit_spans() {
     );
 }
 
-/// Checks that calculated quantities carry their numeric value alongside the display.
-#[test]
-fn numbers_are_exposed() {
-    let results = engine().evaluate_with("5 inches in cm\ntoday", &ctx());
-    assert_eq!(results[0].number, Some(12.7));
-    assert_eq!(results[1].number, None);
-}
-
 /// Checks the displayed results from a document combining several calculator features.
 #[test]
 fn sample_document() {
@@ -648,7 +640,6 @@ fn grand_total() {
     assert_eq!(evaluation.grand_total.as_deref(), Some("$35"));
     let evaluation = engine.evaluate_document("1 km\n500 m", &ctx());
     assert_eq!(evaluation.grand_total.as_deref(), Some("1,500 m"));
-    assert_eq!(evaluation.grand_total_number, Some(1500.0));
     let evaluation = engine.evaluate_document("1 km\n500 m\n2 kg", &ctx());
     assert_eq!(evaluation.grand_total, None);
     assert_eq!(engine.evaluate_document("hello", &ctx()).grand_total, None);
@@ -657,7 +648,6 @@ fn grand_total() {
 /// §1.1: other locales' phrases, English merged in.
 #[test]
 fn locales() {
-    assert_eq!(Engine::locales().len(), 28);
     let mut engine = engine();
     engine.set_locale("de").expect("German tables");
     common::check_with(
@@ -669,19 +659,7 @@ fn locales() {
         ],
     );
     assert!(engine.set_locale("xx").is_err());
-    assert_eq!(engine.locale(), "de");
-}
-
-/// §12.11: completion hints from the phrase tables.
-#[test]
-fn hints() {
-    let hints = engine().hints("kilom", 5);
-    assert!(!hints.is_empty() && hints.len() <= 5);
-    assert!(
-        hints.iter().all(|h| h.to_lowercase().starts_with("kilom")),
-        "{hints:?}"
-    );
-    assert!(engine().hints("", 5).is_empty());
+    common::check_with(&engine, &[("heute", "10/14/26")]);
 }
 
 /// Checks throughput for 1,000 mixed lines, with a larger budget for debug builds.
@@ -712,11 +690,13 @@ fn thousand_lines_evaluate_quickly() {
     assert!(elapsed.as_millis() < budget, "1,000 lines took {elapsed:?}");
 }
 
+/// Checks that a duration beyond Chrono's range produces a line error.
 #[test]
 fn audit_duration_beyond_chrono_limit_is_a_line_error() {
     check(&[("today + 1e16", "ERR")]);
 }
 
+/// Checks that a converted Unix time with an out-of-range wall date produces a line error.
 #[test]
 fn audit_local_date_beyond_chrono_limit_is_a_line_error() {
     let tokyo = numero_engine::EvalContext {
@@ -727,6 +707,7 @@ fn audit_local_date_beyond_chrono_limit_is_a_line_error() {
     assert_eq!(shown(&results[0]), "ERR");
 }
 
+/// Checks that clocks in Berlin's skipped hour move forward by one hour.
 #[test]
 fn audit_clock_moves_forward_through_dst_gap() {
     let berlin = numero_engine::EvalContext {
@@ -738,6 +719,7 @@ fn audit_clock_moves_forward_through_dst_gap() {
     assert_eq!(shown(&results[1]), "3:30 AM");
 }
 
+/// Checks that a skipped clock time advances by Lord Howe's half-hour offset change.
 #[test]
 fn audit_clock_uses_actual_dst_gap_length() {
     let lord_howe = numero_engine::EvalContext {
@@ -748,11 +730,13 @@ fn audit_clock_uses_actual_dst_gap_length() {
     assert_eq!(shown(&results[0]), "2:45 AM");
 }
 
+/// Checks that the minimum signed 64-bit exponent can be evaluated.
 #[test]
 fn audit_minimum_i64_exponent_is_evaluated() {
     check(&[("2 ^ (-9223372036854775808)", "0")]);
 }
 
+/// Checks the precision and range of products, quotients, powers, and unit conversions.
 #[test]
 fn audit_wide_decimal_arithmetic() {
     check(&[
@@ -775,6 +759,7 @@ fn audit_wide_decimal_arithmetic() {
     ]);
 }
 
+/// Checks that non-finite arithmetic or conversions cannot produce a displayed result.
 #[test]
 fn audit_nonfinite_results_are_line_errors() {
     check(&[("1e200 * 1e200", "ERR"), ("1e308 km in mm", "ERR")]);
@@ -782,11 +767,13 @@ fn audit_nonfinite_results_are_line_errors() {
     assert_eq!(result.grand_total, None);
 }
 
+/// Checks that factorial rejects a negative integer and evaluates a negative fraction.
 #[test]
 fn audit_factorial_rejects_negative_integer_poles() {
     check(&[("fact(-2)", "ERR"), ("fact(-0.5)", "1.77")]);
 }
 
+/// Checks midpoint rounding, scientific exponent carry, and negative zero display.
 #[test]
 fn audit_scientific_rounding_is_half_up() {
     check(&[
@@ -797,6 +784,7 @@ fn audit_scientific_rounding_is_half_up() {
     ]);
 }
 
+/// Checks that overflowing radix literals invalidate the line without dropping the token.
 #[test]
 fn overflowing_radix_literals_have_no_result() {
     let binary = format!("0b1{} in decimal", "0".repeat(127));
@@ -811,4 +799,43 @@ fn overflowing_radix_literals_have_no_result() {
             "170,141,183,460,469,231,731,687,303,715,884,105,727",
         ),
     ]);
+}
+
+/// Keeps an out-of-range decimal in the calculation as an invalid number.
+#[test]
+fn overflowing_decimal_literals_have_no_result() {
+    let lines = engine().evaluate_with("1e309 + 2\n3 + 4", &ctx());
+    assert!(lines[0].display.is_none());
+    assert_eq!(lines[0].spans[0].class, TokenClass::Number);
+    assert_eq!(shown(&lines[1]), "7");
+}
+
+/// Restarts the grand total after a call missing the radicand.
+#[test]
+fn root_with_one_argument_restarts_the_grand_total() {
+    let result = engine().evaluate_document("5\nroot(3)\n2", &ctx());
+    assert_eq!(result.grand_total.as_deref(), Some("2"));
+}
+
+/// Rejects relative dates and clocks when UTC now has no representable local date.
+#[test]
+fn context_now_outside_the_local_date_range_is_a_line_error() {
+    let context = numero_engine::EvalContext {
+        now: chrono::DateTime::<chrono::Utc>::MAX_UTC,
+        local_tz: chrono_tz::Asia::Tokyo,
+    };
+    for expr in ["today", "tomorrow", "5 oct", "2:30 am", "2:30"] {
+        let lines = engine().evaluate_with(expr, &context);
+        assert_eq!(shown(&lines[0]), "ERR", "{expr}");
+    }
+    for (now, expr) in [
+        (chrono::DateTime::<chrono::Utc>::MAX_UTC, "tomorrow"),
+        (chrono::DateTime::<chrono::Utc>::MIN_UTC, "yesterday"),
+    ] {
+        let context = numero_engine::EvalContext {
+            now,
+            local_tz: chrono_tz::UTC,
+        };
+        assert_eq!(shown(&engine().evaluate_with(expr, &context)[0]), "ERR");
+    }
 }

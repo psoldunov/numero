@@ -107,14 +107,6 @@ impl Value {
         Value::Q(Quantity::plain(n))
     }
 
-    /// Return the bare numeric value as a float, or none for a date.
-    pub fn number(&self) -> Option<f64> {
-        match self {
-            Value::Q(q) => Some(q.n.to_f64()),
-            Value::Date(_) => None,
-        }
-    }
-
     /// Format this value using the vocabulary, display settings and current date.
     pub fn display(&self, vocab: &Vocab, config: &Config, ctx: &EvalContext) -> String {
         match self {

@@ -9,6 +9,7 @@ use crate::ext::{
     self, ExtFunction, ExtensionError, FunctionSpec, ScriptFunction, ScriptValue, UnitSpec,
 };
 use crate::num::Num;
+use crate::units::{Dim, Factor, UnitTable};
 use crate::value::Value;
 use crate::vocab::{self, UnitLike, Vocab};
 use crate::{Config, EvalContext, LineResult, Rates};
@@ -32,7 +33,6 @@ pub struct Engine {
 pub struct Evaluation {
     pub lines: Vec<LineResult>,
     pub grand_total: Option<String>,
-    pub grand_total_number: Option<f64>,
 }
 
 impl fmt::Debug for Engine {
@@ -90,16 +90,6 @@ impl Engine {
         &self.rates
     }
 
-    /// Locales with phrase tables (`en`, `de`, `pt-BR`…).
-    pub fn locales() -> Vec<&'static str> {
-        vocab::locales().collect()
-    }
-
-    /// Returns the current vocabulary locale ID.
-    pub fn locale(&self) -> &str {
-        &self.locale
-    }
-
     /// Accept phrases in `locale` as well as English, and format units the
     /// locale's way. Extension units and functions carry over.
     ///
@@ -151,7 +141,8 @@ impl Engine {
     /// # Errors
     ///
     /// Returns an error for an invalid or duplicate ID, an invalid ratio
-    /// or an unknown or unsupported base unit.
+    /// (including overflow when combined with the base ratio), or an unknown
+    /// or unsupported base unit.
     pub fn add_unit(&mut self, spec: UnitSpec) -> Result<(), ExtensionError> {
         if spec.id.trim().is_empty() {
             return Err(ExtensionError::Invalid("unit id"));
@@ -167,15 +158,30 @@ impl Engine {
             Some(_) => return Err(ExtensionError::UnsupportedBase(spec.base_unit_id.clone())),
             None => return Err(ExtensionError::UnknownUnit(spec.base_unit_id.clone())),
         };
+        let dim = self.vocab.dim(base);
+        if matches!(self.vocab.unit_def(base).factor, Factor::Pixel | Factor::Em)
+            || dim == Dim::Temperature
+        {
+            return Err(ExtensionError::UnsupportedBase(spec.base_unit_id.clone()));
+        }
         let ratio = Num::parse(&spec.ratio.to_string()).unwrap_or(Num::Float(spec.ratio));
+        let factor = self.vocab.ratio(base, doc::DEFAULT_ENV).mul(ratio);
+        if !factor.is_finite() || factor.is_zero() || factor.is_negative() {
+            return Err(ExtensionError::Invalid("unit ratio"));
+        }
         let symbol = spec
             .international_symbol
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        Arc::make_mut(&mut self.vocab)
-            .add_unit(&spec.id, &spec.phrases, symbol, base, ratio, &spec.format)
-            .ok_or_else(|| ExtensionError::UnsupportedBase(spec.base_unit_id.clone()))?;
+        Arc::make_mut(&mut self.vocab).add_unit(
+            &spec.id,
+            &spec.phrases,
+            symbol,
+            dim,
+            factor,
+            &spec.format,
+        );
         self.units.push(spec);
         Ok(())
     }
@@ -189,12 +195,6 @@ impl Engine {
             phrases: spec.phrases,
             run: function,
         });
-    }
-
-    /// Phrases that start with `prefix`, shortest first: completion hints
-    /// in the spirit of Numi's QuickType engine API.
-    pub fn hints(&self, prefix: &str, limit: usize) -> Vec<String> {
-        self.vocab.hints(prefix, limit)
     }
 
     /// Evaluate a whole document against the system clock and local zone.
@@ -215,7 +215,6 @@ impl Engine {
         Evaluation {
             lines: outcome.lines,
             grand_total: total.map(|v| v.display(&self.vocab, &self.config, ctx)),
-            grand_total_number: total.and_then(|v| v.number()),
         }
     }
 
@@ -247,6 +246,7 @@ impl Engine {
 mod tests {
     use super::*;
 
+    /// Checks that a failed locale change preserves the engine and its extensions.
     #[test]
     fn failed_unit_replay_keeps_the_original_engine() {
         let mut engine = Engine::default();
@@ -280,7 +280,7 @@ mod tests {
             engine.set_locale("ru"),
             Err(ExtensionError::UnknownUnit("missing".into()))
         );
-        assert_eq!(engine.locale(), "de");
+        assert_eq!(engine.locale, "de");
         assert_eq!(engine.units.len(), 2);
         assert_eq!(engine.evaluate_document(document, &context), original);
     }

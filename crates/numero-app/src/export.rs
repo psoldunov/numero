@@ -137,7 +137,6 @@ mod tests {
         LineResult {
             kind,
             display: display.map(str::to_owned),
-            number: None,
             spans: Vec::new(),
         }
     }

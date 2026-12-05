@@ -64,14 +64,14 @@ pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Eval<Value> {
         Expr::Prev => scope.prev.copied().map_or_else(fail, Ok),
         Expr::Sum => total(scope),
         Expr::Avg => average(scope),
-        Expr::Date(word) => Ok(dates::date_word(*word, scope.ctx)),
+        Expr::Date(word) => dates::date_word(*word, scope.ctx),
         Expr::Now(zone) => Ok(dates::now(*zone, scope.ctx)),
         Expr::Clock { .. } | Expr::Meridiem(..) => dates::clock(expr, None, scope.ctx),
         Expr::InZone(inner, tz) => dates::in_zone(inner, *tz, scope),
         Expr::Day(day, month) => dates::day_of_month(eval(day, scope)?, *month, scope.ctx),
         Expr::Neg(inner) => negate(eval(inner, scope)?),
-        Expr::Bin(BinOp::Add, a, b) if **a == Expr::Prev && scope.prev.is_none() => eval(b, scope),
         Expr::Bin(op, a, b) => binary(*op, eval(a, scope)?, eval(b, scope)?, scope),
+        Expr::Add(terms) => add_terms(terms, scope),
         Expr::Pct(op, a, b) => percent_op(
             *op,
             quantity(eval(a, scope)?)?,
@@ -102,6 +102,24 @@ pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Eval<Value> {
         }
     }?;
     valid_result(value)
+}
+
+/// Evaluate each term and add it to the running value in the supplied scope.
+///
+/// # Errors
+/// Returns the first term or addition error.
+fn add_terms(terms: &[Expr], scope: &Scope<'_>) -> Eval<Value> {
+    let terms = if terms.first() == Some(&Expr::Prev) && scope.prev.is_none() {
+        &terms[1..]
+    } else {
+        terms
+    };
+    let Some((first, rest)) = terms.split_first() else {
+        return fail();
+    };
+    rest.iter().try_fold(eval(first, scope)?, |a, b| {
+        binary(BinOp::Add, a, eval(b, scope)?, scope)
+    })
 }
 
 /// Return the calculated value when it can be stored and displayed.

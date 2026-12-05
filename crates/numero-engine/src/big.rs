@@ -193,9 +193,15 @@ impl Big {
         Decimal::try_from_i128_with_scale(mantissa, scale).ok()
     }
 
-    /// A literal of plain digits with an optional point (`1234.5`), any
-    /// length; digits beyond what a `u128` holds are rounded off.
+    /// Parse a signed decimal literal with an optional point and exponent.
+    /// Round excess digits and check the range after combining both scales.
     pub fn parse(text: &str) -> Option<Self> {
+        let (text, exponent) = match text.split_once(['e', 'E']) {
+            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+            None => (text, 0),
+        };
+        let negative = text.starts_with('-');
+        let text = text.strip_prefix(['-', '+']).unwrap_or(text);
         let (int, frac) = text.split_once('.').unwrap_or((text, ""));
         if int.is_empty() && frac.is_empty()
             || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
@@ -204,7 +210,7 @@ impl Big {
         }
         let digits: String = format!("{int}{frac}");
         let digits = digits.trim_start_matches('0');
-        let exponent = -i32::try_from(frac.len()).ok()?;
+        let fraction_digits = i32::try_from(frac.len()).ok()?;
         if digits.is_empty() {
             return Some(Self::ZERO);
         }
@@ -218,7 +224,11 @@ impl Big {
         let dropped = i32::try_from(digits.len() - keep).ok()?;
         let round_up = digits.as_bytes().get(keep).is_some_and(|b| *b >= b'5');
         let mantissa = Wide::from(mantissa).checked_add(Wide::from(u128::from(round_up)))?;
-        Self::from_wide(false, mantissa, exponent + dropped)
+        let exponent = exponent.saturating_add(dropped - fraction_digits);
+        if exponent > MAX_EXPONENT {
+            return None;
+        }
+        Self::from_wide(negative, mantissa, exponent)
     }
 
     /// Round this decimal to its nearest binary floating-point value.
@@ -452,6 +462,7 @@ mod tests {
         Big::parse(text).expect("literal")
     }
 
+    /// Checks that parsed integers beyond the small decimal range retain their low digits.
     #[test]
     fn long_literals_stay_exact() {
         let n = big("123456789012345678901234567890");
@@ -463,6 +474,7 @@ mod tests {
         );
     }
 
+    /// Checks precision and rounding when multiplying or dividing wide decimals.
     #[test]
     fn products_and_quotients_round_to_38_digits() {
         let nines = big("99999999999999999999999999999");
@@ -487,6 +499,7 @@ mod tests {
         );
     }
 
+    /// Checks the quotient and remainder of wide integer division by a small divisor.
     #[test]
     fn wide_division_by_small_numbers() {
         let w = Wide::product(u128::MAX, 10);
@@ -494,6 +507,7 @@ mod tests {
         assert_eq!((q, r), (Wide::from(u128::MAX), 0));
     }
 
+    /// Checks conversion to and from the small decimal type.
     #[test]
     fn decimals_round_trip() {
         let d = Decimal::new(-12345, 2);
