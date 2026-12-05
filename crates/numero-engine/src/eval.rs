@@ -34,8 +34,10 @@ pub struct Scope<'a> {
     pub vars: &'a HashMap<String, Value>,
     /// The result of the line directly above, if it had one.
     pub prev: Option<&'a Value>,
-    /// The results directly above, up to the nearest line without one.
-    pub block: &'a [Value],
+    /// The consecutive block above this line, folded top to bottom with addition.
+    pub block_sum: Option<Eval<Value>>,
+    /// The number of values in the consecutive block above this line.
+    pub block_count: usize,
     pub env: UnitEnv,
     pub functions: &'a [ExtFunction],
 }
@@ -166,18 +168,13 @@ fn with_currency(value: Value, code: u16, scope: &Scope<'_>) -> Eval<Value> {
     }
 }
 
-/// `sum`: the block folded with `+` from its top line down, so the result
-/// takes the bottom line's unit; with nothing above it has no result (§5
-/// [oracle]).
+/// Return the scope's cached block sum, using the bottom line's unit (§5).
 ///
 /// # Errors
-/// Returns a line error for an empty block or incompatible results.
+///
+/// Returns a line error for an empty or incompatible block.
 fn total(scope: &Scope<'_>) -> Eval<Value> {
-    let mut values = scope.block.iter().copied();
-    let Some(first) = values.next() else {
-        return fail();
-    };
-    values.try_fold(first, |acc, v| binary(BinOp::Add, acc, v, scope))
+    scope.block_sum.unwrap_or_else(fail)
 }
 
 /// Return the scope's block total divided by its count.
@@ -185,10 +182,10 @@ fn total(scope: &Scope<'_>) -> Eval<Value> {
 /// # Errors
 /// Returns a line error for an empty or incompatible block.
 fn average(scope: &Scope<'_>) -> Eval<Value> {
-    if scope.block.is_empty() {
+    if scope.block_count == 0 {
         return fail();
     }
-    let count = Num::int(i64::try_from(scope.block.len()).unwrap_or(i64::MAX));
+    let count = Num::int(i64::try_from(scope.block_count).unwrap_or(i64::MAX));
     let sum = quantity(total(scope)?)?;
     let n = sum.n.div(count).map_or_else(fail, Ok)?;
     Ok(Value::Q(sum.map(n)))

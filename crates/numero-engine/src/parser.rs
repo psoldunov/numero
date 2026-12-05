@@ -484,22 +484,39 @@ fn is_postfix(p: &P) -> bool {
     )
 }
 
-/// A bound on the recursive parse and the depth of the resulting tree.
-/// Every nesting step or generated tree level consumes a resolved token.
-const MAX_EXPRESSION_TOKENS: usize = 256;
+/// Maximum parser nesting and maximum depth of a constructed expression.
+/// These limits bound recursive parsing, evaluation, and destruction.
+const MAX_EXPRESSION_DEPTH: usize = 192;
 
-/// Return the expression for a line's resolved tokens, or `None` if the
-/// tokens are invalid or exceed the expression complexity limit.
+/// Return the expression for a line's resolved tokens, or `None` if
+/// parsing fails or exceeds the depth limit.
 pub fn parse(tokens: Vec<P>) -> Option<Expr> {
-    if tokens.is_empty()
-        || tokens.len() > MAX_EXPRESSION_TOKENS
-        || tokens.iter().any(|t| matches!(t, P::Fail { .. }))
-    {
+    if tokens.is_empty() || tokens.iter().any(|t| matches!(t, P::Fail { .. })) {
         return None;
     }
     let mut parser = Parser { tokens, pos: 0 };
-    let expr = parser.expr(0)?;
-    (parser.pos == parser.tokens.len()).then_some(expr)
+    let parsed = parser.expr(0, 1)?;
+    (parser.pos == parser.tokens.len()).then_some(parsed.expr)
+}
+
+struct Parsed {
+    expr: Expr,
+    depth: usize,
+}
+
+impl Parsed {
+    /// Keep a parsed expression of the supplied depth if it fits the tree limit.
+    fn bounded(expr: Expr, depth: usize) -> Option<Self> {
+        (depth <= MAX_EXPRESSION_DEPTH).then_some(Self { expr, depth })
+    }
+
+    /// Build a binary expression from these operands and the given operator.
+    fn binary(self, op: BinOp, rhs: Self) -> Option<Self> {
+        Self::bounded(
+            Expr::Bin(op, Box::new(self.expr), Box::new(rhs.expr)),
+            self.depth.max(rhs.depth) + 1,
+        )
+    }
 }
 
 struct Parser {
@@ -525,18 +542,18 @@ impl Parser {
         p
     }
 
-    /// Parse an expression at or above the given minimum binding power.
+    /// Parse an expression at the given nesting and minimum binding power.
     /// A trailing infix operator is dropped. Juxtaposed groups multiply,
     /// consecutive unit quantities add, and other extra operands are ignored.
-    fn expr(&mut self, min_bp: u8) -> Option<Expr> {
-        let mut lhs = self.prefix()?;
+    fn expr(&mut self, min_bp: u8, nesting: usize) -> Option<Parsed> {
+        let mut lhs = self.prefix(nesting)?;
         while let Some(p) = self.peek().cloned() {
             if is_postfix(&p) {
                 if BP_POSTFIX < min_bp {
                     break;
                 }
                 self.pos += 1;
-                lhs = postfix(lhs, p);
+                lhs = Parsed::bounded(postfix(lhs.expr, p), lhs.depth + 1)?;
             } else if p == P::Conv {
                 if BP_CONVERT < min_bp {
                     break;
@@ -545,7 +562,7 @@ impl Parser {
                 let Some(P::Target(target)) = self.next() else {
                     return None;
                 };
-                lhs = Expr::Convert(Box::new(lhs), target);
+                lhs = Parsed::bounded(Expr::Convert(Box::new(lhs.expr), target), lhs.depth + 1)?;
             } else if let Some((left, right)) = infix_bp(&p) {
                 if left < min_bp {
                     break;
@@ -554,18 +571,18 @@ impl Parser {
                 if self.peek().is_none() {
                     break;
                 }
-                let rhs = self.expr(right)?;
-                lhs = infix(p, lhs, rhs);
+                let rhs = self.expr(right, nesting + 1)?;
+                lhs = Parsed::bounded(infix(p, lhs.expr, rhs.expr), lhs.depth.max(rhs.depth) + 1)?;
             } else if BP_POSTFIX < min_bp {
                 break;
             } else if p == P::LParen {
-                let group = self.prefix()?;
-                lhs = Expr::Bin(BinOp::Mul, Box::new(lhs), Box::new(group));
+                let group = self.prefix(nesting + 1)?;
+                lhs = lhs.binary(BinOp::Mul, group)?;
             } else if self.implicit_addition_ahead() {
-                let rhs = self.expr(BP_POSTFIX)?;
-                lhs = Expr::Bin(BinOp::Add, Box::new(lhs), Box::new(rhs));
+                let rhs = self.expr(BP_POSTFIX, nesting + 1)?;
+                lhs = lhs.binary(BinOp::Add, rhs)?;
             } else if p.starts_operand() {
-                self.expr(BP_POSTFIX)?;
+                self.expr(BP_POSTFIX, nesting + 1)?;
             } else {
                 break;
             }
@@ -585,17 +602,20 @@ impl Parser {
             && matches!(self.peek_at(1), Some(P::Unit(_)))
     }
 
-    /// Parse the expression starting at the current cursor, if it starts a value.
+    /// Parse a value at the cursor and given nesting, if one is present.
     /// Non-unary operators with no left operand are ignored (§2.3 [oracle]).
     /// A parenthesized sequence keeps its first value. A minus sign can precede
     /// a currency prefix (`-$5`), while a currency prefix before minus fails.
-    fn prefix(&mut self) -> Option<Expr> {
+    fn prefix(&mut self, nesting: usize) -> Option<Parsed> {
+        if nesting > MAX_EXPRESSION_DEPTH {
+            return None;
+        }
         while matches!(self.peek(), Some(P::Op(op)) if !matches!(op, BinOp::Add | BinOp::Sub))
             || matches!(self.peek(), Some(P::Pct(_)))
         {
             self.pos += 1;
         }
-        Some(match self.next()? {
+        let expr = match self.next()? {
             P::Num(n, fmt) => Expr::Num(n, fmt),
             P::Clock {
                 hour,
@@ -620,81 +640,97 @@ impl Parser {
                 self.pos += 1;
                 Expr::Now(Some(tz))
             }
-            P::Op(BinOp::Sub) => self.negation()?,
-            P::Op(BinOp::Add) => self.expr(BP_UNARY)?,
+            P::Op(BinOp::Sub) => return self.negation(nesting + 1),
+            P::Op(BinOp::Add) => return self.expr(BP_UNARY, nesting + 1),
             P::LParen => {
-                let inner = self.expr(0)?;
+                let inner = self.expr(0, nesting + 1)?;
                 while self.peek() == Some(&P::Sep) {
                     self.pos += 1;
-                    self.expr(0)?;
+                    self.expr(0, nesting + 1)?;
                 }
                 if self.next()? != P::RParen {
                     return None;
                 }
-                inner
+                return Some(inner);
             }
             P::CurrencyPrefix(_) if self.peek() == Some(&P::Op(BinOp::Sub)) => return None,
-            P::CurrencyPrefix(c) => Expr::Currency(Box::new(self.expr(BP_POSTFIX)?), c),
-            P::UnitPrefix(u) => Expr::Unit(Box::new(self.expr(BP_POSTFIX)?), u),
+            P::CurrencyPrefix(c) => {
+                let inner = self.expr(BP_POSTFIX, nesting + 1)?;
+                return Parsed::bounded(Expr::Currency(Box::new(inner.expr), c), inner.depth + 1);
+            }
+            P::UnitPrefix(u) => {
+                let inner = self.expr(BP_POSTFIX, nesting + 1)?;
+                return Parsed::bounded(Expr::Unit(Box::new(inner.expr), u), inner.depth + 1);
+            }
             P::MonthPrefix(month) => match self.next()? {
-                P::Num(n, fmt) => Expr::Day(Box::new(Expr::Num(n, fmt)), month),
+                P::Num(n, fmt) => {
+                    return Parsed::bounded(Expr::Day(Box::new(Expr::Num(n, fmt)), month), 2);
+                }
                 _ => return None,
             },
-            P::Func(f) => self.call(f)?,
+            P::Func(f) => return self.call(f, nesting + 1),
             _ => return None,
-        })
+        };
+        Some(Parsed { expr, depth: 1 })
     }
 
-    /// Parse a negated expression after a unary minus. Consecutive minus
-    /// signs directly before a number negate once (`--5` is `-5`), but
+    /// Parse a negated expression after a unary minus at the given nesting.
+    /// Consecutive minus signs directly before a number negate once (`--5`
+    /// is `-5`), but
     /// `-(-5)` is `5` (§2.3 [oracle]).
-    fn negation(&mut self) -> Option<Expr> {
+    fn negation(&mut self, nesting: usize) -> Option<Parsed> {
         let mut extra = 0;
         while self.peek() == Some(&P::Op(BinOp::Sub)) {
             self.pos += 1;
             extra += 1;
         }
-        if matches!(self.peek(), Some(P::Num(..))) {
-            return Some(Expr::Neg(Box::new(self.expr(BP_UNARY)?)));
+        let repetitions = if matches!(self.peek(), Some(P::Num(..))) {
+            1
+        } else {
+            extra + 1
+        };
+        let mut parsed = self.expr(BP_UNARY, nesting)?;
+        for _ in 0..repetitions {
+            parsed = Parsed::bounded(Expr::Neg(Box::new(parsed.expr)), parsed.depth + 1)?;
         }
-        let mut expr = self.expr(BP_UNARY)?;
-        for _ in 0..=extra {
-            expr = Expr::Neg(Box::new(expr));
-        }
-        Some(expr)
+        Some(parsed)
     }
 
-    /// Parse a call to the given function, returning the call and its arguments.
+    /// Parse a call to the given function at the supplied argument nesting.
     /// A minus sign without parentheses fails (`abs -5`). A second `log`
     /// or `root` argument must be in parentheses (§9 [oracle]).
-    fn call(&mut self, func: Func) -> Option<Expr> {
+    fn call(&mut self, func: Func, nesting: usize) -> Option<Parsed> {
         let two_part = matches!(func, Func::Log | Func::Root);
         let mut args = if self.peek() == Some(&P::LParen) {
             self.pos += 1;
-            self.arguments()?
+            self.arguments(nesting)?
         } else if self.peek() == Some(&P::Op(BinOp::Sub)) {
             return None;
         } else if two_part {
-            vec![self.prefix()?]
+            vec![self.prefix(nesting)?]
         } else {
-            vec![self.expr(BP_UNARY)?]
+            vec![self.expr(BP_UNARY, nesting)?]
         };
         if two_part && args.len() == 1 && self.peek() == Some(&P::LParen) {
             self.pos += 1;
-            args.extend(self.arguments()?);
+            args.extend(self.arguments(nesting)?);
         }
-        Some(Expr::Call(func, args))
+        let depth = args.iter().map(|arg| arg.depth).max().unwrap_or(0) + 1;
+        Parsed::bounded(
+            Expr::Call(func, args.into_iter().map(|arg| arg.expr).collect()),
+            depth,
+        )
     }
 
-    /// Parse and return arguments between the consumed `(` and its required closing `)`.
-    fn arguments(&mut self) -> Option<Vec<Expr>> {
+    /// Parse arguments at the given nesting, up to the required closing `)`.
+    fn arguments(&mut self, nesting: usize) -> Option<Vec<Parsed>> {
         let mut args = Vec::new();
         if self.peek() == Some(&P::RParen) {
             self.pos += 1;
             return Some(args);
         }
         loop {
-            args.push(self.expr(0)?);
+            args.push(self.expr(0, nesting)?);
             match self.next()? {
                 P::Sep => continue,
                 P::RParen => return Some(args),

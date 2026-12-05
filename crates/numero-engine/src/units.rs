@@ -446,10 +446,6 @@ mod tests {
             unit(&units, "fahrenheit"),
             ENV,
         );
-        let shown = f
-            .map(|n| n.round_dp(10))
-            .and_then(Num::to_decimal)
-            .map(|d| d.normalize().to_string());
-        assert_eq!(shown, Some("212".into()));
+        assert_eq!(f.map(|n| n.round_dp(10).to_f64()), Some(212.0), "{f:?}");
     }
 }

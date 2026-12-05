@@ -2,9 +2,9 @@
 //! `prev`, `sum`/`avg` blocks and the grand total.
 //!
 //! Every line's result (or its absence) feeds the next: `prev` is the line
-//! directly above, `sum` walks up from there to the first line without a
-//! result, and the grand total adds every result up (§5 [oracle]). A line
-//! whose calculation fails (NaN), or a result the total cannot add,
+//! directly above, `sum` folds the consecutive results above it, and the grand
+//! total adds every result up (§5 [oracle]). A line whose calculation fails
+//! (NaN), or a result the total cannot add,
 //! empties the grand total for the rest of the document; a line Numi gives
 //! an empty value (`log 100`, `5 m in foo`) starts it over; blank,
 //! comment and unparsable lines leave it alone.
@@ -76,6 +76,7 @@ struct State {
     /// The keys of `vars`, for the lexer.
     names: Vec<String>,
     block: Vec<Value>,
+    block_sum: Option<Eval<Value>>,
     prev: Option<Value>,
     env: UnitEnv,
     grand_total: Total,
@@ -98,6 +99,7 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
         vars,
         names,
         block: Vec::new(),
+        block_sum: None,
         prev: None,
         env: UnitEnv {
             ppi,
@@ -108,24 +110,31 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
     let lines = document
         .split('\n')
         .map(|line| {
+            let env_before_line = state.env;
             let (result, effect) =
                 evaluate_line(line.strip_suffix('\r').unwrap_or(line), inputs, &mut state);
             state.prev = None;
+            if !matches!(effect, Effect::Value(_)) {
+                state.block.clear();
+                state.block_sum = None;
+            }
             match effect {
                 Effect::Value(value) => {
+                    if state.env != env_before_line {
+                        rebuild_block_sum(&mut state, inputs);
+                    }
+                    state.block_sum = Some(add_to_block_sum(
+                        state.block_sum,
+                        value,
+                        &scope(inputs, &state),
+                    ));
                     state.block.push(value);
                     add_to_total(&mut state, value, inputs);
                     state.prev = Some(value);
                 }
-                Effect::Skip => state.block.clear(),
-                Effect::Reset => {
-                    state.block.clear();
-                    state.grand_total = Total::Empty;
-                }
-                Effect::Break => {
-                    state.block.clear();
-                    state.grand_total = Total::Broken;
-                }
+                Effect::Skip => {}
+                Effect::Reset => state.grand_total = Total::Empty,
+                Effect::Break => state.grand_total = Total::Broken,
             }
             result
         })
@@ -152,10 +161,37 @@ fn scope<'a>(inputs: &'a Inputs<'_>, state: &'a State) -> Scope<'a> {
         ctx: inputs.ctx,
         vars: &state.vars,
         prev: state.prev.as_ref(),
-        block: &state.block,
+        block_sum: state.block_sum,
+        block_count: state.block.len(),
         env: state.env,
         functions: inputs.functions,
     }
+}
+
+/// Fold a value into the block sum using the scope's conversions.
+///
+/// # Errors
+///
+/// Returns a previous or new addition error for an incompatible block.
+fn add_to_block_sum(sum: Option<Eval<Value>>, value: Value, scope: &Scope<'_>) -> Eval<Value> {
+    match sum {
+        Some(sum) => crate::eval::binary(BinOp::Add, sum?, value, scope),
+        None => Ok(value),
+    }
+}
+
+/// Recompute the document's block sum with the current CSS settings
+/// and runtime inputs, preserving the original order of addition.
+fn rebuild_block_sum(state: &mut State, inputs: &Inputs<'_>) {
+    let scope = scope(inputs, state);
+    let mut sum = None;
+    for &value in &state.block {
+        sum = Some(add_to_block_sum(sum, value, &scope));
+        if matches!(sum, Some(Err(_))) {
+            break;
+        }
+    }
+    state.block_sum = sum;
 }
 
 /// Add this line's value to the document grand total under the current inputs.

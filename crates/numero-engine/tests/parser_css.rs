@@ -13,12 +13,19 @@ fn overcomplex_expressions_leave_the_next_line_evaluable() {
         format!("{}1{}", "(".repeat(300), ")".repeat(300)),
         format!("{}1", "1 + ".repeat(300)),
         format!("{}(1)", "-".repeat(300)),
-        format!("{}9", "log ".repeat(300)),
+        format!("{}9", "sqrt ".repeat(300)),
     ] {
         let lines = engine.evaluate_with(&format!("{expression}\n2 + 3"), &ctx);
         assert!(lines[0].display.is_none());
         assert_eq!(shown(&lines[1]), "5");
     }
+}
+
+#[test]
+fn depth_limits_allow_wide_expressions() {
+    let shallow = format!("(1;{}1)", "1;".repeat(300));
+    let sum = format!("{}1", "1 + ".repeat(149));
+    check(&[(&shallow, "1"), (&sum, "150")]);
 }
 
 #[test]
