@@ -30,7 +30,10 @@ pub(crate) fn parse_precision(text: &str) -> Option<usize> {
 
 /// A typed ppi or em size, if it is one the settings keep.
 pub(crate) fn parse_size(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|value| is_size(*value))
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| is_size(*value))
 }
 
 /// Puts `value` into `field`, in `window`, unless it shows it already.
@@ -258,7 +261,11 @@ fn groupings_beside(decimal: char) -> impl Iterator<Item = Option<char>> {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{AppContext as _, EntityInputHandler as _, TestAppContext};
+    use gpui_component::input::InputEvent;
+
     use super::*;
+    use crate::calculator::{Calculator, Sources};
 
     #[test]
     fn precision_takes_whole_numbers_up_to_ten() {
@@ -293,22 +300,12 @@ mod tests {
         let beside_comma: Vec<_> = groupings_beside(',').collect();
         assert_eq!(beside_comma, [None, Some('.'), Some(' ')]);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{AppContext as _, EntityInputHandler as _, TestAppContext};
-    use gpui_component::input::InputEvent;
-
-    use super::*;
-    use crate::calculator::{Calculator, Sources};
 
     #[gpui::test]
     fn a_size_the_settings_refuse_is_neither_taken_nor_left_showing(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
-        let (calculator, cx) = cx.add_window_view(|window, cx| {
-            Calculator::new(Sources::default(), window, cx)
-        });
+        let (calculator, cx) =
+            cx.add_window_view(|window, cx| Calculator::new(Sources::default(), window, cx));
         let weak = calculator.downgrade();
         let preferences = cx.update(|window, cx| cx.new(|cx| Preferences::new(weak, window, cx)));
         cx.run_until_parked();

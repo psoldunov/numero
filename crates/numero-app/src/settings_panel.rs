@@ -116,9 +116,11 @@ impl Preferences {
         ];
         if let Some(calculator) = calculator.upgrade() {
             subscriptions.push(cx.observe(&calculator, |_, _, cx| cx.notify()));
-            subscriptions.push(cx.observe_release_in(&calculator, window, |_, _, window, _| {
-                window.remove_window();
-            }));
+            subscriptions.push(
+                cx.observe_release_in(&calculator, window, |_, _, window, _| {
+                    window.remove_window();
+                }),
+            );
         }
         let focus = cx.focus_handle();
         subscriptions.push(cx.on_blur(&focus, window, |this, _, cx| {

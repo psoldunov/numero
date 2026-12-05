@@ -51,7 +51,11 @@ fn extensions_load_once_per_run_and_off_the_ui_thread(cx: &mut TestAppContext) {
         calculator
     });
     window.run_until_parked();
-    assert_eq!(first_result(&view, window), "8", "evaluated again once loaded");
+    assert_eq!(
+        first_result(&view, window),
+        "8",
+        "evaluated again once loaded"
+    );
     close(view, window);
 
     write_levy(dir.path(), 9);
@@ -60,7 +64,11 @@ fn extensions_load_once_per_run_and_off_the_ui_thread(cx: &mut TestAppContext) {
     let (view, window) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
     window.run_until_parked();
 
-    assert_eq!(first_result(&view, window), "8", "the scripts ran only once");
+    assert_eq!(
+        first_result(&view, window),
+        "8",
+        "the scripts ran only once"
+    );
     assert!(!view.read_with(window, |calculator, _| calculator.extension_log.is_empty()));
     type_document(&view, "levy + 2", window);
     assert_eq!(first_result(&view, window), "9");

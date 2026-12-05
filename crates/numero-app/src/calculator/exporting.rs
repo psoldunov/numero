@@ -14,7 +14,7 @@ use super::main_window::with_calculator;
 use crate::export;
 
 /// The largest file Import reads: a calculation is a page of text.
-const IMPORT_LIMIT: u64 = 1024 * 1024;
+pub(super) const IMPORT_LIMIT: u64 = 1024 * 1024;
 
 impl Calculator {
     /// Copies the whole calculation, each line's result beside it, to the

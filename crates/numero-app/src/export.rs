@@ -205,7 +205,10 @@ mod tests {
             line(LineKind::Value, Some("1")),
             line(LineKind::Value, Some("2")),
         ];
-        assert_eq!(with_results(&text, &results), format!("{long}    1\n2    2"));
+        assert_eq!(
+            with_results(&text, &results),
+            format!("{long}    1\n2    2")
+        );
     }
 
     #[test]

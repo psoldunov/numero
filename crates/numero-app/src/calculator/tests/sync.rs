@@ -265,7 +265,10 @@ fn a_folder_that_takes_no_files_is_refused(cx: &mut TestAppContext) {
             Some(dir.path().join("calculations"))
         );
     });
-    assert_eq!(SettingsFile::in_dir(dir.path()).load().calculations_dir, None);
+    assert_eq!(
+        SettingsFile::in_dir(dir.path()).load().calculations_dir,
+        None
+    );
 }
 
 #[gpui::test]

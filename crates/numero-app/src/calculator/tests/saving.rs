@@ -70,7 +70,10 @@ fn a_window_stays_open_while_its_calculation_cannot_be_saved(cx: &mut TestAppCon
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("calculations");
     let (view, cx) = open(cx, kept_in(dir.path()));
-    cx.update(|_, cx| crate::menus::init(cx));
+    cx.update(|window, cx| {
+        crate::menus::init(cx);
+        window.activate_window();
+    });
     type_document(&view, "mine", cx);
     set_writable(&folder, false);
 
@@ -81,6 +84,9 @@ fn a_window_stays_open_while_its_calculation_cannot_be_saved(cx: &mut TestAppCon
 
     set_writable(&folder, true);
     assert!(cx.simulate_close());
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert_eq!(cx.cx.update(|cx| cx.windows().len()), 0);
 }
 
 #[gpui::test]
