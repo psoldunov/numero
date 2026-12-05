@@ -37,7 +37,7 @@ mod zones;
 
 pub use engine::{Engine, Evaluation};
 pub use ext::{ExtensionError, FunctionSpec, ScriptFunction, ScriptValue, UnitSpec};
-pub use locales::locale_for_language;
+pub use locales::{date_time_locale, locale_for_language, number_separators};
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -53,6 +53,8 @@ pub struct Config {
     pub decimal_separator: char,
     /// Separator between groups of three integer digits, if any.
     pub grouping_separator: Option<char>,
+    /// Regional date and time formats. None keeps the original US output.
+    pub date_time: Option<chrono::Locale>,
     /// CSS pixels per inch, for `px`/`pt` conversions (`ppi` variable).
     pub ppi: f64,
     /// CSS pixels per `em` (`em` variable).
@@ -66,6 +68,7 @@ impl Default for Config {
             precision: 2,
             decimal_separator: '.',
             grouping_separator: Some(','),
+            date_time: None,
             ppi: 96.0,
             em_px: 16.0,
         }

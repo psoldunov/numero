@@ -166,15 +166,19 @@ impl Lexer<'_> {
         prev_char.is_none_or(|p| !is_word_char(p) || p.is_ascii_digit())
     }
 
+    /// Whether the text begins with a digit or a locale-specific fractional literal.
+    fn starts_number(&self, text: &str) -> bool {
+        text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            || text
+                .strip_prefix(self.style.decimal)
+                .is_some_and(|digits| digits.as_bytes().first().is_some_and(u8::is_ascii_digit))
+    }
+
     /// Consume a clock time or numeric literal, retaining out-of-range literals
     /// as invalid numbers, and return whether the cursor advanced.
     fn number(&mut self) -> bool {
         let rest = self.rest();
-        let starts_number = rest.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            || rest
-                .strip_prefix(self.style.decimal)
-                .is_some_and(|digits| digits.as_bytes().first().is_some_and(u8::is_ascii_digit));
-        if !starts_number {
+        if !self.starts_number(rest) {
             return false;
         }
         if let Some((tok, len)) = clock_time(rest) {
@@ -239,7 +243,7 @@ impl Lexer<'_> {
     /// number, returning whether it was recognized.
     fn times_x(&mut self) -> bool {
         let after = self.rest().get(1..).unwrap_or("");
-        let glued = after.chars().next().is_some_and(|c| c.is_ascii_digit());
+        let glued = self.starts_number(after);
         let after_value = match self.prev() {
             Some(Tok::Num(..) | Tok::RParen) => true,
             Some(Tok::Phrase(ms)) => ms
@@ -250,9 +254,9 @@ impl Lexer<'_> {
         if self.peek() != Some('x') || !(after_value || glued && self.at_word_boundary()) {
             return false;
         }
-        let next = after.trim_start().chars().next();
+        let next = after.trim_start();
         let alone = !after.chars().next().is_some_and(is_word_char);
-        if (glued || alone) && next.is_some_and(|c| c.is_ascii_digit() || c == '(' || c == '.') {
+        if (glued || alone) && (self.starts_number(next) || next.starts_with('(')) {
             self.push(Tok::Sym(Sym::Times), self.i + 1);
             return true;
         }

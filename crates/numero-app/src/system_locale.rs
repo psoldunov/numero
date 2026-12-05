@@ -90,14 +90,17 @@ mod platform {
             &locale.decimalSeparator().to_string(),
             &locale.groupingSeparator().to_string(),
         )
+        .or_else(|| {
+            let (decimal, grouping) =
+                numero_engine::number_separators(&locale.localeIdentifier().to_string());
+            super::offered(&decimal.to_string(), &grouping.to_string())
+        })
     }
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
     //! Linux: the language and the numeric locale the environment names.
-
-    use std::process::Command;
 
     use super::Separators;
 
@@ -108,24 +111,13 @@ mod platform {
         })
     }
 
-    /// Returns the separators of the numeric locale in effect, as
-    /// [`super::offered`] takes them, or `None` when they can't be asked for.
-    ///
-    /// # Remarks
-    ///
-    /// The `locale` program answers for the C library, which would otherwise
-    /// need `unsafe` calls to ask, and applies `LC_ALL`, `LC_NUMERIC` and
-    /// `LANG` itself.
+    /// Return the separators for the first nonempty numeric locale variable.
     pub(super) fn separators() -> Option<Separators> {
-        let output = Command::new("locale")
-            .args(["decimal_point", "thousands_sep"])
-            .output()
-            .inspect_err(|error| tracing::warn!(%error, "couldn't ask for the numeric locale"))
-            .ok()
-            .filter(|output| output.status.success())?;
-        let answer = String::from_utf8(output.stdout).ok()?;
-        let mut lines = answer.split('\n');
-        super::offered(lines.next()?, lines.next().unwrap_or_default())
+        let tag = super::first_set(&["LC_ALL", "LC_NUMERIC", "LANG"], |name| {
+            std::env::var(name).ok()
+        })?;
+        let (decimal, grouping) = numero_engine::number_separators(&tag);
+        super::offered(&decimal.to_string(), &grouping.to_string())
     }
 }
 

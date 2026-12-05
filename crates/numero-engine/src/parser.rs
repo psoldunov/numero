@@ -81,7 +81,7 @@ pub enum Expr {
     },
     Neg(Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
-    Add(Vec<Expr>),
+    Add(Vec<(BinOp, Expr)>),
     Pct(PctOp, Box<Expr>, Box<Expr>),
     Percent(Box<Expr>),
     Unit(Box<Expr>, UnitRef),
@@ -198,30 +198,36 @@ impl P {
     }
 }
 
-/// Whether the lexed token can begin a value.
-fn starts_value(tok: &Tok) -> bool {
+/// Whether the token can start a value, including units before a quantity.
+fn starts_value(tok: &Tok, following: Option<&Tok>) -> bool {
     match tok {
         Tok::Num(..) | Tok::Time { .. } | Tok::LParen | Tok::Var(_) => true,
         Tok::Sym(s) => matches!(s, Sym::Minus | Sym::Plus),
         Tok::Phrase(ms) => ms.iter().any(|m| {
-            matches!(
-                m,
-                Meaning::Currency(_)
-                    | Meaning::Func(_)
-                    | Meaning::Pi
-                    | Meaning::E
-                    | Meaning::Sum
-                    | Meaning::Avg
-                    | Meaning::Prev
-                    | Meaning::Today
-                    | Meaning::Tomorrow
-                    | Meaning::Yesterday
-                    | Meaning::Now
-                    | Meaning::Zone(_)
-            )
+            (matches!(m, Meaning::Unit(_)) && starts_unit_prefix(following))
+                || matches!(
+                    m,
+                    Meaning::Currency(_)
+                        | Meaning::Func(_)
+                        | Meaning::Pi
+                        | Meaning::E
+                        | Meaning::Sum
+                        | Meaning::Avg
+                        | Meaning::Prev
+                        | Meaning::Today
+                        | Meaning::Tomorrow
+                        | Meaning::Yesterday
+                        | Meaning::Now
+                        | Meaning::Zone(_)
+                )
         }),
         _ => false,
     }
+}
+
+/// Whether the next significant token can take a prefixed unit.
+fn starts_unit_prefix(next: Option<&Tok>) -> bool {
+    matches!(next, Some(Tok::Num(..) | Tok::Time { .. }))
 }
 
 /// Return the conversion target represented by this phrase meaning, if any.
@@ -244,6 +250,8 @@ struct Context<'a> {
     prev: Option<&'a P>,
     /// The next token that is not free text or a comment.
     next: Option<&'a Tok>,
+    /// The significant token after `next`.
+    following: Option<&'a Tok>,
     /// The token directly after, free text included.
     adjacent: Option<&'a Tok>,
 }
@@ -255,15 +263,18 @@ pub fn resolve(tokens: &[Token]) -> (Vec<P>, Vec<TokenClass>) {
     let mut significant = tokens
         .iter()
         .enumerate()
-        .filter(|(_, token)| !matches!(token.tok, Tok::Ident | Tok::Comment))
-        .peekable();
+        .filter(|(_, token)| !matches!(token.tok, Tok::Ident | Tok::Comment));
+    let mut next = significant.next();
+    let mut following = significant.next();
     for (i, token) in tokens.iter().enumerate() {
-        while significant.peek().is_some_and(|(index, _)| *index <= i) {
-            significant.next();
+        while next.is_some_and(|(index, _)| index <= i) {
+            next = following;
+            following = significant.next();
         }
         let context = Context {
             prev: out.last(),
-            next: significant.peek().map(|(_, token)| &token.tok),
+            next: next.map(|(_, token)| &token.tok),
+            following: following.map(|(_, token)| &token.tok),
             adjacent: tokens.get(i + 1).map(|t| &t.tok),
         };
         let (p, class) = resolve_one(&token.tok, &context);
@@ -364,8 +375,10 @@ fn resolve_meaning(meaning: Meaning, context: &Context<'_>) -> Option<(Option<P>
     let fail = |resets: bool, class: C| Some((Some(P::Fail { resets }), class));
     let prev = context.prev;
     let prev_value = prev.is_some_and(P::ends_value);
-    let next_value = context.next.is_some_and(starts_value);
-    let next_number = matches!(context.next, Some(Tok::Num(..) | Tok::Time { .. }));
+    let next_value = context
+        .next
+        .is_some_and(|tok| starts_value(tok, context.following));
+    let next_number = starts_unit_prefix(context.next);
     match meaning {
         Meaning::Unit(_) if matches!(prev, Some(P::Unit(_) | P::Target(_) | P::Percent)) => {
             drop(C::Unit)
@@ -496,15 +509,23 @@ const MAX_TREE_DEPTH: usize = 192;
 /// Maximum operands in a flat, left-associative sum.
 const MAX_ADDENDS: usize = 5_000;
 
-/// Return the expression for a line's resolved tokens, or `None` if
-/// parsing fails or exceeds the depth limit.
-pub fn parse(tokens: Vec<P>) -> Option<Expr> {
-    if tokens.is_empty() || tokens.iter().any(|t| matches!(t, P::Fail { .. })) {
-        return None;
-    }
+#[derive(Debug)]
+pub enum ParseError {
+    Syntax,
+    Limit,
+}
+
+/// Return the expression for a line's resolved tokens.
+///
+/// # Errors
+/// Returns a syntax error for incomplete or unrecognized input and a limit
+/// error for excessive nesting, tree depth, or sum length.
+pub fn parse(tokens: Vec<P>) -> Result<Expr, ParseError> {
     let mut parser = Parser { tokens, pos: 0 };
     let parsed = parser.expr(0, 1)?;
-    (parser.pos == parser.tokens.len()).then_some(parsed.expr)
+    (parser.pos == parser.tokens.len())
+        .then_some(parsed.expr)
+        .ok_or(ParseError::Syntax)
 }
 
 struct Parsed {
@@ -514,30 +535,40 @@ struct Parsed {
 
 impl Parsed {
     /// Keep a parsed expression of the supplied depth if it fits the tree limit.
-    fn bounded(expr: Expr, depth: usize) -> Option<Self> {
-        (depth <= MAX_TREE_DEPTH).then_some(Self { expr, depth })
+    ///
+    /// # Errors
+    /// Returns a limit error when the supplied tree is too deep.
+    fn bounded(expr: Expr, depth: usize) -> Result<Self, ParseError> {
+        (depth <= MAX_TREE_DEPTH)
+            .then_some(Self { expr, depth })
+            .ok_or(ParseError::Limit)
     }
 
     /// Combine the operands with the infix token within the tree and sum limits.
-    /// Consecutive additions keep their left-to-right order in a flat list.
-    fn infix(self, token: P, rhs: Self) -> Option<Self> {
+    /// Addition and subtraction keep their left-to-right order in a flat list.
+    ///
+    /// # Errors
+    /// Returns an error for an unsupported token or when a limit is exceeded.
+    fn infix(self, token: P, rhs: Self) -> Result<Self, ParseError> {
         let depth = self.depth.max(rhs.depth) + 1;
         match (token, self.expr) {
-            (P::Op(BinOp::Add), Expr::Add(mut terms)) => {
+            (P::Op(op @ (BinOp::Add | BinOp::Sub)), Expr::Add(mut terms)) => {
                 if terms.len() >= MAX_ADDENDS {
-                    return None;
+                    return Err(ParseError::Limit);
                 }
-                terms.push(rhs.expr);
+                terms.push((op, rhs.expr));
                 Self::bounded(Expr::Add(terms), self.depth.max(rhs.depth + 1))
             }
-            (P::Op(BinOp::Add), lhs) => Self::bounded(Expr::Add(vec![lhs, rhs.expr]), depth),
+            (P::Op(op @ (BinOp::Add | BinOp::Sub)), lhs) => {
+                Self::bounded(Expr::Add(vec![(BinOp::Add, lhs), (op, rhs.expr)]), depth)
+            }
             (P::Op(op), lhs) => {
                 Self::bounded(Expr::Bin(op, Box::new(lhs), Box::new(rhs.expr)), depth)
             }
             (P::Pct(op), lhs) => {
                 Self::bounded(Expr::Pct(op, Box::new(lhs), Box::new(rhs.expr)), depth)
             }
-            _ => None,
+            _ => Err(ParseError::Syntax),
         }
     }
 }
@@ -568,7 +599,10 @@ impl Parser {
     /// Parse an expression at the given nesting and minimum binding power.
     /// A trailing infix operator is dropped. Juxtaposed groups multiply,
     /// consecutive unit quantities add, and other extra operands are ignored.
-    fn expr(&mut self, min_bp: u8, nesting: usize) -> Option<Parsed> {
+    ///
+    /// # Errors
+    /// Returns a syntax or limit error if the expression cannot be parsed.
+    fn expr(&mut self, min_bp: u8, nesting: usize) -> Result<Parsed, ParseError> {
         let mut lhs = self.prefix(nesting)?;
         while let Some(p) = self.peek().cloned() {
             if is_postfix(&p) {
@@ -583,7 +617,7 @@ impl Parser {
                 }
                 self.pos += 1;
                 let Some(P::Target(target)) = self.next() else {
-                    return None;
+                    return Err(ParseError::Syntax);
                 };
                 lhs = Parsed::bounded(Expr::Convert(Box::new(lhs.expr), target), lhs.depth + 1)?;
             } else if let Some((left, right)) = infix_bp(&p) {
@@ -610,7 +644,7 @@ impl Parser {
                 break;
             }
         }
-        Some(lhs)
+        Ok(lhs)
     }
 
     /// Whether a parsed unit is followed by a number with a unit.
@@ -629,16 +663,19 @@ impl Parser {
     /// Non-unary operators with no left operand are ignored (§2.3 [oracle]).
     /// A parenthesized sequence keeps its first value. A minus sign can precede
     /// a currency prefix (`-$5`), while a currency prefix before minus fails.
-    fn prefix(&mut self, nesting: usize) -> Option<Parsed> {
+    ///
+    /// # Errors
+    /// Returns a syntax or limit error if the expression cannot be parsed.
+    fn prefix(&mut self, nesting: usize) -> Result<Parsed, ParseError> {
         if nesting > MAX_PARSER_NESTING {
-            return None;
+            return Err(ParseError::Limit);
         }
         while matches!(self.peek(), Some(P::Op(op)) if !matches!(op, BinOp::Add | BinOp::Sub))
             || matches!(self.peek(), Some(P::Pct(_)))
         {
             self.pos += 1;
         }
-        let expr = match self.next()? {
+        let expr = match self.next().ok_or(ParseError::Syntax)? {
             P::Num(n, fmt) => Expr::Num(n, fmt),
             P::Clock {
                 hour,
@@ -671,12 +708,14 @@ impl Parser {
                     self.pos += 1;
                     self.expr(0, nesting + 1)?;
                 }
-                if self.next()? != P::RParen {
-                    return None;
+                if self.next().ok_or(ParseError::Syntax)? != P::RParen {
+                    return Err(ParseError::Syntax);
                 }
-                return Some(inner);
+                return Ok(inner);
             }
-            P::CurrencyPrefix(_) if self.peek() == Some(&P::Op(BinOp::Sub)) => return None,
+            P::CurrencyPrefix(_) if self.peek() == Some(&P::Op(BinOp::Sub)) => {
+                return Err(ParseError::Syntax);
+            }
             P::CurrencyPrefix(c) => {
                 let inner = self.expr(BP_POSTFIX, nesting + 1)?;
                 return Parsed::bounded(Expr::Currency(Box::new(inner.expr), c), inner.depth + 1);
@@ -685,23 +724,26 @@ impl Parser {
                 let inner = self.expr(BP_POSTFIX, nesting + 1)?;
                 return Parsed::bounded(Expr::Unit(Box::new(inner.expr), u), inner.depth + 1);
             }
-            P::MonthPrefix(month) => match self.next()? {
+            P::MonthPrefix(month) => match self.next().ok_or(ParseError::Syntax)? {
                 P::Num(n, fmt) => {
                     return Parsed::bounded(Expr::Day(Box::new(Expr::Num(n, fmt)), month), 2);
                 }
-                _ => return None,
+                _ => return Err(ParseError::Syntax),
             },
             P::Func(f) => return self.call(f, nesting + 1),
-            _ => return None,
+            _ => return Err(ParseError::Syntax),
         };
-        Some(Parsed { expr, depth: 1 })
+        Ok(Parsed { expr, depth: 1 })
     }
 
     /// Parse a negated expression after a unary minus at the given nesting.
     /// Consecutive minus signs directly before a number negate once (`--5`
     /// is `-5`), but
     /// `-(-5)` is `5` (§2.3 [oracle]).
-    fn negation(&mut self, nesting: usize) -> Option<Parsed> {
+    ///
+    /// # Errors
+    /// Returns a syntax or limit error if the expression cannot be parsed.
+    fn negation(&mut self, nesting: usize) -> Result<Parsed, ParseError> {
         let mut extra = 0;
         while self.peek() == Some(&P::Op(BinOp::Sub)) {
             self.pos += 1;
@@ -716,19 +758,22 @@ impl Parser {
         for _ in 0..repetitions {
             parsed = Parsed::bounded(Expr::Neg(Box::new(parsed.expr)), parsed.depth + 1)?;
         }
-        Some(parsed)
+        Ok(parsed)
     }
 
     /// Parse a call to the given function at the supplied argument nesting.
     /// A minus sign without parentheses fails (`abs -5`). A second `log`
     /// or `root` argument must be in parentheses (§9 [oracle]).
-    fn call(&mut self, func: Func, nesting: usize) -> Option<Parsed> {
+    ///
+    /// # Errors
+    /// Returns a syntax or limit error if the expression cannot be parsed.
+    fn call(&mut self, func: Func, nesting: usize) -> Result<Parsed, ParseError> {
         let two_part = matches!(func, Func::Log | Func::Root);
         let mut args = if self.peek() == Some(&P::LParen) {
             self.pos += 1;
             self.arguments(nesting)?
         } else if self.peek() == Some(&P::Op(BinOp::Sub)) {
-            return None;
+            return Err(ParseError::Syntax);
         } else if two_part {
             vec![self.prefix(nesting)?]
         } else {
@@ -746,18 +791,21 @@ impl Parser {
     }
 
     /// Parse arguments at the given nesting, up to the required closing `)`.
-    fn arguments(&mut self, nesting: usize) -> Option<Vec<Parsed>> {
+    ///
+    /// # Errors
+    /// Returns a syntax or limit error if the expression cannot be parsed.
+    fn arguments(&mut self, nesting: usize) -> Result<Vec<Parsed>, ParseError> {
         let mut args = Vec::new();
         if self.peek() == Some(&P::RParen) {
             self.pos += 1;
-            return Some(args);
+            return Ok(args);
         }
         loop {
             args.push(self.expr(0, nesting)?);
-            match self.next()? {
+            match self.next().ok_or(ParseError::Syntax)? {
                 P::Sep => continue,
-                P::RParen => return Some(args),
-                _ => return None,
+                P::RParen => return Ok(args),
+                _ => return Err(ParseError::Syntax),
             }
         }
     }

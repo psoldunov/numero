@@ -70,11 +70,6 @@ impl Engine {
         }
     }
 
-    /// Returns the current formatting and CSS settings.
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
     /// Replaces the formatting and CSS settings with the given configuration.
     pub fn set_config(&mut self, config: Config) {
         self.config = config;
@@ -83,11 +78,6 @@ impl Engine {
     /// Replaces the exchange rates with the supplied table.
     pub fn set_rates(&mut self, rates: Rates) {
         self.rates = rates;
-    }
-
-    /// Returns the current exchange rates.
-    pub fn rates(&self) -> &Rates {
-        &self.rates
     }
 
     /// Accept phrases in `locale` as well as English, and format units the
@@ -109,8 +99,12 @@ impl Engine {
         for unit in &self.units {
             next.add_unit(unit.clone())?;
         }
-        for function in &next.functions {
-            Arc::make_mut(&mut next.vocab).add_function(&function.id, &function.phrases);
+        for (index, function) in next.functions.iter().enumerate() {
+            Arc::make_mut(&mut next.vocab).add_function(
+                u16::try_from(index).unwrap_or(u16::MAX),
+                &function.id,
+                &function.phrases,
+            );
         }
         *self = next;
         Ok(())
@@ -189,7 +183,11 @@ impl Engine {
     /// `numi.addFunction`: callable as `id(2; 3)` or by any phrase.
     pub fn add_function(&mut self, spec: FunctionSpec, function: ScriptFunction) {
         let vocab = Arc::make_mut(&mut self.vocab);
-        vocab.add_function(&spec.id, &spec.phrases);
+        vocab.add_function(
+            u16::try_from(self.functions.len()).unwrap_or(u16::MAX),
+            &spec.id,
+            &spec.phrases,
+        );
         self.functions.push(ExtFunction {
             id: spec.id,
             phrases: spec.phrases,

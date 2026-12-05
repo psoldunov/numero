@@ -23,7 +23,8 @@ use crate::vocab::{NumFmt, PctOp, Vocab};
 use crate::{EvalContext, Rates};
 
 /// e to the 28 digits a decimal holds.
-pub const E: &str = "2.718281828459045235360287471";
+pub const E: &str =
+    "2.718281828459045235360287471352662497757247093699959574966967627724076630353547";
 
 /// Everything an expression can refer to.
 #[derive(Debug)]
@@ -104,21 +105,21 @@ pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Eval<Value> {
     valid_result(value)
 }
 
-/// Evaluate each term and add it to the running value in the supplied scope.
+/// Evaluate the terms in the supplied scope and apply their operators in order.
 ///
 /// # Errors
-/// Returns the first term or addition error.
-fn add_terms(terms: &[Expr], scope: &Scope<'_>) -> Eval<Value> {
-    let terms = if terms.first() == Some(&Expr::Prev) && scope.prev.is_none() {
+/// Returns the first term or arithmetic error.
+fn add_terms(terms: &[(BinOp, Expr)], scope: &Scope<'_>) -> Eval<Value> {
+    let terms = if scope.prev.is_none() && matches!(terms, [(_, Expr::Prev), (BinOp::Add, _), ..]) {
         &terms[1..]
     } else {
         terms
     };
-    let Some((first, rest)) = terms.split_first() else {
+    let Some(((_, first), rest)) = terms.split_first() else {
         return fail();
     };
-    rest.iter().try_fold(eval(first, scope)?, |a, b| {
-        binary(BinOp::Add, a, eval(b, scope)?, scope)
+    rest.iter().try_fold(eval(first, scope)?, |a, (op, b)| {
+        binary(*op, a, eval(b, scope)?, scope)
     })
 }
 

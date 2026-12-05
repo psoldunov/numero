@@ -194,6 +194,7 @@ impl Settings {
             grouping_separator: self.grouping_separator,
             ppi: self.ppi,
             em_px: self.em_px,
+            ..Config::default()
         }
     }
 

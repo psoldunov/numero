@@ -18,7 +18,7 @@ mod common;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use numero_engine::{Config, Engine, EvalContext, LineKind, Rates};
+use numero_engine::{Config, Engine, EvalContext, LineKind};
 
 const FIXTURE: &str = include_str!("fixtures/numi-oracle.tsv");
 
@@ -166,8 +166,6 @@ fn numero_matches_numi_on_the_oracle_corpora() {
     let plain = Engine::new(Config::default());
     let mut with_rates = Engine::new(Config::default());
     with_rates.set_rates(common::rates());
-    let no_rates = Rates::default();
-    assert_eq!(plain.rates(), &no_rates);
 
     let mut unexpected = Vec::new();
     let mut matched_allowed = Vec::new();

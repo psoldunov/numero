@@ -125,14 +125,11 @@ impl Vocab {
         }
     }
 
-    /// Register an extension function's phrases; returns its index.
-    pub fn add_function(&mut self, id: &str, phrases: &str) -> u16 {
-        let index = u16::try_from(self.functions.len()).unwrap_or(u16::MAX);
-        self.functions.push(id.to_string());
+    /// Register the function ID and aliases at its engine-owned index.
+    pub fn add_function(&mut self, index: u16, id: &str, phrases: &str) {
         for phrase in split_variants(phrases).chain(std::iter::once(id)) {
             self.insert(phrase, Meaning::Func(Func::Custom(index)));
         }
-        index
     }
 }
 

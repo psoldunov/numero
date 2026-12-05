@@ -191,8 +191,6 @@ pub struct Vocab {
     pub volume_format: String,
     pub currencies: Vec<Currency>,
     pub currency_index: HashMap<String, u16>,
-    /// Ids of extension functions; `Func::Custom(i)` is entry `i`.
-    pub functions: Vec<String>,
 }
 
 impl UnitTable for Vocab {
@@ -284,7 +282,6 @@ impl Vocab {
             volume_format: first(&tables, "volume.format").unwrap_or("%@³").to_string(),
             currencies: Vec::new(),
             currency_index: HashMap::new(),
-            functions: Vec::new(),
         };
         this.add_words(&tables, &extra);
         this.add_units(&tables);
@@ -462,6 +459,15 @@ impl Vocab {
         }
     }
 
+    /// Return the prefix's localized symbols and its accepted micro aliases.
+    fn prefix_symbols<'a>(tables: &[Table<'a>], id: &str) -> Vec<&'a str> {
+        let mut symbols = all(tables, &format!("{id}.symbol"));
+        if id == "micro" {
+            symbols.push("μ");
+        }
+        symbols
+    }
+
     /// `km`, `kilometre`, `MiB`, `mebibytes`, `ml`, `millilitres`…
     fn add_prefixed_units(&mut self, tables: &[Table<'_>]) {
         let mut generated: Vec<(String, bool, Meaning)> = Vec::new();
@@ -486,12 +492,7 @@ impl Vocab {
                     prefix: u8::try_from(p).ok(),
                     ..UnitRef::plain(index)
                 };
-                let key = format!("{}.symbol", prefix.id);
-                let mut prefix_symbols = all(tables, &key);
-                if prefix.id == "micro" {
-                    prefix_symbols.push("μ");
-                }
-                for ps in prefix_symbols {
+                for ps in Self::prefix_symbols(tables, prefix.id) {
                     for symbol in &symbols {
                         generated.push((format!("{ps}{symbol}"), true, Meaning::Unit(unit)));
                     }
@@ -563,8 +564,7 @@ impl Vocab {
                     prefix: u8::try_from(p).ok(),
                     ..UnitRef::plain(index)
                 };
-                let key = format!("{}.symbol", prefix.id);
-                let symbols = all(tables, &key);
+                let symbols = Self::prefix_symbols(tables, prefix.id);
                 for variant in &variants {
                     if variant.chars().count() == 1 {
                         for symbol in &symbols {

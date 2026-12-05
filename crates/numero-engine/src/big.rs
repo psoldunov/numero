@@ -118,7 +118,10 @@ impl Big {
     /// `u128`. `None` outside `NSDecimal`'s exponent range.
     fn from_wide(negative: bool, mut mantissa: Wide, mut exponent: i32) -> Option<Self> {
         let mut dropped = 0u64;
-        while mantissa.hi != 0 {
+        while mantissa.hi != 0 || exponent < MIN_EXPONENT {
+            if mantissa == Wide::from(0) {
+                return Some(Self::ZERO);
+            }
             (mantissa, dropped) = mantissa.div_small(10);
             exponent += 1;
         }
@@ -143,14 +146,6 @@ impl Big {
         while mantissa.is_multiple_of(10) {
             mantissa /= 10;
             exponent += 1;
-        }
-        while exponent < MIN_EXPONENT && mantissa != 0 {
-            let rest = mantissa % 10;
-            mantissa = mantissa / 10 + u128::from(rest >= 5);
-            exponent += 1;
-        }
-        if mantissa == 0 {
-            return Some(Self::ZERO);
         }
         (exponent <= MAX_EXPONENT).then_some(Self {
             negative,
@@ -210,21 +205,27 @@ impl Big {
         }
         let digits: String = format!("{int}{frac}");
         let digits = digits.trim_start_matches('0');
-        let fraction_digits = i32::try_from(frac.len()).ok()?;
-        if digits.is_empty() {
+        let exponent = i64::from(exponent) - i64::try_from(frac.len()).ok()?;
+        let digits_len = i64::try_from(digits.len()).ok()?;
+        let min_dropped = (i64::from(MIN_EXPONENT) - exponent).max(0);
+        if digits_len == 0 || min_dropped > digits_len {
             return Some(Self::ZERO);
         }
-        let mut keep = digits.len().min(DIGITS as usize + 1);
+        let max_kept = usize::try_from(digits_len - min_dropped).ok()?;
+        let mut keep = max_kept.min(DIGITS as usize + 1);
         let mantissa = loop {
+            if keep == 0 {
+                break 0;
+            }
             match digits[..keep].parse::<u128>() {
                 Ok(m) => break m,
                 Err(_) => keep -= 1,
             }
         };
-        let dropped = i32::try_from(digits.len() - keep).ok()?;
+        let dropped = i64::try_from(digits.len() - keep).ok()?;
         let round_up = digits.as_bytes().get(keep).is_some_and(|b| *b >= b'5');
         let mantissa = Wide::from(mantissa).checked_add(Wide::from(u128::from(round_up)))?;
-        let exponent = exponent.saturating_add(dropped - fraction_digits);
+        let exponent = i32::try_from(exponent + dropped).ok()?;
         if exponent > MAX_EXPONENT {
             return None;
         }
