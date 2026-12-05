@@ -7,16 +7,35 @@
 //! takes its default. A file that doesn't parse, a field of the wrong type
 //! or with an unknown value included, gives every default, and is copied to
 //! `settings.json.bad` first, so a later save can't destroy it.
+//!
+//! The number separators decide how saved calculations read, so an update
+//! must never change them. The file's `version` says which rule is in
+//! force. An install made before Numero followed the system's separators
+//! (no `version`, or a calculations list and no settings file) is version 1:
+//! its separators are `.` and `,` until the user picks others, and are
+//! always written. A fresh install is version 2: it follows the system's,
+//! and writes separators only when they differ from them.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use numero_engine::Config;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::system_locale::Separators;
 use crate::{json_file, system_locale};
 
 const FILE: &str = "numero/settings.json";
+
+/// The library's list in its state folder, which every earlier install of
+/// Numero wrote on its first start.
+const LIBRARY_LIST: &str = "library.json";
+
+/// The `version` of a settings file whose separators stay as they are.
+const KEPT_SEPARATORS: u32 = 1;
+/// The `version` of a settings file whose missing separators are the
+/// system's.
+const SYSTEM_SEPARATORS: u32 = 2;
 
 /// The text never gets smaller or larger than this, zoomed or not.
 pub(crate) const MIN_FONT_SIZE: f32 = 10.;
@@ -90,8 +109,14 @@ impl FontSize {
 #[serde(default)]
 pub(crate) struct Settings {
     pub precision: usize,
+    #[serde(skip)]
     pub decimal_separator: char,
+    #[serde(skip)]
     pub grouping_separator: Option<char>,
+    /// Whether the separators are written even when they are the system's:
+    /// the install is older than following the system's.
+    #[serde(skip)]
+    pub keeps_separators: bool,
     pub ppi: f64,
     pub em_px: f64,
     pub text_size: FontSize,
@@ -126,7 +151,7 @@ pub(crate) fn is_size(value: f64) -> bool {
 
 impl Default for Settings {
     /// The engine's default precision and units, the system's separators,
-    /// and the app's own defaults for the rest.
+    /// which are followed, and the app's own defaults for the rest.
     fn default() -> Self {
         let config = Config::default();
         let (decimal_separator, grouping_separator) = system_locale::separators();
@@ -134,6 +159,7 @@ impl Default for Settings {
             precision: config.precision,
             decimal_separator,
             grouping_separator,
+            keeps_separators: false,
             ppi: config.ppi,
             em_px: config.em_px,
             text_size: FontSize::default(),
@@ -149,11 +175,29 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Returns the settings an install older than following the system's
+    /// separators starts from: the defaults, with the engine's separators,
+    /// which are kept.
+    fn older_install() -> Self {
+        let config = Config::default();
+        Self {
+            decimal_separator: config.decimal_separator,
+            grouping_separator: config.grouping_separator,
+            keeps_separators: true,
+            ..Self::default()
+        }
+    }
+
     /// The settings with every value in range: anything out of it takes its
     /// default, and a grouping separator equal to the decimal one is
-    /// dropped, since `1.234` would read two ways.
+    /// dropped, since `1.234` would read two ways. An older install's
+    /// default decimal separator is the engine's.
     pub(crate) fn checked(self) -> Self {
-        let default = Self::default();
+        let default = if self.keeps_separators {
+            Self::older_install()
+        } else {
+            Self::default()
+        };
         let sized = |value: f64, fallback: f64| if is_size(value) { value } else { fallback };
         let decimal_separator = if matches!(self.decimal_separator, '.' | ',') {
             self.decimal_separator
@@ -168,6 +212,7 @@ impl Settings {
             precision: self.precision.min(MAX_PRECISION),
             decimal_separator,
             grouping_separator,
+            keeps_separators: self.keeps_separators,
             ppi: sized(self.ppi, default.ppi),
             em_px: sized(self.em_px, default.em_px),
             text_size: self.text_size,
@@ -213,30 +258,137 @@ fn clamp_or(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
     }
 }
 
+/// The settings as the file holds them: the rule the separators follow, the
+/// separators when they are written, and the rest.
+#[derive(Debug, Serialize, Deserialize)]
+struct Stored {
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decimal_separator: Option<char>,
+    /// `Some(None)` is a written `null`: no grouping.
+    #[serde(
+        default,
+        deserialize_with = "written",
+        skip_serializing_if = "Option::is_none"
+    )]
+    grouping_separator: Option<Option<char>>,
+    #[serde(flatten)]
+    rest: Settings,
+}
+
+impl Stored {
+    /// Returns the file form of `settings` where the system's separators are
+    /// `system`: separators that are followed and are the system's are left
+    /// out.
+    fn of(settings: &Settings, system: Separators) -> Self {
+        let chosen = (settings.decimal_separator, settings.grouping_separator);
+        let written = settings.keeps_separators || chosen != system;
+        Self {
+            version: Some(if settings.keeps_separators {
+                KEPT_SEPARATORS
+            } else {
+                SYSTEM_SEPARATORS
+            }),
+            decimal_separator: written.then_some(settings.decimal_separator),
+            grouping_separator: written.then_some(settings.grouping_separator),
+            rest: settings.clone(),
+        }
+    }
+
+    /// Returns the checked settings the file means, where the system's
+    /// separators are `system`.
+    fn settings(self, system: Separators) -> Settings {
+        let keeps_separators = self.version.unwrap_or(KEPT_SEPARATORS) < SYSTEM_SEPARATORS;
+        let (decimal_separator, grouping_separator) = if keeps_separators {
+            let older = Settings::older_install();
+            (older.decimal_separator, older.grouping_separator)
+        } else {
+            system
+        };
+        Settings {
+            decimal_separator: self.decimal_separator.unwrap_or(decimal_separator),
+            grouping_separator: self.grouping_separator.unwrap_or(grouping_separator),
+            keeps_separators,
+            ..self.rest
+        }
+        .checked()
+    }
+}
+
+/// Reads a value that is in the file, `null` included, from `deserializer`,
+/// as `Some`, so it differs from one left out.
+///
+/// # Errors
+///
+/// When the value isn't a character or `null`.
+fn written<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<char>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
 /// Where the settings are kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettingsFile {
     path: PathBuf,
+    /// The library's list, which tells an older install from a fresh one
+    /// while there is no settings file.
+    library_list: Option<PathBuf>,
 }
 
 impl SettingsFile {
     /// The settings file under the user's config directory, or `None` where
     /// the system names none.
     pub(crate) fn from_env() -> Option<Self> {
-        dirs::config_dir().map(|dir| Self::in_dir(&dir))
+        dirs::config_dir().map(|dir| Self {
+            library_list: numero_library::state_dir().map(|state| state.join(LIBRARY_LIST)),
+            ..Self::in_dir(&dir)
+        })
     }
 
-    /// The settings file inside `dir`.
+    /// The settings file inside `dir`, with the library's list kept in `dir`
+    /// too, as tests keep them.
     pub(crate) fn in_dir(dir: &Path) -> Self {
         Self {
             path: dir.join(FILE),
+            library_list: Some(dir.join(LIBRARY_LIST)),
         }
     }
 
     /// The saved settings, checked, or the defaults when there are none or
-    /// they can't be used.
+    /// they can't be used: an older install's when the library has a list.
     pub(crate) fn load(&self) -> Settings {
-        json_file::load::<Settings>(&self.path).map_or_else(Settings::default, Settings::checked)
+        self.load_where(system_locale::separators())
+    }
+
+    /// Returns what [`SettingsFile::load`] does where the system's
+    /// separators are `system`.
+    fn load_where(&self, system: Separators) -> Settings {
+        json_file::load::<Stored>(&self.path).map_or_else(
+            || {
+                if self.library_list.as_ref().is_some_and(|list| list.exists()) {
+                    Settings::older_install()
+                } else {
+                    Settings {
+                        decimal_separator: system.0,
+                        grouping_separator: system.1,
+                        ..Settings::default()
+                    }
+                }
+            },
+            |stored| stored.settings(system),
+        )
+    }
+
+    /// Writes the settings file when there is none yet, so that which rule
+    /// the separators follow is decided once, before the first start of a
+    /// fresh install gives the library a list. Call it at start, before the
+    /// library is opened. A file that can't be written is logged.
+    pub(crate) fn create_if_missing(&self) {
+        if matches!(self.path.try_exists(), Ok(false))
+            && let Err(error) = self.save(&self.load())
+        {
+            tracing::error!(%error, "couldn't create the settings file");
+        }
     }
 
     /// Writes `settings` to the file.
@@ -245,7 +397,17 @@ impl SettingsFile {
     ///
     /// When the file or its folder can't be written.
     pub(crate) fn save(&self, settings: &Settings) -> io::Result<()> {
-        json_file::save(&self.path, settings)
+        self.save_where(settings, system_locale::separators())
+    }
+
+    /// Does what [`SettingsFile::save`] does where the system's separators
+    /// are `system`.
+    ///
+    /// # Errors
+    ///
+    /// When the file or its folder can't be written.
+    fn save_where(&self, settings: &Settings, system: Separators) -> io::Result<()> {
+        json_file::save(&self.path, &Stored::of(settings, system))
     }
 }
 

@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use super::*;
 
@@ -172,4 +173,110 @@ fn zoom_moves_the_text_size_within_its_limits() {
     assert_eq!(zoomed(FontSize::Small, 4.), 17.);
     assert_eq!(zoomed(FontSize::Small, -4.), MIN_FONT_SIZE);
     assert_eq!(zoomed(FontSize::Large, MAX_ZOOM), MAX_FONT_SIZE);
+}
+
+/// The separators of a German system.
+const GERMAN: (char, Option<char>) = (',', Some('.'));
+/// The separators of a system in the United States.
+const AMERICAN: (char, Option<char>) = ('.', Some(','));
+
+/// Returns the settings file's text under `dir`.
+fn written_in(dir: &Path) -> String {
+    fs::read_to_string(dir.join(FILE)).unwrap()
+}
+
+/// Writes `json` as the settings file under `dir`.
+fn write_in(dir: &Path, json: &str) {
+    fs::create_dir_all(dir.join("numero")).unwrap();
+    fs::write(dir.join(FILE), json).unwrap();
+}
+
+/// Returns the separators of `settings`.
+fn separators(settings: &Settings) -> (char, Option<char>) {
+    (settings.decimal_separator, settings.grouping_separator)
+}
+
+#[test]
+fn a_fresh_install_follows_the_system_and_writes_no_separators() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = SettingsFile::in_dir(dir.path());
+    let fresh = file.load_where(GERMAN);
+    assert_eq!(separators(&fresh), GERMAN);
+
+    let zoomed = Settings { zoom: 2., ..fresh };
+    file.save_where(&zoomed, GERMAN).unwrap();
+
+    let json = written_in(dir.path());
+    assert!(!json.contains("separator"), "{json}");
+    assert_eq!(separators(&file.load_where(AMERICAN)), AMERICAN);
+}
+
+#[test]
+fn separators_that_differ_from_the_systems_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = SettingsFile::in_dir(dir.path());
+    let chosen = Settings {
+        decimal_separator: ',',
+        grouping_separator: None,
+        ..file.load_where(AMERICAN)
+    };
+
+    file.save_where(&chosen, AMERICAN).unwrap();
+
+    assert_eq!(separators(&file.load_where(GERMAN)), (',', None));
+}
+
+#[test]
+fn settings_from_before_keep_the_point_on_every_system() {
+    for before in [
+        r#"{"precision": 4}"#,
+        r#"{"decimal_separator": ".", "grouping_separator": ","}"#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SettingsFile::in_dir(dir.path());
+        write_in(dir.path(), before);
+
+        let upgraded = file.load_where(GERMAN);
+        assert_eq!(separators(&upgraded), AMERICAN, "{before}");
+        file.save_where(&upgraded, AMERICAN).unwrap();
+
+        assert_eq!(separators(&file.load_where(GERMAN)), AMERICAN, "{before}");
+    }
+}
+
+#[test]
+fn an_install_with_calculations_and_no_settings_keeps_the_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::library::LibraryPaths::in_dir(dir.path());
+    paths.open(None).create("1.5 + 1").unwrap();
+    let file = SettingsFile::in_dir(dir.path());
+
+    let upgraded = file.load_where(GERMAN);
+    assert_eq!(separators(&upgraded), AMERICAN);
+    file.save_where(&upgraded, GERMAN).unwrap();
+
+    assert_eq!(separators(&file.load_where(GERMAN)), AMERICAN);
+}
+
+#[test]
+fn a_fresh_install_stays_one_once_it_has_calculations() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = SettingsFile::in_dir(dir.path());
+
+    file.create_if_missing();
+    let paths = crate::library::LibraryPaths::in_dir(dir.path());
+    paths.open(None).create("1,5 + 1").unwrap();
+
+    assert!(!file.load().keeps_separators);
+}
+
+#[test]
+fn creating_the_settings_file_leaves_one_that_is_there_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = SettingsFile::in_dir(dir.path());
+    write_in(dir.path(), "{ nope");
+
+    file.create_if_missing();
+
+    assert_eq!(written_in(dir.path()), "{ nope");
 }
