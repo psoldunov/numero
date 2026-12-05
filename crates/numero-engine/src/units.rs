@@ -371,6 +371,7 @@ pub trait UnitTable {
 
     /// Convert `value` from one unit to another of the same dimension
     /// using the document's CSS settings. Invalid ratios give no result.
+    /// Offset-free units can cancel their scales if the base value overflows.
     fn convert(&self, value: Num, from: UnitRef, to: UnitRef, env: UnitEnv) -> Option<Num> {
         let from_ratio = self.ratio(from, env);
         let to_ratio = self.ratio(to, env);
@@ -380,8 +381,13 @@ pub trait UnitTable {
         if from == to {
             return Some(value);
         }
-        let base = value.add(self.unit_def(from).offset).mul(from_ratio);
-        Some(base.div(to_ratio)?.sub(self.unit_def(to).offset))
+        let from_offset = self.unit_def(from).offset;
+        let to_offset = self.unit_def(to).offset;
+        let base = value.add(from_offset).mul(from_ratio);
+        if !base.is_finite() && from_offset.is_zero() && to_offset.is_zero() {
+            return Some(value.mul(from_ratio.div(to_ratio)?));
+        }
+        Some(base.div(to_ratio)?.sub(to_offset))
     }
 }
 

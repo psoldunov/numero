@@ -166,19 +166,11 @@ impl Lexer<'_> {
         prev_char.is_none_or(|p| !is_word_char(p) || p.is_ascii_digit())
     }
 
-    /// Whether the text begins with a digit or a locale-specific fractional literal.
-    fn starts_number(&self, text: &str) -> bool {
-        text.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            || text
-                .strip_prefix(self.style.decimal)
-                .is_some_and(|digits| digits.as_bytes().first().is_some_and(u8::is_ascii_digit))
-    }
-
     /// Consume a clock time or numeric literal, retaining out-of-range literals
     /// as invalid numbers, and return whether the cursor advanced.
     fn number(&mut self) -> bool {
         let rest = self.rest();
-        if !self.starts_number(rest) {
+        if !starts_number(rest, self.style.decimal) {
             return false;
         }
         if let Some((tok, len)) = clock_time(rest) {
@@ -243,7 +235,7 @@ impl Lexer<'_> {
     /// number, returning whether it was recognized.
     fn times_x(&mut self) -> bool {
         let after = self.rest().get(1..).unwrap_or("");
-        let glued = self.starts_number(after);
+        let glued = starts_number(after, self.style.decimal);
         let after_value = match self.prev() {
             Some(Tok::Num(..) | Tok::RParen) => true,
             Some(Tok::Phrase(ms)) => ms
@@ -256,7 +248,7 @@ impl Lexer<'_> {
         }
         let next = after.trim_start();
         let alone = !after.chars().next().is_some_and(is_word_char);
-        if (glued || alone) && (self.starts_number(next) || next.starts_with('(')) {
+        if (glued || alone) && (starts_number(next, self.style.decimal) || next.starts_with('(')) {
             self.push(Tok::Sym(Sym::Times), self.i + 1);
             return true;
         }
@@ -461,6 +453,14 @@ pub(crate) fn symbol(rest: &str) -> Option<(Tok, usize)> {
         _ => return None,
     };
     Some((tok, c.len_utf8()))
+}
+
+/// Whether text starts with an ASCII digit or with the given decimal separator followed by a digit.
+pub(crate) fn starts_number(text: &str, decimal: char) -> bool {
+    text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || text
+            .strip_prefix(decimal)
+            .is_some_and(|digits| digits.as_bytes().first().is_some_and(u8::is_ascii_digit))
 }
 
 /// Return the clock time starting the remaining text and its byte length, if valid.

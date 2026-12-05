@@ -359,7 +359,7 @@ available and uses built-in defaults otherwise. Phrase lookup uses
   - a result is added (so the bottom line's unit wins, and `today` plus `5` is `today` plus 5 seconds);
   - a line with nothing to calculate (blank, comment, header, unparsable text such as `sqrt of 16`) is skipped;
   - a failed calculation (`5 m in kg`, `1 / 0`, an empty `sum`) or a result the total cannot add (`1 m` then `1 kg`) empties the total for the rest of the document;
-  - a line Numi gives an empty value (a function called with the wrong arguments such as `log 100`, or `5 m in foo`) starts the total over: `5`, `log 100`, `3` → `3`.
+  - a line Numi gives an empty value (a function called with the wrong arguments such as `log 100`, or `5 m in foo`) resets a running total: `5`, `log 100`, `3` → `3`.
 - Headers: a line matching `\s*#.*` is a header, styled, with no result [obs]. It ends a `sum` block because it produces an empty value [inf].
 - Labels: in `Label: 5` the `Label:` part is ignored and the result is 5 [obs regex].
 - Comments: `//` to end of line, and `"quoted text"` anywhere in a line [obs]. A comment-only line has no result.

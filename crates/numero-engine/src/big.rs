@@ -66,8 +66,8 @@ impl Wide {
         (Self { hi, lo }, u64::try_from(rem).unwrap_or(0))
     }
 
-    /// Return the integer quotient of this dividend divided by a non-zero `u128`.
-    fn div_wide(self, divisor: u128) -> Self {
+    /// Return the quotient and remainder of this dividend divided by a non-zero `u128`.
+    fn div_wide(self, divisor: u128) -> (Self, u128) {
         let mut quotient = Self { hi: 0, lo: 0 };
         let mut rem = 0u128;
         for bit in (0..256u32).rev() {
@@ -83,7 +83,7 @@ impl Wide {
                 }
             }
         }
-        quotient
+        (quotient, rem)
     }
 
     /// Add both wide integers, returning none when their sum does not fit.
@@ -115,9 +115,15 @@ impl Wide {
 
 impl Big {
     /// `±mantissa × 10^exponent` from a wide mantissa, rounded to fit a
-    /// `u128`. `None` outside `NSDecimal`'s exponent range.
-    fn from_wide(negative: bool, mut mantissa: Wide, mut exponent: i32) -> Option<Self> {
-        let mut dropped = 0u64;
+    /// `u128`. If no digits are dropped, use the supplied rounding decision.
+    /// Returns none outside `NSDecimal`'s exponent range.
+    fn from_wide(
+        negative: bool,
+        mut mantissa: Wide,
+        mut exponent: i32,
+        round_up: bool,
+    ) -> Option<Self> {
+        let mut dropped = if round_up { 5 } else { 0 };
         while mantissa.hi != 0 || exponent < MIN_EXPONENT {
             if mantissa == Wide::from(0) {
                 return Some(Self::ZERO);
@@ -167,7 +173,7 @@ impl Big {
 
     /// `±mantissa × 10^exponent`.
     pub fn new(negative: bool, mantissa: u128, exponent: i32) -> Option<Self> {
-        Self::from_wide(negative, Wide::from(mantissa), exponent)
+        Self::from_wide(negative, Wide::from(mantissa), exponent, false)
     }
 
     /// Widen the given small decimal without rounding.
@@ -231,7 +237,7 @@ impl Big {
         let round_up = digits.as_bytes().get(keep).is_some_and(|b| *b >= b'5');
         let mantissa = Wide::from(mantissa).checked_add(Wide::from(u128::from(round_up)))?;
         let exponent = i32::try_from(exponent + dropped).ok()?;
-        Self::from_wide(negative, mantissa, exponent)
+        Self::from_wide(negative, mantissa, exponent, false)
     }
 
     /// Round this decimal to its nearest binary floating-point value.
@@ -314,7 +320,7 @@ impl Big {
             _ if a_m >= b_m => (a.negative, a_m.sub(b_m)),
             _ => (b.negative, b_m.sub(a_m)),
         };
-        Self::from_wide(negative, mantissa, a_e)
+        Self::from_wide(negative, mantissa, a_e, false)
     }
 
     /// Subtract the other decimal with wide alignment before rounding.
@@ -330,6 +336,7 @@ impl Big {
             self.negative != other.negative,
             Wide::product(self.mantissa, other.mantissa),
             self.exponent + other.exponent,
+            false,
         )
     }
 
@@ -349,11 +356,12 @@ impl Big {
             dividend *= 10;
             shift += 1;
         }
-        let quotient = Wide::product(dividend, LIMIT).div_wide(other.mantissa);
+        let (quotient, remainder) = Wide::product(dividend, LIMIT).div_wide(other.mantissa);
         Self::from_wide(
             self.negative != other.negative,
             quotient,
             self.exponent - shift - other.exponent - i32::try_from(DIGITS).unwrap_or(0),
+            remainder >= other.mantissa.div_ceil(2),
         )
     }
 
@@ -428,10 +436,7 @@ impl Big {
         }
         let places = i32::try_from(self.mantissa.ilog10()).unwrap_or(0);
         (
-            Self {
-                exponent: -places,
-                ..self
-            },
+            Self::normal(self.negative, self.mantissa, -places).unwrap_or(self),
             self.exponent + places,
         )
     }

@@ -1010,3 +1010,90 @@ fn rounding_a_float_beyond_its_precision_keeps_it_finite() {
         ("round(1.49 / 1e308; 309) * 1e308", "1.5E0"),
     ]);
 }
+
+/// Checks case-sensitive unit symbols inside folded area and volume phrases.
+#[test]
+fn powered_unit_templates_preserve_symbol_case() {
+    check(&[
+        ("1 sq mm in mm²", "1 mm²"),
+        ("1 SQ mm in mm²", "1 mm²"),
+        ("1 Sq   Mm in km²", "1,000,000 km²"),
+        ("1 CUBIC mm in mm³", "1 mm³"),
+    ]);
+}
+
+/// Checks that Russian and English prefix names work in the Russian vocabulary.
+#[test]
+fn localized_prefix_names_apply_to_plain_and_powered_units() {
+    let mut engine = engine();
+    engine.set_locale("ru").expect("Russian vocabulary");
+    common::check_with(
+        &engine,
+        &[
+            ("1 километр in m", "1,000 м"),
+            ("1 square километр in m²", "1,000,000 м²"),
+            ("1 kilometer in m", "1,000 м"),
+        ],
+    );
+}
+
+/// Checks that an overflowing amount with a currency or unit breaks the total.
+#[test]
+fn overflowing_quantities_with_units_break_the_total() {
+    let engine = engine();
+    for line in [
+        "$1e309 for rent",
+        "1e309 USD for rent",
+        "1e309 m for cable",
+        "m 1e309 for cable",
+    ] {
+        let evaluation = engine.evaluate_document(&format!("100\n{line}\n7"), &ctx());
+        assert_eq!(evaluation.lines[1].kind, LineKind::Error, "{line}");
+        assert_eq!(evaluation.grand_total, None, "{line}");
+    }
+}
+
+/// Checks that empty function results cannot recover a failed grand total.
+#[test]
+fn a_wrong_arity_call_cannot_reset_a_broken_total() {
+    let result = engine().evaluate_document("1 / 0\nlog 100\n3", &ctx());
+    assert_eq!(result.grand_total, None);
+}
+
+/// Checks that clocks keep their colons and numeric labels still parse.
+#[test]
+fn only_valid_clock_colons_escape_label_parsing() {
+    check(&[
+        ("2026:5", "5"),
+        ("12:60", "60"),
+        ("GMT+3: 7", "7"),
+        ("GMT+03:30: 7", "7"),
+        ("Meet: 14:30:15", "2:30 PM"),
+        ("At 14:30: price 5", "5"),
+    ]);
+}
+
+/// Checks that conversion succeeds when only the intermediate base value overflows.
+#[test]
+fn conversion_can_cancel_unit_scales_before_overflow() {
+    check(&[("1e308 GB in TB", "1E305 TB")]);
+}
+
+/// Checks that equivalent fractions round to the same wide decimal.
+#[test]
+fn wide_division_rounds_a_quotient_that_already_fits() {
+    check(&[(
+        "(200000000000000000000000000000000000002 / 300000000000000000000000000000000000003 - 2 / 3) * 1e38 in dec",
+        "0",
+    )]);
+}
+
+/// Checks scientific display of decimals at the exponent limit.
+#[test]
+fn scientific_output_strips_zeros_stored_at_the_exponent_limit() {
+    check(&[
+        ("1e128", "1E128"),
+        ("-1e129", "-1E129"),
+        ("12e128", "1.2E129"),
+    ]);
+}
