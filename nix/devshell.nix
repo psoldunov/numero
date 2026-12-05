@@ -15,12 +15,7 @@
   pkg-config,
   fontconfig,
   freetype,
-  libglvnd,
-  libx11,
-  libxcb,
-  libxkbcommon,
-  vulkan-loader,
-  wayland,
+  gpuiRuntimeLibraries,
 }:
 
 let
@@ -28,17 +23,6 @@ let
     cargo-nextest
     just
     nixfmt
-  ];
-
-  # GPUI opens these with dlopen at runtime, so they also have to be on the
-  # library path.
-  gpuiRuntimeLibraries = [
-    libglvnd
-    libx11
-    libxcb
-    libxkbcommon
-    vulkan-loader
-    wayland
   ];
 
   linux = mkShell {
@@ -61,13 +45,13 @@ let
     shellHook = ''
       export PATH="${rustToolchain}/bin:$PATH"
       case "''${DEVELOPER_DIR:-}" in
-        "" | /nix/store/*) DEVELOPER_DIR="$(/usr/bin/xcode-select -p 2>/dev/null || true)" ;;
+        "" | /nix/store | /nix/store/*) DEVELOPER_DIR="$(env -u DEVELOPER_DIR /usr/bin/xcode-select -p 2>/dev/null || true)" ;;
       esac
-      case "$DEVELOPER_DIR" in
-        *.app/Contents/Developer) ;;
-        *) DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ;;
-      esac
-      export DEVELOPER_DIR
+      if [ -d "$DEVELOPER_DIR" ]; then
+        export DEVELOPER_DIR
+      else
+        unset DEVELOPER_DIR
+      fi
       unset SDKROOT MACOSX_DEPLOYMENT_TARGET
     '';
   };

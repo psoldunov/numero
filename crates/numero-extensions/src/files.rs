@@ -1,7 +1,7 @@
 //! The extensions folder on disk: the seed `Default.js` and the sorted,
 //! recursive list of `*.js` files to run.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// The file seeded into an empty extensions folder.
@@ -34,14 +34,19 @@ pub const DEFAULT_SOURCE: &str = r#"// Numero extensions
 // log("anything") writes a line to the extensions log.
 "#;
 
-/// Create `dir` if needed and write `Default.js` when it is missing.
+/// Creates `dir` if needed and seeds `Default.js` when no entry exists at that path.
+///
+/// # Errors
+///
+/// Returns filesystem errors from creating the folder or creating and writing the script.
 pub fn seed(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let default = dir.join(DEFAULT_FILE);
-    if !default.exists() {
-        std::fs::write(default, DEFAULT_SOURCE)?;
+    match std::fs::File::create_new(default) {
+        Ok(mut file) => file.write_all(DEFAULT_SOURCE.as_bytes()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 
 /// A script to run: its path relative to the folder (with `/`) and where
@@ -62,6 +67,8 @@ pub fn scripts(dir: &Path) -> (Vec<ScriptFile>, Vec<String>) {
     (found, errors)
 }
 
+/// Adds scripts under `dir` to `found`, naming them relative to `root`, and
+/// appends directory-read failures to `errors`. Follows file links but skips directory links.
 fn walk(root: &Path, dir: &Path, found: &mut Vec<ScriptFile>, errors: &mut Vec<String>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -72,8 +79,6 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<ScriptFile>, errors: &mut Vec<S
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        // `file_type` does not follow symlinks, so a linked folder cannot
-        // loop; a linked file still counts.
         let Ok(kind) = entry.file_type() else {
             continue;
         };
@@ -88,10 +93,12 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<ScriptFile>, errors: &mut Vec<S
     }
 }
 
+/// Returns whether `path` has the JavaScript file extension.
 fn is_script(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "js")
 }
 
+/// Returns the slash-separated display name of `path` relative to `root`, when possible.
 fn relative_name(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
     relative

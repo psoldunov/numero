@@ -91,6 +91,7 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// Returns whether there are no additions, removals or modifications.
     pub fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty() && self.modified.is_empty()
     }

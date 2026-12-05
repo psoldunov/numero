@@ -7,9 +7,16 @@
 use numero_engine::{FunctionSpec, ScriptValue, UnitSpec};
 use rquickjs::{Ctx, Object, Value};
 
+/// Extension phrases are aliases. Bound the work needed to read a script array.
+const MAX_PHRASES: usize = 4096;
+
 const DATE: &str = "date";
 
-/// A JavaScript value (number or value dict) as a [`ScriptValue`].
+/// Converts a JavaScript number or value dictionary to a [`ScriptValue`].
+///
+/// # Errors
+///
+/// Rejects unsupported values and invalid dictionary fields.
 pub fn script_value(value: &Value<'_>) -> Result<ScriptValue, String> {
     if let Some(number) = value.as_number() {
         return Ok(number.into());
@@ -17,10 +24,16 @@ pub fn script_value(value: &Value<'_>) -> Result<ScriptValue, String> {
     let Some(dict) = value.as_object() else {
         return Err("expected a number or a value dictionary".into());
     };
-    let number = number_field(dict, "double")?
-        .or(number_field(dict, "decimal")?)
-        .ok_or("value dictionary has no \"double\" or \"decimal\"")?;
-    let unit_id = match string_field(dict, "unitId")?.or(string_field(dict, "unit")?) {
+    let number = match number_field(dict, "double")? {
+        Some(number) => number,
+        None => number_field(dict, "decimal")?
+            .ok_or("value dictionary has no \"double\" or \"decimal\"")?,
+    };
+    let unit = match string_field(dict, "unitId")? {
+        Some(id) => Some(id),
+        None => string_field(dict, "unit")?,
+    };
+    let unit_id = match unit {
         Some(id) => Some(id),
         None if string_field(dict, "type")?.as_deref() == Some(DATE) => Some(DATE.into()),
         None => None,
@@ -31,7 +44,11 @@ pub fn script_value(value: &Value<'_>) -> Result<ScriptValue, String> {
     })
 }
 
-/// A [`ScriptValue`] as the dict an extension function receives.
+/// Builds the dictionary for `value` in the JavaScript context `ctx`.
+///
+/// # Errors
+///
+/// Propagates JavaScript object construction and property-write errors.
 pub fn value_dict<'js>(ctx: &Ctx<'js>, value: &ScriptValue) -> rquickjs::Result<Object<'js>> {
     let dict = Object::new(ctx.clone())?;
     dict.set("double", value.number)?;
@@ -49,7 +66,11 @@ pub fn value_dict<'js>(ctx: &Ctx<'js>, value: &ScriptValue) -> rquickjs::Result<
     Ok(dict)
 }
 
-/// `numi.addUnit`'s dictionary.
+/// Converts the unit dictionary `dict` to an engine unit specification.
+///
+/// # Errors
+///
+/// Rejects missing required fields or invalid field values.
 pub fn unit_spec(dict: &Object<'_>) -> Result<UnitSpec, String> {
     let id = required_string(dict, "id")?;
     Ok(UnitSpec {
@@ -62,7 +83,11 @@ pub fn unit_spec(dict: &Object<'_>) -> Result<UnitSpec, String> {
     })
 }
 
-/// `numi.addFunction`'s dictionary.
+/// Converts the function dictionary `dict` to an engine function specification.
+///
+/// # Errors
+///
+/// Rejects an invalid or missing ID or invalid phrases.
 pub fn function_spec(dict: &Object<'_>) -> Result<FunctionSpec, String> {
     let id = required_string(dict, "id")?;
     Ok(FunctionSpec {
@@ -71,13 +96,23 @@ pub fn function_spec(dict: &Object<'_>) -> Result<FunctionSpec, String> {
     })
 }
 
-/// `phrases` as Numi's comma-separated string; an array of strings is
-/// joined into one.
+/// Returns aliases from `dict` as a comma-separated string, if provided.
+///
+/// # Errors
+///
+/// Rejects invalid values and arrays longer than the alias limit.
 fn phrases(dict: &Object<'_>) -> Result<Option<String>, String> {
     let value: Value<'_> = dict.get("phrases").map_err(|e| e.to_string())?;
     if let Some(array) = value.as_array() {
-        let parts = array
-            .iter::<String>()
+        let count = array
+            .as_object()
+            .get::<_, f64>("length")
+            .map_err(|e| e.to_string())?;
+        if !(0.0..=MAX_PHRASES as f64).contains(&count) || count.fract() != 0.0 {
+            return Err(format!("expected at most {MAX_PHRASES} phrases"));
+        }
+        let parts = (0..count as usize)
+            .map(|index| array.get::<String>(index))
             .collect::<rquickjs::Result<Vec<_>>>()
             .map_err(|_| "\"phrases\" must be a string")?;
         return Ok(Some(parts.join(", ")));
@@ -85,12 +120,23 @@ fn phrases(dict: &Object<'_>) -> Result<Option<String>, String> {
     string_field(dict, "phrases")
 }
 
+/// Reads `key` from `dict` and returns a nonblank string.
+///
+/// # Errors
+///
+/// Rejects missing, blank or non-string values and failed property reads.
 fn required_string(dict: &Object<'_>, key: &str) -> Result<String, String> {
     string_field(dict, key)?
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| format!("missing \"{key}\""))
 }
 
+/// Reads `key` from `dict` as a string, retaining blank values.
+/// Missing and null values return `None`.
+///
+/// # Errors
+///
+/// Rejects non-string values and failed property reads.
 fn string_field(dict: &Object<'_>, key: &str) -> Result<Option<String>, String> {
     let value: Value<'_> = dict.get(key).map_err(|e| e.to_string())?;
     if value.is_undefined() || value.is_null() {
@@ -102,8 +148,12 @@ fn string_field(dict: &Object<'_>, key: &str) -> Result<Option<String>, String> 
     }
 }
 
-/// A number field; numeric strings count too, since Numi's `decimal`
-/// may be one.
+/// Reads `key` from `dict` as a number, including numeric strings.
+/// Missing and null fields return `None`.
+///
+/// # Errors
+///
+/// Rejects invalid numbers and failed property reads.
 fn number_field(dict: &Object<'_>, key: &str) -> Result<Option<f64>, String> {
     let value: Value<'_> = dict.get(key).map_err(|e| e.to_string())?;
     if value.is_undefined() || value.is_null() {

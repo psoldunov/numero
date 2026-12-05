@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::Error;
 
 /// CoinGecko id → ticker, the top coins by market cap.
-pub const CRYPTO_COINS: &[(&str, &str)] = &[
+pub(super) const CRYPTO_COINS: &[(&str, &str)] = &[
     ("bitcoin", "BTC"),
     ("ethereum", "ETH"),
     ("tether", "USDT"),
@@ -34,26 +34,24 @@ pub const CRYPTO_COINS: &[(&str, &str)] = &[
     ("ethereum-classic", "ETC"),
 ];
 
-/// Fiat rates as parsed from the API, before merging.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Fiat {
-    pub per_usd: HashMap<String, f64>,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
 #[derive(Deserialize)]
 struct FiatResponse {
     result: Option<String>,
-    time_last_update_unix: Option<i64>,
+    base_code: Option<String>,
     rates: Option<HashMap<String, f64>>,
 }
 
-fn usable(rate: f64) -> bool {
+/// Returns whether `rate` is finite and positive.
+pub(super) fn usable(rate: f64) -> bool {
     rate.is_finite() && rate > 0.0
 }
 
-/// Parse an open.er-api.com `latest/USD` response.
-pub fn parse_fiat(body: &str) -> Result<Fiat, Error> {
+/// Parses USD-based fiat quotes from the provider response `body`.
+///
+/// # Errors
+///
+/// Rejects failed or malformed responses, non-USD bases and absent or unusable rates.
+pub(super) fn parse_fiat(body: &str) -> Result<HashMap<String, f64>, Error> {
     let response: FiatResponse =
         serde_json::from_str(body).map_err(|e| Error::Parse(e.to_string()))?;
     if response.result.as_deref() != Some("success") {
@@ -61,6 +59,9 @@ pub fn parse_fiat(body: &str) -> Result<Fiat, Error> {
             "result was {:?}, expected \"success\"",
             response.result
         )));
+    }
+    if response.base_code.as_deref() != Some("USD") {
+        return Err(Error::Parse("expected a USD base".into()));
     }
     let rates = response
         .rates
@@ -73,18 +74,11 @@ pub fn parse_fiat(body: &str) -> Result<Fiat, Error> {
     if per_usd.is_empty() {
         return Err(Error::Parse("no usable rates".into()));
     }
-    let updated_at = response
-        .time_last_update_unix
-        .and_then(|secs| DateTime::from_timestamp(secs, 0));
-    Ok(Fiat {
-        per_usd,
-        updated_at,
-    })
+    Ok(per_usd)
 }
 
-/// Parse a CoinGecko simple-price response into ticker → units per USD.
-/// Malformed input, missing coins and non-positive prices are skipped.
-pub fn parse_crypto(body: &str) -> HashMap<String, f64> {
+/// Parses CoinGecko's `body` into ticker → units per USD, skipping unusable quotes.
+pub(super) fn parse_crypto(body: &str) -> HashMap<String, f64> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return HashMap::new();
     };
@@ -92,13 +86,15 @@ pub fn parse_crypto(body: &str) -> HashMap<String, f64> {
         .iter()
         .filter_map(|(id, ticker)| {
             let price = value.get(*id)?.get("usd")?.as_f64()?;
-            usable(price).then(|| ((*ticker).to_owned(), 1.0 / price))
+            let rate = price.recip();
+            usable(rate).then(|| ((*ticker).to_owned(), rate))
         })
         .collect()
 }
 
-/// Fiat first, crypto on top, and `USD` is always exactly 1.
-pub fn merge(
+/// Combines `fiat` and `crypto` with the supplied fetch time. Crypto takes
+/// precedence and USD is always 1.
+pub(super) fn merge(
     fiat: HashMap<String, f64>,
     crypto: HashMap<String, f64>,
     fetched_at: Option<DateTime<Utc>>,
@@ -113,7 +109,7 @@ pub fn merge(
 }
 
 /// The CoinGecko ids joined for the `ids=` query parameter.
-pub fn crypto_ids() -> String {
+pub(super) fn crypto_ids() -> String {
     CRYPTO_COINS
         .iter()
         .map(|(id, _)| *id)

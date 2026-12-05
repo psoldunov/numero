@@ -12,13 +12,20 @@ use crate::naming::{self, Taken};
 impl Library {
     /// Adds a calculation holding `text`, named after its first line, at the
     /// top, and makes it the open one.
+    ///
+    /// # Errors
+    /// Returns an error if no name is available or the calculation cannot be written.
     pub fn create(&mut self, text: &str) -> io::Result<CalculationId> {
-        let taken = self.taken();
-        let id = naming::unique(&naming::stem_for(text), &taken, naming::numbered)?;
-        self.write(&id, text)?;
+        let (id, stamp) = files::create(
+            &self.folder,
+            &naming::stem_for(text),
+            text,
+            &mut self.taken(),
+            naming::numbered,
+        )?;
+        self.remember(&id, text.to_owned(), stamp);
         self.order.insert(0, id.clone());
-        self.last_open = Some(id.clone());
-        self.persist();
+        self.set_last_open(&id);
         Ok(id)
     }
 
@@ -26,41 +33,75 @@ impl Library {
     /// since the library last read or wrote it: then the file is left alone
     /// and `text` goes to a conflict copy, `<name> (conflict).txt` (then
     /// `(conflict 2)`, `(conflict 3)`…), listed right above it and made
-    /// the open one. A file gone from disk is written back.
+    /// the open one. Uses a conflict copy on filesystems without atomic
+    /// exchange. A file gone from disk is written back. If the file
+    /// changes between the read and exchange, the displaced file is preserved
+    /// separately and the editor keeps the original name.
+    ///
+    /// # Errors
+    /// Returns an error if the calculation cannot be read, staged or saved.
     pub fn save(&mut self, id: &CalculationId, text: &str) -> io::Result<Saved> {
-        let on_disk = match files::read(&self.folder, id) {
-            Ok(on_disk) => Some(on_disk),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        let path = self.folder.join(id.as_str());
+        let result = match files::read(&path) {
+            Ok((on_disk, stamp)) if on_disk == text => Ok((stamp, None)),
+            Ok((on_disk, _)) if self.known.get(id).is_some_and(|known| *known != on_disk) => {
+                return self.save_conflict(id, text);
+            }
+            Ok((on_disk, _)) => match files::replace(&self.folder, id, text, &on_disk) {
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                    return self.save_conflict(id, text);
+                }
+                result => result,
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                files::write_new(&self.folder, id, text).map(|stamp| (stamp, None))
+            }
             Err(error) => return Err(error),
         };
-        match on_disk {
-            Some(on_disk) if on_disk == text => {
-                self.remember(id, on_disk);
-                Ok(Saved::Written)
+        let (stamp, recovery) = match result {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return self.save_conflict(id, text);
             }
-            Some(on_disk) if self.known.get(id).is_some_and(|known| *known != on_disk) => {
-                self.save_conflict(id, text)
-            }
-            Some(_) => {
-                self.write(id, text)?;
-                Ok(Saved::Written)
-            }
-            None => {
-                self.write(id, text)?;
-                if !self.order.contains(id) {
-                    self.order.insert(0, id.clone());
-                    self.persist();
+            result => result?,
+        };
+        if let Some(recovery) = recovery {
+            self.keep_displaced(id, &recovery);
+        }
+        self.remember(id, text.to_owned(), stamp);
+        if !self.order.contains(id) {
+            self.order.insert(0, id.clone());
+            self.persist();
+        }
+        Ok(Saved::Written)
+    }
+
+    /// Gives the file at the recovery path, displaced during a save of the
+    /// given ID, a numbered conflict name. Keeps the recovery path on failure.
+    fn keep_displaced(&self, id: &CalculationId, recovery: &std::path::Path) {
+        let result = naming::install(id.stem(), &mut self.taken(), naming::conflict, |copy| {
+            files::move_file(recovery, &self.folder.join(copy.as_str()))
+        });
+        match result {
+            Ok((copy, ())) => {
+                tracing::warn!(%id, %copy, "saved a file displaced during a calculation save");
+                if let Some(parent) = recovery.parent() {
+                    files::remove_staging_directory(parent);
                 }
-                Ok(Saved::Written)
+            }
+            Err(error) => {
+                tracing::error!(%error, %id, path = %recovery.display(), "kept the displaced file in its recovery folder")
             }
         }
     }
 
     /// The calculation's text on disk, which becomes what the library knows
     /// of it: a change [`Library::rescan`] reported is accepted.
+    ///
+    /// # Errors
+    /// Returns an error when the calculation is missing or cannot be read as UTF-8.
     pub fn load(&mut self, id: &CalculationId) -> io::Result<String> {
-        let text = files::read(&self.folder, id)?;
-        self.remember(id, text.clone());
+        let (text, stamp) = files::read(&self.folder.join(id.as_str()))?;
+        self.remember(id, text.clone(), stamp);
         if !self.order.contains(id) {
             self.order.insert(0, id.clone());
             self.persist();
@@ -69,6 +110,9 @@ impl Library {
     }
 
     /// Removes the calculation's file and its place in the list.
+    ///
+    /// # Errors
+    /// Returns an error when an existing file cannot be removed.
     pub fn delete(&mut self, id: &CalculationId) -> io::Result<()> {
         match fs::remove_file(self.folder.join(id.as_str())) {
             Ok(()) => {}
@@ -84,22 +128,25 @@ impl Library {
         Ok(())
     }
 
+    /// Writes the given text beside the calculation, makes the copy current
+    /// and returns its ID.
+    ///
+    /// # Errors
+    /// Returns an error if the conflict copy cannot be written.
     fn save_conflict(&mut self, id: &CalculationId, text: &str) -> io::Result<Saved> {
-        let taken = self.taken();
-        let copy = naming::unique(id.stem(), &taken, naming::conflict)?;
-        self.write(&copy, text)?;
-        tracing::warn!(%id, %copy, "the calculation changed on disk; saved a conflict copy");
+        let (copy, stamp) = files::create(
+            &self.folder,
+            id.stem(),
+            text,
+            &mut self.taken(),
+            naming::conflict,
+        )?;
+        self.remember(&copy, text.to_owned(), stamp);
+        tracing::warn!(%id, %copy, "saved a calculation conflict copy");
         let position = self.order.iter().position(|kept| kept == id).unwrap_or(0);
         self.order.insert(position, copy.clone());
-        self.last_open = Some(copy.clone());
-        self.persist();
+        self.set_last_open(&copy);
         Ok(Saved::Conflict { copy })
-    }
-
-    fn write(&mut self, id: &CalculationId, text: &str) -> io::Result<()> {
-        files::write_atomic(&self.folder, id, text)?;
-        self.remember(id, text.to_owned());
-        Ok(())
     }
 
     /// Every name in the folder and in the list.

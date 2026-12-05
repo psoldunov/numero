@@ -20,17 +20,17 @@ pub(crate) const MAX_NAME_BYTES: usize = 255;
 pub struct CalculationId(String);
 
 impl CalculationId {
+    /// Returns the exact filename, including its extension.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The name without its `.txt`.
+    /// Returns the name without its ASCII `.txt` suffix. Its length is a UTF-8 character boundary.
     pub fn stem(&self) -> &str {
-        // Valid ids end with the ASCII `.txt`, so this is a char boundary.
         &self.0[..self.0.len() - EXTENSION.len()]
     }
 
-    /// The name as a case-insensitive file system compares it.
+    /// Returns the lowercase name used to avoid case collisions.
     pub(crate) fn folded(&self) -> String {
         fold(&self.0)
     }
@@ -48,8 +48,7 @@ impl CalculationId {
     }
 }
 
-/// `name` as a case-insensitive file system (macOS's, by default) compares
-/// it.
+/// Lowercases the name for collision checks.
 pub(crate) fn fold(name: &str) -> String {
     name.to_lowercase()
 }
@@ -57,6 +56,10 @@ pub(crate) fn fold(name: &str) -> String {
 impl TryFrom<String> for CalculationId {
     type Error = String;
 
+    /// Validates the owned filename and returns its calculation ID.
+    ///
+    /// # Errors
+    /// Returns an error if the filename is invalid.
     fn try_from(value: String) -> Result<Self, Self::Error> {
         if Self::is_valid(&value) {
             Ok(Self(value))
@@ -69,12 +72,17 @@ impl TryFrom<String> for CalculationId {
 impl TryFrom<&str> for CalculationId {
     type Error = String;
 
+    /// Validates the borrowed filename and returns an owned calculation ID.
+    ///
+    /// # Errors
+    /// Returns an error if the filename is invalid.
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         Self::try_from(value.to_owned())
     }
 }
 
 impl fmt::Display for CalculationId {
+    /// Writes the exact filename to the formatter.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }

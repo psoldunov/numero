@@ -33,6 +33,7 @@
           )
         );
       toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+      runtimeLibrariesFor = pkgs: pkgs.callPackage ./nix/gpui-runtime-libraries.nix { };
     in
     {
       # The macOS app is built with cargo on a Mac (`just bundle`), not here.
@@ -46,7 +47,10 @@
           };
         in
         nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux rec {
-          numero = pkgs.callPackage ./nix/package.nix { inherit rustPlatform; };
+          numero = pkgs.callPackage ./nix/package.nix {
+            inherit rustPlatform;
+            gpuiRuntimeLibraries = runtimeLibrariesFor pkgs;
+          };
           default = numero;
         }
       );
@@ -54,6 +58,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.callPackage ./nix/devshell.nix {
           rustToolchain = toolchainFor pkgs;
+          gpuiRuntimeLibraries = runtimeLibrariesFor pkgs;
         };
       });
 

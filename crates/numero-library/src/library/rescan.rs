@@ -6,31 +6,39 @@ use crate::files;
 use crate::id::CalculationId;
 
 impl Library {
-    /// Looks at the folder again. New files go on top of the list and gone
-    /// ones leave it; a file whose text differs from what the library last
-    /// read or wrote is reported as modified, once per new text, but stays
-    /// unaccepted until [`Library::load`]. The library's own writes are
-    /// never reported.
+    /// Reports additions, removals and changed text in the folder. A failed
+    /// listing leaves the previous list and all baselines intact. External
+    /// text is reported once until it changes again or is accepted by
+    /// [the editor's load operation](Library::load).
     pub fn rescan(&mut self) -> Changes {
-        let (added, removed) = self.reconcile();
+        let listing = match files::calculations(&self.folder) {
+            Ok(listing) => listing,
+            Err(error) => {
+                tracing::warn!(%error, folder = %self.folder.display(), "couldn't list the calculations");
+                return Changes::default();
+            }
+        };
+        let stamps: std::collections::HashMap<_, _> = listing
+            .iter()
+            .filter_map(|file| Some((file.id.clone(), file.stamp?)))
+            .collect();
+        let (added, removed) = self.reconcile(listing);
         for id in &removed {
-            self.forget(id);
-        }
-        for id in &added {
-            match files::read(&self.folder, id) {
-                Ok(text) => self.remember(id, text),
-                Err(error) => tracing::warn!(%error, %id, "couldn't read a new calculation"),
+            if Some(id) == self.last_open.as_ref() {
+                self.stamps.remove(id);
+                self.reported.remove(id);
+            } else {
+                self.forget(id);
             }
         }
-        let unchanged_order: Vec<CalculationId> = self
-            .order
-            .iter()
-            .filter(|id| !added.contains(id))
-            .cloned()
-            .collect();
-        let modified = unchanged_order
+        let order = self.order.clone();
+        let modified = order
             .into_iter()
-            .filter(|id| self.changed_on_disk(id))
+            .enumerate()
+            .filter_map(|(position, id)| {
+                let was_known = position >= added.len() || self.known.contains_key(&id);
+                (self.changed_on_disk(&id, stamps.get(&id)) && was_known).then_some(id)
+            })
             .collect();
         if !added.is_empty() || !removed.is_empty() {
             self.persist();
@@ -42,25 +50,31 @@ impl Library {
         }
     }
 
-    /// Whether the file's text is new: different from what the library
-    /// knows and from what it reported last.
-    fn changed_on_disk(&mut self, id: &CalculationId) -> bool {
-        let on_disk = match files::read(&self.folder, id) {
-            Ok(text) => text,
+    /// Returns whether the ID became readable or has text different from both
+    /// its baseline and last report. Skips reading if the listed stamp matches.
+    fn changed_on_disk(&mut self, id: &CalculationId, listed: Option<&files::Stamp>) -> bool {
+        if listed.is_some() && listed == self.stamps.get(id) {
+            return false;
+        }
+        let (on_disk, stamp) = match files::read(&self.folder.join(id.as_str())) {
+            Ok(read) => read,
             Err(error) => {
+                self.stamps.remove(id);
+                self.reported.remove(id);
                 tracing::warn!(%error, %id, "couldn't read a calculation");
                 return false;
             }
         };
+        let was_unreadable = self.stamps.remove(id).is_none();
+        self.stamps.extend(stamp.map(|value| (id.clone(), value)));
         match self.known.get(id) {
-            // Never read before: this is its text, nothing to report.
             None => {
                 self.known.insert(id.clone(), on_disk);
-                false
+                true
             }
             Some(known) if *known == on_disk => {
                 self.reported.remove(id);
-                false
+                was_unreadable
             }
             Some(_) if self.reported.get(id) == Some(&on_disk) => false,
             Some(_) => {
