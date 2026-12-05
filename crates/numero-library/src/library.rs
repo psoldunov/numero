@@ -26,6 +26,8 @@ use crate::state;
 pub struct Library {
     folder: PathBuf,
     state_dir: PathBuf,
+    /// An instance opened with unreadable metadata cannot safely replace its saved order.
+    state_readable: bool,
     /// The folder's key in the metadata file.
     key: String,
     /// Newest first.
@@ -53,18 +55,22 @@ impl fmt::Debug for Library {
 }
 
 impl Library {
-    /// The library in `folder`, keeping its order in `state_dir`. Creates
-    /// the folder, converts a legacy layout found in it once, and squares
-    /// the order with the files.
+    /// Opens the library in `folder` with its metadata in `state_dir`.
+    /// Creates a new library's folder, converts any legacy files, and
+    /// reconciles the saved order with the files when the folder can be listed.
     pub fn open(folder: &Path, state_dir: &Path) -> Self {
-        if let Err(error) = fs::create_dir_all(folder) {
-            tracing::error!(%error, folder = %folder.display(), "couldn't create the calculations folder");
-        }
         let key = state::key(folder);
         let stored = state::load(state_dir, &key);
+        let is_new = matches!(&stored, Ok(None));
+        let state_readable = stored.is_ok();
+        if is_new && let Err(error) = fs::create_dir_all(folder) {
+            tracing::error!(%error, folder = %folder.display(), "couldn't create the calculations folder");
+        }
+        let stored = stored.ok().flatten().unwrap_or_default();
         let mut library = Self {
             folder: folder.to_owned(),
             state_dir: state_dir.to_owned(),
+            state_readable,
             key,
             order: stored.order,
             last_open: stored.last_open,
@@ -79,7 +85,7 @@ impl Library {
         match files::calculations(folder) {
             Ok(on_disk) => {
                 let (added, removed) = library.reconcile(on_disk);
-                if migrated.is_some() || !added.is_empty() || !removed.is_empty() {
+                if is_new || migrated.is_some() || !added.is_empty() || !removed.is_empty() {
                     library.persist();
                 }
                 library.remember_all();
@@ -97,11 +103,12 @@ impl Library {
     }
 
     /// Returns the calculation to open at start and its text. Tries the last
-    /// open calculation if it is still listed, then the newest readable one,
-    /// then creates one holding `welcome`.
+    /// open calculation if it is still listed, then the newest readable one.
+    /// An empty library gets a calculation holding `welcome`.
     ///
     /// # Errors
-    /// Returns an error if no file can be read and creating the welcome calculation fails.
+    /// Returns the last read error if all listed files are unreadable, or the
+    /// write error if a welcome calculation cannot be created.
     pub fn open_last(&mut self, welcome: &str) -> io::Result<(CalculationId, String)> {
         let candidates: Vec<CalculationId> = self
             .last_open
@@ -110,14 +117,21 @@ impl Library {
             .chain(&self.order)
             .cloned()
             .collect();
+        let mut last_error = None;
         for id in candidates {
             match self.load(&id) {
                 Ok(text) => {
                     self.set_last_open(&id);
                     return Ok((id, text));
                 }
-                Err(error) => tracing::error!(%error, %id, "couldn't read a calculation"),
+                Err(error) => {
+                    tracing::error!(%error, %id, "couldn't read a calculation");
+                    last_error = Some(error);
+                }
             }
+        }
+        if let Some(error) = last_error {
+            return Err(error);
         }
         let id = self.create(welcome)?;
         Ok((id, welcome.to_owned()))
@@ -243,8 +257,11 @@ impl Library {
         self.reported.remove(id);
     }
 
-    /// Saves the current list order and last-open ID to local state.
+    /// Saves the current list order and last-open ID if the library could read its state on opening.
     fn persist(&self) {
+        if !self.state_readable {
+            return;
+        }
         let folder = state::Folder {
             order: self.order.clone(),
             last_open: self.last_open.clone(),

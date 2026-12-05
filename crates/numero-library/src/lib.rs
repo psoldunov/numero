@@ -49,8 +49,8 @@ pub struct Entry {
     /// Its first non-empty line, if it has one.
     pub title: Option<String>,
     pub text: String,
-    /// `text` in lowercase, which every keystroke of a search reads.
-    lowercase: String,
+    /// Searchable text, folded once when the entry is loaded.
+    folded: String,
 }
 
 impl Entry {
@@ -59,22 +59,26 @@ impl Entry {
         Self {
             id,
             title: title(&text),
-            lowercase: text.to_lowercase(),
+            folded: fold_search(&text),
             text,
         }
     }
 
-    /// The search query `query` as [`Entry::matches`] takes it: trimmed and
-    /// in lowercase, so that it is made once for a whole list.
+    /// Returns `query` trimmed and folded for [`Entry::matches`].
     pub fn needle(query: &str) -> String {
-        query.trim().to_lowercase()
+        fold_search(query.trim())
     }
 
     /// Whether `needle`, as [`Entry::needle`] makes one, appears in the
     /// calculation, ignoring case. An empty one matches everything.
     pub fn matches(&self, needle: &str) -> bool {
-        self.lowercase.contains(needle)
+        self.folded.contains(needle)
     }
+}
+
+/// Lowercases `text` for search, folding both forms of Greek lowercase sigma together.
+fn fold_search(text: &str) -> String {
+    text.to_lowercase().replace('ς', "σ")
 }
 
 /// The first non-empty line of `text`, trimmed.

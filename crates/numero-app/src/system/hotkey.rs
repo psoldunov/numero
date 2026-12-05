@@ -171,6 +171,20 @@ impl Hotkey {
         cx.refresh_windows();
     }
 
+    /// Keeps each description of the keys that work this shortcut arriving on
+    /// `described`, as [`Hotkey::assigned`] does, in the app `cx`, until its
+    /// senders are gone: the desktop may change the keys while the shortcut is
+    /// bound.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn follow_assigned(self, described: async_channel::Receiver<String>, cx: &App) {
+        cx.spawn(async move |cx| {
+            while let Ok(keys) = described.recv().await {
+                cx.update(|cx| self.assigned(keys, cx));
+            }
+        })
+        .detach();
+    }
+
     /// What the desktop calls the keys that work the shortcut `keystroke`, in
     /// the app `cx`. Returns `None` when the desktop has described none for
     /// it.
@@ -334,6 +348,19 @@ mod tests {
     /// When it doesn't parse.
     fn parsed(keystroke: &str) -> Hotkey {
         Hotkey::parse(keystroke).unwrap()
+    }
+
+    #[gpui::test]
+    fn the_description_follows_the_desktop_changing_the_keys(cx: &mut gpui::TestAppContext) {
+        let hotkey = parsed("ctrl-alt-space");
+        let (describe, described) = async_channel::bounded(1);
+        cx.update(|cx| hotkey.follow_assigned(described, cx));
+        for keys in ["Meta+N", "Meta+M"] {
+            describe.try_send(keys.to_owned()).unwrap();
+            cx.run_until_parked();
+            let shown = cx.update(|cx| Hotkey::assigned_keys("ctrl-alt-space", cx));
+            assert_eq!(shown.as_deref(), Some(keys));
+        }
     }
 
     #[test]
