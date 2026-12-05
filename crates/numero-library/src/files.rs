@@ -12,19 +12,24 @@ use tempfile::{NamedTempFile, TempDir};
 use crate::id::CalculationId;
 use crate::naming::{self, Taken};
 
+/// Maximum size of a calculation or legacy index.
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// The file identity and attributes used to skip rereading a calculation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stamp {
     pub modified: SystemTime,
+    changed: (i64, i64),
     len: u64,
     device: u64,
     inode: u64,
 }
 
-/// Returns the identity, size and modification time in `metadata`, if available.
+/// Returns the identity, size and timestamps in `metadata`, if available.
 pub(crate) fn stamp(metadata: &Metadata) -> Option<Stamp> {
     Some(Stamp {
         modified: metadata.modified().ok()?,
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
         len: metadata.len(),
         device: metadata.dev(),
         inode: metadata.ino(),
@@ -99,23 +104,39 @@ fn open_regular(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Reads the UTF-8 text and initial metadata of the regular calculation at `path`.
+/// Reads the UTF-8 text and initial stamp of a regular file at `path`.
 ///
 /// # Errors
-/// Returns an error if the path is invalid or the file cannot be read as UTF-8.
+/// Returns an error for an invalid path, unreadable file, invalid UTF-8 or excess size.
 pub(crate) fn read(path: &Path) -> io::Result<(String, Option<Stamp>)> {
-    let mut file = open_regular(path)?;
-    let before = stamp(&file.metadata()?);
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok((text, before))
+    let file = open_regular(path)?;
+    let metadata = file.metadata()?;
+    let mut bytes = Vec::new();
+    if metadata.len() <= MAX_FILE_BYTES {
+        let count = file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+        if count as u64 <= MAX_FILE_BYTES {
+            let text = String::from_utf8(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()))?;
+            return Ok((text, stamp(&metadata)));
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("file exceeds the limit of {MAX_FILE_BYTES} bytes"),
+    ))
 }
 
 /// Writes and syncs `text` in a unique hidden temporary file in `folder`.
 ///
 /// # Errors
-/// Returns an error if staging fails.
+/// Returns an error if the text exceeds the file size limit or staging fails.
 fn staged_text(folder: &Path, text: &str) -> io::Result<NamedTempFile> {
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("calculation exceeds the limit of {MAX_FILE_BYTES} bytes"),
+        ));
+    }
     fs::create_dir_all(folder)?;
     let mut temporary = NamedTempFile::new_in(folder)?;
     if let Err(error) = temporary
@@ -137,76 +158,75 @@ pub(crate) fn write_new(
     id: &CalculationId,
     text: &str,
 ) -> io::Result<Option<Stamp>> {
-    let temporary = staged_text(folder, text)?;
-    let stamp = temporary.as_file().metadata().ok().as_ref().and_then(stamp);
-    temporary
-        .persist_noclobber(folder.join(id.as_str()))
-        .map_err(|error| {
-            close(error.file);
-            error.error
-        })?;
-    Ok(stamp)
+    let installed = install_new(staged_text(folder, text)?, &folder.join(id.as_str()))?;
+    Ok(installed.metadata().ok().as_ref().and_then(stamp))
 }
 
-/// Exchanges the calculation at `id` in `folder` with `text`. Returns the new stamp
-/// and a recovery path if the displaced file cannot be verified against `expected`.
+/// Replaces the calculation at `id` in `folder` with `text`. Returns its stamp
+/// and, on filesystems with atomic exchange, a recovery path if the displaced
+/// file cannot be verified against `expected`.
 ///
 /// # Errors
 /// Returns an error when staging, exchange or exclusive recreation fails.
-/// Returns `Unsupported` when the filesystem or kernel rejects atomic exchange.
 pub(crate) fn replace(
     folder: &Path,
     id: &CalculationId,
     text: &str,
     expected: &str,
 ) -> io::Result<(Option<Stamp>, Option<PathBuf>)> {
+    replace_with_exchange(folder, id, text, expected, |from, to| {
+        renameat_with(CWD, from, CWD, to, RenameFlags::EXCHANGE)
+    })
+}
+
+/// Stages `text` and exchanges it with `id` in `folder` using the supplied syscall.
+/// Returns the new stamp and a recovery path if the displaced text differs from `expected`.
+///
+/// # Errors
+/// Returns an error if staging or installation fails.
+fn replace_with_exchange(
+    folder: &Path,
+    id: &CalculationId,
+    text: &str,
+    expected: &str,
+    exchange: impl FnOnce(&Path, &Path) -> rustix::io::Result<()>,
+) -> io::Result<(Option<Stamp>, Option<PathBuf>)> {
     let staging = tempfile::tempdir_in(folder)?;
     let temporary = staged_text(staging.path(), text)?;
-    let stamp = temporary.as_file().metadata().ok().as_ref().and_then(stamp);
     let staged = staging.path().join(id.as_str());
-    temporary.persist(&staged).map_err(|error| {
+    let file = temporary.persist(&staged).map_err(|error| {
         close(error.file);
         error.error
     })?;
-    match renameat_with(
-        CWD,
-        &staged,
-        CWD,
-        folder.join(id.as_str()),
-        RenameFlags::EXCHANGE,
-    ) {
-        Ok(()) => {}
-        Err(rustix::io::Errno::NOENT) => {
-            let installed = renameat_with(
-                CWD,
-                &staged,
-                CWD,
-                folder.join(id.as_str()),
-                RenameFlags::NOREPLACE,
-            );
-            close_directory(staging);
-            installed?;
-            return Ok((stamp, None));
+    let target = folder.join(id.as_str());
+    let recovery = match exchange(&staged, &target) {
+        Ok(()) => {
+            let staging = staging.keep();
+            if read(&staged).is_ok_and(|(displaced, _)| displaced == expected) {
+                remove_staged_file(&staged);
+                remove_staging_directory(&staging);
+                None
+            } else {
+                Some(staged)
+            }
         }
         Err(error) => {
+            let installed = match flagged_rename_error(error).kind() {
+                io::ErrorKind::NotFound => rename_exclusive(&staged, &target),
+                io::ErrorKind::Unsupported => fs::rename(&staged, &target),
+                _ => Err(error.into()),
+            };
             close_directory(staging);
-            return Err(exchange_error(error));
+            installed?;
+            None
         }
-    }
-    let staging = staging.keep();
-    let recovery = if read(&staged).is_ok_and(|(displaced, _)| displaced == expected) {
-        remove_staged_file(&staged);
-        remove_staging_directory(&staging);
-        None
-    } else {
-        Some(staged)
     };
-    Ok((stamp, recovery))
+    Ok((file.metadata().ok().as_ref().and_then(stamp), recovery))
 }
 
-/// Classifies an exchange syscall error, normalizing platform-specific errors
-/// for an unavailable exchange operation and preserving other errors.
-fn exchange_error(error: rustix::io::Errno) -> io::Error {
+/// Classifies a flagged rename error, normalizing platform-specific errors
+/// for an unavailable rename operation and preserving other errors.
+fn flagged_rename_error(error: rustix::io::Errno) -> io::Error {
     use rustix::io::Errno;
 
     if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) {
@@ -214,6 +234,68 @@ fn exchange_error(error: rustix::io::Errno) -> io::Error {
     } else {
         error.into()
     }
+}
+
+/// Renames `from` to an unoccupied `to`.
+///
+/// # Errors
+/// Returns an error if the rename fails or `to` is already taken.
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    finish_exclusive_rename(
+        from,
+        to,
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE),
+    )
+}
+
+/// Returns the result of an exclusive rename from `from` to `to`, falling back
+/// to ordinary filesystem operations when the rename flag is unsupported.
+///
+/// # Errors
+/// Returns an error if the rename or fallback fails.
+fn finish_exclusive_rename(
+    from: &Path,
+    to: &Path,
+    renamed: rustix::io::Result<()>,
+) -> io::Result<()> {
+    match renamed.map_err(flagged_rename_error) {
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => link_then_remove(from, to),
+        result => result,
+    }
+}
+
+/// Moves `from` to an unoccupied `to` using hard links on the same filesystem.
+///
+/// # Errors
+/// Returns an error if linking or removing the source fails. A failed
+/// removal rolls back the new link where possible.
+fn link_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+    let source = fs::symlink_metadata(from)?;
+    fs::hard_link(from, to)?;
+    let installed = fs::symlink_metadata(to)
+        .ok()
+        .filter(|metadata| metadata.dev() == source.dev() && metadata.ino() == source.ino())
+        .as_ref()
+        .and_then(stamp);
+    if let Err(error) = fs::remove_file(from) {
+        rollback_install(to, installed);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Installs `temporary` at an unoccupied `target` and returns its open file.
+///
+/// # Errors
+/// Returns an error if the target is occupied or installation fails.
+fn install_new(temporary: NamedTempFile, target: &Path) -> io::Result<File> {
+    let mut temporary = temporary;
+    if let Err(error) = rename_exclusive(temporary.path(), target) {
+        close(temporary);
+        return Err(error);
+    }
+    temporary.disable_cleanup(true);
+    Ok(temporary.into_file())
 }
 
 /// Removes an owned temporary file and logs a cleanup failure.
@@ -266,9 +348,9 @@ pub(crate) fn create(
 /// # Errors
 /// Returns an error if the move fails or `to` is already taken.
 pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Err(rustix::io::Errno::XDEV) => copy_then_remove(from, to),
-        result => Ok(result?),
+    match rename_exclusive(from, to) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => copy_then_remove(from, to),
+        result => result,
     }
 }
 
@@ -294,12 +376,13 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
         close(temporary);
         return Err(error);
     }
-    let installed = temporary.persist_noclobber(to).map_err(|error| {
-        close(error.file);
-        error.error
-    })?;
+    let installed = install_new(temporary, to)?
+        .metadata()
+        .ok()
+        .as_ref()
+        .and_then(stamp);
     if let Err(error) = fs::remove_file(from) {
-        rollback_install(to, installed.metadata().ok().as_ref().and_then(stamp));
+        rollback_install(to, installed);
         return Err(error);
     }
     Ok(())
@@ -309,9 +392,10 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
 /// installed file. If the file changes during rollback, restores or preserves
 /// the intervening version and logs the recovery path on failure.
 pub(crate) fn rollback_install(target: &Path, installed: Option<Stamp>) {
-    if installed.is_none()
-        || installed != fs::symlink_metadata(target).ok().as_ref().and_then(stamp)
-    {
+    let Some(installed) = installed else {
+        return;
+    };
+    if Some(installed) != fs::symlink_metadata(target).ok().as_ref().and_then(stamp) {
         return;
     }
     if let Err(error) = rollback_matching(target, installed) {
@@ -319,24 +403,35 @@ pub(crate) fn rollback_install(target: &Path, installed: Option<Stamp>) {
     }
 }
 
-/// Takes the file at the target into private staging before comparing its
-/// stamp with the installation. Restores it if it differs.
+/// Takes the file at `target` into private staging and checks that its inode,
+/// size and mtime match `installed`. The rename itself can change ctime.
+/// Restores the staged file if it differs.
 ///
 /// # Errors
 /// Returns an error if staging or restoring the file fails.
-fn rollback_matching(target: &Path, installed: Option<Stamp>) -> io::Result<()> {
+fn rollback_matching(target: &Path, installed: Stamp) -> io::Result<()> {
     let folder = target
         .parent()
         .ok_or_else(|| io::Error::other("missing destination folder"))?;
     let staging = tempfile::tempdir_in(folder)?;
     let held = staging.path().join("rollback");
-    renameat_with(CWD, target, CWD, &held, RenameFlags::NOREPLACE)?;
+    fs::rename(target, &held)?;
     let staging = staging.keep();
-    if installed == fs::symlink_metadata(&held).ok().as_ref().and_then(stamp) {
+    let matches_installation = fs::symlink_metadata(&held)
+        .ok()
+        .as_ref()
+        .and_then(stamp)
+        .is_some_and(|held| {
+            held.device == installed.device
+                && held.inode == installed.inode
+                && held.len == installed.len
+                && held.modified == installed.modified
+        });
+    if matches_installation {
         remove_staged_file(&held);
-    } else if let Err(error) = renameat_with(CWD, &held, CWD, target, RenameFlags::NOREPLACE) {
+    } else if let Err(error) = rename_exclusive(&held, target) {
         tracing::warn!(%error, path = %held.display(), "kept the intervening calculation for recovery");
-        return Err(error.into());
+        return Err(error);
     }
     remove_staging_directory(&staging);
     Ok(())
@@ -349,14 +444,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn oversized_calculation_cannot_replace_the_existing_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let id = CalculationId::try_from("Rent.txt").unwrap();
+        let target = folder.path().join(id.as_str());
+        fs::write(&target, "old").unwrap();
+        let too_large = "x".repeat(8 * 1024 * 1024 + 1);
+
+        assert_eq!(
+            replace(folder.path(), &id, &too_large, "old")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        assert_eq!(names(folder.path()), ["Rent.txt"]);
+    }
+
+    #[test]
+    fn replace_without_exchange_overwrites_the_target() {
+        let folder = tempfile::tempdir().unwrap();
+        let id = CalculationId::try_from("Rent.txt").unwrap();
+        let target = folder.path().join(id.as_str());
+        fs::write(&target, "old").unwrap();
+
+        for (before, after) in [("old", "first edit"), ("first edit", "second edit")] {
+            let (installed, recovery) =
+                replace_with_exchange(folder.path(), &id, after, before, |_, _| {
+                    Err(rustix::io::Errno::INVAL)
+                })
+                .unwrap();
+            assert!(recovery.is_none());
+            assert_eq!(fs::read_to_string(&target).unwrap(), after);
+            assert_eq!(installed, stamp(&fs::metadata(&target).unwrap()));
+            assert_eq!(names(folder.path()), ["Rent.txt"]);
+        }
+    }
+
+    #[test]
+    fn exclusive_rename_without_rename_flags_links_only_an_unoccupied_target() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let target = folder.path().join("target");
+        fs::write(&source, "mine").unwrap();
+        fs::write(&target, "theirs").unwrap();
+        let rejected = Err(rustix::io::Errno::NOTSUP);
+
+        assert_eq!(
+            finish_exclusive_rename(&source, &target, rejected)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
+
+        fs::remove_file(&target).unwrap();
+        let inode = fs::metadata(&source).unwrap().ino();
+        finish_exclusive_rename(&source, &target, rejected).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
+        assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
+        assert!(!source.exists());
+    }
+
+    #[test]
     fn unsupported_exchange_errors_are_distinguished_from_permission_errors() {
         use rustix::io::Errno;
 
         for error in [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP] {
-            assert_eq!(exchange_error(error).kind(), io::ErrorKind::Unsupported);
+            assert_eq!(
+                flagged_rename_error(error).kind(),
+                io::ErrorKind::Unsupported
+            );
         }
         assert_eq!(
-            exchange_error(Errno::ACCESS).kind(),
+            flagged_rename_error(Errno::ACCESS).kind(),
             io::ErrorKind::PermissionDenied
         );
     }
@@ -423,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_rolls_back_if_it_cannot_unlink_the_source() {
+    fn copy_or_link_rolls_back_if_it_cannot_unlink_the_source() {
         let folder = tempfile::tempdir().unwrap();
         let parent = folder.path().join("source");
         fs::create_dir(&parent).unwrap();
@@ -431,12 +593,14 @@ mod tests {
         let target = folder.path().join("Rent.txt");
         fs::write(&source, "mine").unwrap();
         let original = fs::metadata(&parent).unwrap().permissions();
-        fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
-        let result = copy_then_remove(&source, &target);
-        fs::set_permissions(&parent, original).unwrap();
+        for move_file in [copy_then_remove, link_then_remove] {
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+            let result = move_file(&source, &target);
+            fs::set_permissions(&parent, original.clone()).unwrap();
 
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
-        assert!(!target.exists());
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
+            assert!(!target.exists());
+        }
     }
 }

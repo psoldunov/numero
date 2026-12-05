@@ -29,6 +29,7 @@
 //! waits for a bounded reply. A per-call deadline interrupts slow scripts,
 //! and a shared deadline limits bursts of calls across functions. The thread
 //! ends when the last engine holding one of its functions is dropped.
+//! Call [`reset_evaluation_budget`] before each document evaluation.
 
 mod convert;
 mod files;
@@ -39,6 +40,7 @@ use std::path::{Path, PathBuf};
 use numero_engine::Engine;
 
 pub use files::{DEFAULT_FILE, DEFAULT_SOURCE};
+pub use host::reset_evaluation_budget;
 
 use host::{Event, Host, Script};
 

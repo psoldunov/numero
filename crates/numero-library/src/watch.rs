@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::Path;
 
 use notify::event::{AccessKind, AccessMode};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::id::CalculationId;
 
@@ -39,8 +39,10 @@ pub fn watch(
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "the calculations folder watcher failed"),
     };
+    let config =
+        Config::default().with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
     let mut watcher =
-        notify::recommended_watcher(handler).map_err(|error| failed(folder, &error))?;
+        RecommendedWatcher::new(handler, config).map_err(|error| failed(folder, &error))?;
     watcher
         .watch(folder, RecursiveMode::NonRecursive)
         .map_err(|error| failed(folder, &error))?;
