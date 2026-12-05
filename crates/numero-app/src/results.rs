@@ -19,7 +19,8 @@ use crate::calculator::Calculator;
 use crate::document::ResultRow;
 
 /// The column for `calculator`'s current results, as tall as the document,
-/// of which only the results of the lines in `visible` are built.
+/// of which only the results of the lines in `visible` are built. A hover
+/// held by a result that isn't built is dropped once this frame is drawn.
 pub(crate) fn column(
     calculator: &Calculator,
     visible: Range<usize>,
@@ -30,6 +31,7 @@ pub(crate) fn column(
     let first = calculator
         .rows
         .partition_point(|row| row.line < visible.start);
+    drop_unseen_hover(calculator, &visible, cx);
     div()
         .relative()
         .w_full()
@@ -44,6 +46,33 @@ pub(crate) fn column(
                 .take_while(|row| row.line < visible.end)
                 .map(|row| cell(calculator, row, line_height, cx)),
         )
+}
+
+/// Drops the hover of a result of `calculator` that has no row among the
+/// lines in `visible`: with no element left, nothing else would say the
+/// pointer left it.
+///
+/// # Remarks
+///
+/// Deferred through `cx`, since a change made while the frame is drawn asks
+/// for no new frame.
+fn drop_unseen_hover(
+    calculator: &Calculator,
+    visible: &Range<usize>,
+    cx: &mut Context<'_, Calculator>,
+) {
+    let Some(line) = calculator.hovered_result else {
+        return;
+    };
+    let built = visible.contains(&line)
+        && calculator
+            .rows
+            .binary_search_by_key(&line, |row| row.line)
+            .is_ok();
+    if !built {
+        let this = cx.entity();
+        cx.defer(move |cx| this.update(cx, |this, cx| this.hover_result(line, false, cx)));
+    }
 }
 
 /// The result of `row`, drawn `line_height` tall and level with its line, in

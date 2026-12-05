@@ -112,6 +112,7 @@ pub(crate) struct Calculator {
     pub(crate) move_offer: Option<PathBuf>,
     _watcher: Option<FolderWatcher>,
     _watch_task: Option<Task<()>>,
+    _poll_task: Option<Task<()>>,
     /// The open calculation; `None` when nothing is kept on disk.
     pub(crate) current: Option<CalculationId>,
     /// The list of calculations: whether it is open, its search field and
@@ -133,8 +134,8 @@ pub(crate) struct Calculator {
 }
 
 impl Calculator {
-    /// Opens the calculation open last, or a new one with the sample, kept
-    /// as `sources` says, in `window`.
+    /// Opens the calculation open last, or the sample when there is none,
+    /// kept as `sources` says, in `window`.
     ///
     /// The library and the extensions' engine are the app run's: taken over
     /// from the last calculator, or built for the first one. The first
@@ -184,9 +185,7 @@ impl Calculator {
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.apply_appearance(window, cx);
             }),
-            cx.observe_window_activation(window, |this, window, cx| {
-                this.offer_delete_all(window, cx);
-            }),
+            cx.observe_window_activation(window, Self::on_window_activation),
             cx.observe_global::<Kept>(Self::take_engine),
             cx.on_app_quit(|this, cx| {
                 this.save_now(cx);
@@ -229,6 +228,7 @@ impl Calculator {
             move_offer: None,
             _watcher: None,
             _watch_task: None,
+            _poll_task: None,
             current,
             list_open: false,
             search,
@@ -245,6 +245,16 @@ impl Calculator {
         calculator.evaluate(cx);
         calculator.watch_library(cx);
         calculator
+    }
+
+    /// Follows `window` coming to the front or leaving it: Delete All is
+    /// offered or taken away, and a window come forward is evaluated again,
+    /// so `today` and `now` are current.
+    fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.offer_delete_all(window, cx);
+        if window.is_window_active() {
+            self.evaluate(cx);
+        }
     }
 
     /// Takes the app run's engine again, set to these settings, after the
@@ -346,9 +356,12 @@ impl Calculator {
     }
 }
 
-/// The calculation open last, or the welcome sample when nothing is kept.
+/// Returns the calculation open last in `library` and its text, or the
+/// welcome sample with no file when nothing is kept: an empty folder gets
+/// the sample's file only once the user types.
 fn open_last(library: Option<&mut Library>) -> (Option<CalculationId>, String) {
-    let opened = library.and_then(|library| match library.open_last(SAMPLE) {
+    let kept = library.filter(|library| !library.is_empty());
+    let opened = kept.and_then(|library| match library.open_last(SAMPLE) {
         Ok(opened) => Some(opened),
         Err(error) => {
             tracing::error!(%error, "couldn't open a calculation; edits won't be saved");

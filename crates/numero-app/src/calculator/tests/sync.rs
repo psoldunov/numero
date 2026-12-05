@@ -424,3 +424,51 @@ fn a_folder_whose_choice_cannot_be_saved_is_not_switched_to(cx: &mut TestAppCont
         assert_eq!(calculator.move_offer, None);
     });
 }
+
+#[gpui::test]
+fn the_folder_is_read_again_every_minute(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    type_document(&view, "before", cx);
+    let_save(cx);
+    let id = current(&view, cx);
+
+    std::fs::write(path_of(dir.path(), &id), "after, from another machine").unwrap();
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+
+    assert_eq!(text(&view, cx), "after, from another machine");
+}
+
+#[gpui::test]
+fn closing_the_list_drops_what_it_read(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    two_calculations(&view, "second", cx);
+
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+        calculator.set_list_open(false, window, cx);
+    });
+
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.entries.capacity(), 0);
+        assert_eq!(calculator.visible_count(), 0);
+    });
+}
+
+#[gpui::test]
+#[ignore = "blocked on XS81: numero-library must report a calculation turned unreadable"]
+fn a_calculation_turned_unreadable_leaves_the_open_list(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, _) = two_calculations(&view, "second", cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    std::fs::write(path_of(dir.path(), &first), [0xff, 0xfe, 0x00]).unwrap();
+    rescan(&view, cx);
+
+    assert_eq!(listed(&view, &first, cx), "");
+}

@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use gpui::{TestAppContext, VisualTestContext};
 
-use super::{kept_in, library_in, open, text, type_document, with_view};
+use super::{first_run_in, kept_in, library_in, open, text, type_document, with_view};
 use crate::app::quit_once_saved;
-use crate::calculator::Calculator;
+use crate::calculator::{Calculator, Zoom};
+use crate::library::SAMPLE;
 use crate::menus::CloseWindow;
 
 /// Makes the folder at `path` refuse new files, or take them again as
@@ -171,4 +172,33 @@ fn quitting_waits_for_a_save_that_works(cx: &mut TestAppContext) {
     quit(ended.clone(), cx);
     assert!(ended.get());
     assert_eq!(library_in(dir.path()).load(&id).unwrap(), "mine");
+}
+
+#[gpui::test]
+fn an_empty_folder_shows_the_sample_and_gets_no_file_until_typing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, first_run_in(dir.path()));
+
+    assert_eq!(text(&view, cx), SAMPLE);
+    assert_eq!(
+        view.read_with(cx, |calculator, _| calculator.current.clone()),
+        None
+    );
+    assert!(library_in(dir.path()).is_empty());
+
+    type_document(&view, "1 + 1", cx);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert_eq!(library_in(dir.path()).ids().len(), 1);
+}
+
+#[gpui::test]
+fn a_settings_save_that_fails_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("numero/settings.json")).unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+
+    with_view(&view, cx, |calculator, _, cx| calculator.zoom(Zoom::In, cx));
+
+    assert_eq!(notice(&view, cx), "Couldn't save the settings");
 }

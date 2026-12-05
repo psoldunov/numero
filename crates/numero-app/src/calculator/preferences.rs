@@ -43,8 +43,8 @@ impl Calculator {
 
     /// Changes the settings, keeps them in range, saves and applies them.
     /// `change` edits a copy of the settings; `cx` is the calculator's
-    /// context. A change that leaves them equal does nothing, and a failed
-    /// save is only logged.
+    /// context. A change that leaves them equal does nothing. A failed save
+    /// is logged and said in the footer; the change still applies.
     pub(crate) fn update_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
@@ -58,6 +58,7 @@ impl Calculator {
         }
         if let Err(error) = self.save_settings(&next) {
             tracing::error!(%error, "couldn't save the settings");
+            self.show_notice("Couldn't save the settings", cx);
         }
         self.apply_settings(next, cx);
     }

@@ -1,5 +1,6 @@
 //! The calculations folder as other devices change it: a watcher on the
-//! folder, a rescan a moment after it fires, the open calculation reloaded
+//! folder, a rescan a moment after it fires and once a minute besides, the
+//! open calculation reloaded
 //! when it changed elsewhere and has no unsaved edits, or left when it was
 //! deleted there, and choosing another folder, or moving the calculations
 //! into it, from Preferences.
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io};
 
-use gpui::{Context, Window};
+use gpui::{AnyWindowHandle, App, Context, Task, WeakEntity, Window};
 
 use super::Calculator;
 use crate::library::{self, Changes, Library};
@@ -23,15 +24,22 @@ use crate::settings::Settings;
 /// in bursts.
 const RESCAN_AFTER: Duration = Duration::from_millis(300);
 
+/// How often the folder is read whether the watcher fired or not: a network
+/// folder tells its watcher nothing of what other machines write.
+const RESCAN_EVERY: Duration = Duration::from_secs(60);
+
 impl Calculator {
-    /// Watches the library's folder, replacing any watch before.
+    /// Watches the library's folder and reads it again every
+    /// [`RESCAN_EVERY`], replacing any watch before.
     ///
-    /// Does nothing in tests: GPUI's test scheduler panics when a task is
-    /// woken from another thread, as the watcher's would be, so tests call
-    /// `rescan` instead.
+    /// # Remarks
+    ///
+    /// Tests get the minutely reading only: GPUI's test scheduler panics
+    /// when a task is woken from another thread, as the watcher's would be.
     pub(super) fn watch_library(&mut self, cx: &mut Context<'_, Self>) {
         self._watcher = None;
         self._watch_task = None;
+        self._poll_task = Some(self.poll_library(cx));
         if cfg!(test) {
             return;
         }
@@ -57,18 +65,26 @@ impl Calculator {
             while receiver.recv().await.is_ok() {
                 cx.background_executor().timer(RESCAN_AFTER).await;
                 while receiver.try_recv().is_ok() {}
-                let rescanned = cx.update(|cx| {
-                    window
-                        .update(cx, |_, window, cx| {
-                            this.update(cx, |this, cx| this.rescan(window, cx))
-                        })
-                        .is_ok_and(|updated| updated.is_ok())
-                });
-                if !rescanned {
+                if !cx.update(|cx| rescan_in(window, &this, cx)) {
                     break;
                 }
             }
         }));
+    }
+
+    /// Returns the task that reads the folder again every [`RESCAN_EVERY`]
+    /// until the calculator or its window is gone.
+    fn poll_library(&self, cx: &mut Context<'_, Self>) -> Task<()> {
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RESCAN_EVERY).await;
+                // shortcut: reads on the UI thread; background it if a big network folder stalls typing.
+                if !cx.update(|cx| rescan_in(window, &this, cx)) {
+                    break;
+                }
+            }
+        })
     }
 
     /// Reads the folder again and follows what other devices changed, in
@@ -257,6 +273,16 @@ impl Calculator {
             }
         }
     }
+}
+
+/// Has `calculator` read its folder again in `window`. Returns `false` when
+/// either is gone.
+fn rescan_in(window: AnyWindowHandle, calculator: &WeakEntity<Calculator>, cx: &mut App) -> bool {
+    window
+        .update(cx, |_, window, cx| {
+            calculator.update(cx, |calculator, cx| calculator.rescan(window, cx))
+        })
+        .is_ok_and(|updated| updated.is_ok())
 }
 
 /// Makes `folder` if need be and checks that it takes a new file, by making
