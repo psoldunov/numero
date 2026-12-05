@@ -10,7 +10,8 @@
 //! - `theme`: the light and dark colours; `ui_font`: the desktop's sans
 //!   and monospace fonts.
 //! - `library`: the calculations on disk; `settings`: the settings file;
-//!   `export`: a calculation as text for the Export menu.
+//!   `json_file`: reading and replacing the app's own JSON files; `export`:
+//!   a calculation as text for the Export menu.
 //! - `calculations_list`, `settings_panel`, `footer` and `widgets`: the list
 //!   of calculations, the settings, the bottom corners and their controls.
 //! - `assets`: the icons.
@@ -31,6 +32,7 @@ mod export;
 mod follow;
 mod footer;
 mod frame;
+mod json_file;
 mod library;
 mod menus;
 mod rates;

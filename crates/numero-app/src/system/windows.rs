@@ -88,8 +88,10 @@ fn open(cx: &mut App) {
         .frame_file
         .as_ref()
         .and_then(saved_frame::FrameFile::load);
-    let screens: Vec<Screen> = cx
-        .displays()
+    let main = cx.primary_display().map(|display| display.id());
+    let mut displays = cx.displays();
+    displays.sort_by_key(|display| Some(display.id()) != main);
+    let screens: Vec<Screen> = displays
         .iter()
         .map(|display| Screen {
             id: u64::from(display.id()),

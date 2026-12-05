@@ -5,15 +5,17 @@
 //!
 //! Wayland doesn't tell a window where it is, nor let it choose, so there
 //! only the size is kept. A place is given back only while some part of
-//! the window would still be on its display: a monitor unplugged since
-//! leaves the window centred on the main one instead.
+//! the window would still be on its display, and never with the title bar
+//! above it. A monitor unplugged since leaves the window centred on the main
+//! one instead, cut to its size.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 use serde::{Deserialize, Serialize};
+
+use crate::json_file;
 
 const FILE: &str = "numero/window.json";
 
@@ -80,8 +82,11 @@ pub(crate) enum Frame {
 }
 
 /// Where the window opens, given what was saved and the displays there are
-/// now: the saved size, cut to the display, and the saved place when the
-/// window would still show on its display; else Numi's default, centred.
+/// now, `screens`, the main one first: the saved size, cut to its display or,
+/// that one gone, to the main one, and the saved place when the window would
+/// still show on its display, moved down if its title bar would be above it.
+/// A window that wouldn't show is centred; with nothing usable saved, the
+/// window is Numi's default, centred.
 pub(crate) fn place(saved: Option<&SavedFrame>, screens: &[Screen]) -> Placement {
     let Some(saved) = saved.filter(|saved| saved.is_sane()) else {
         return Placement {
@@ -94,7 +99,7 @@ pub(crate) fn place(saved: Option<&SavedFrame>, screens: &[Screen]) -> Placement
         .display
         .and_then(|id| screens.iter().find(|screen| screen.id == id));
     let mut window_size = size(px(saved.width), px(saved.height));
-    if let Some(screen) = screen {
+    if let Some(screen) = screen.or_else(|| screens.first()) {
         window_size.width = window_size.width.min(screen.bounds.size.width);
         window_size.height = window_size.height.min(screen.bounds.size.height);
     }
@@ -105,7 +110,8 @@ pub(crate) fn place(saved: Option<&SavedFrame>, screens: &[Screen]) -> Placement
     let origin = match (saved.x, saved.y, screen) {
         (Some(x), Some(y), Some(screen)) => {
             let frame = Bounds::new(point(px(x), px(y)), window_size);
-            shows_on(&frame, &screen.bounds).then_some(frame.origin)
+            shows_on(&frame, &screen.bounds)
+                .then(|| point(frame.origin.x, frame.origin.y.max(screen.bounds.origin.y)))
         }
         _ => None,
     };
@@ -156,34 +162,23 @@ impl FrameFile {
 
     /// The frame saved last, if there is a readable one.
     pub(crate) fn load(&self) -> Option<SavedFrame> {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                tracing::warn!(%error, path = %self.path.display(), "couldn't read the window's frame");
-                return None;
-            }
-        };
-        serde_json::from_slice(&bytes)
-            .inspect_err(|error| {
-                tracing::warn!(%error, path = %self.path.display(), "the window's frame is unreadable");
-            })
-            .ok()
+        json_file::load(&self.path)
     }
 
+    /// Writes `frame` to the file.
+    ///
+    /// # Errors
+    ///
+    /// When the file or its folder can't be written.
     pub(crate) fn save(&self, frame: &SavedFrame) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let json = serde_json::to_vec_pretty(frame).map_err(io::Error::other)?;
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, json)?;
-        fs::rename(&temporary, &self.path)
+        json_file::save(&self.path, frame)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     const MAIN: Screen = Screen {

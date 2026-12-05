@@ -2,16 +2,19 @@
 //! dark, the result column's width and the window's place in the desktop.
 //! Kept in `<config dir>/numero/settings.json` and applied as they change.
 //!
-//! Every value read from the file is checked: a field that is missing or
-//! out of range takes its default, so a hand-edited file can't break the
-//! engine or the window.
+//! Every value read from the file is checked, so a hand-edited file can't
+//! break the engine or the window: a field that is missing or out of range
+//! takes its default. A file that doesn't parse, a field of the wrong type
+//! or with an unknown value included, gives every default, and is copied to
+//! `settings.json.bad` first, so a later save can't destroy it.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use numero_engine::Config;
 use serde::{Deserialize, Serialize};
+
+use crate::json_file;
 
 const FILE: &str = "numero/settings.json";
 
@@ -220,34 +223,19 @@ impl SettingsFile {
         }
     }
 
-    /// The saved settings, or the defaults when there are none or they
-    /// can't be read.
+    /// The saved settings, checked, or the defaults when there are none or
+    /// they can't be used.
     pub(crate) fn load(&self) -> Settings {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Settings::default(),
-            Err(error) => {
-                tracing::error!(%error, path = %self.path.display(), "couldn't read the settings");
-                return Settings::default();
-            }
-        };
-        match serde_json::from_slice::<Settings>(&bytes) {
-            Ok(settings) => settings.checked(),
-            Err(error) => {
-                tracing::error!(%error, path = %self.path.display(), "the settings are unreadable; using the defaults");
-                Settings::default()
-            }
-        }
+        json_file::load::<Settings>(&self.path).map_or_else(Settings::default, Settings::checked)
     }
 
+    /// Writes `settings` to the file.
+    ///
+    /// # Errors
+    ///
+    /// When the file or its folder can't be written.
     pub(crate) fn save(&self, settings: &Settings) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let json = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, json)?;
-        fs::rename(&temporary, &self.path)
+        json_file::save(&self.path, settings)
     }
 }
 
