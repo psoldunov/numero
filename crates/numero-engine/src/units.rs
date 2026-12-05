@@ -63,6 +63,7 @@ struct Builtin {
     powers: bool,
 }
 
+/// Build a fixed unit from its id, dimension, and base ratio text.
 const fn u(id: &'static str, dim: Dim, ratio: &'static str) -> Builtin {
     Builtin {
         id,
@@ -74,6 +75,7 @@ const fn u(id: &'static str, dim: Dim, ratio: &'static str) -> Builtin {
     }
 }
 
+/// Build a unit from its id, dimension, base ratio text, and supported prefixes.
 const fn si(id: &'static str, dim: Dim, ratio: &'static str, prefixes: Prefixes) -> Builtin {
     Builtin {
         id,
@@ -85,6 +87,7 @@ const fn si(id: &'static str, dim: Dim, ratio: &'static str, prefixes: Prefixes)
     }
 }
 
+/// Build a length unit from its id and ratio text, enabling square and cubic forms.
 const fn sq(id: &'static str, ratio: &'static str) -> Builtin {
     Builtin {
         id,
@@ -168,7 +171,7 @@ const BUILTINS: &[Builtin] = &[
     si("byte", Dim::Data, "8", Prefixes::Data),
 ];
 
-/// The built-in unit table, in a fixed order.
+/// Return the built-in unit table in its fixed order.
 pub fn builtin_units() -> Vec<UnitDef> {
     BUILTINS
         .iter()
@@ -187,7 +190,7 @@ pub fn builtin_units() -> Vec<UnitDef> {
         .collect()
 }
 
-/// `"0.0254"`, or a fraction such as `"5/9"`.
+/// Parse a base ratio from decimal or fraction text such as `5/9`.
 fn parse_ratio(text: &str) -> Num {
     match text.split_once('/') {
         Some((n, d)) => Num::exact(n).div(Num::exact(d)).unwrap_or(Num::ONE),
@@ -204,6 +207,7 @@ pub struct Prefix {
     pub negative: bool,
 }
 
+/// Build an SI prefix with the given id, scale text, and negative-exponent flag.
 const fn p(id: &'static str, factor: &'static str, negative: bool) -> Prefix {
     Prefix {
         id,
@@ -213,6 +217,7 @@ const fn p(id: &'static str, factor: &'static str, negative: bool) -> Prefix {
     }
 }
 
+/// Build a binary prefix from its id and scale text.
 const fn b(id: &'static str, factor: &'static str) -> Prefix {
     Prefix {
         id,
@@ -265,14 +270,46 @@ pub struct UnitRef {
     pub superscript: bool,
 }
 
+/// The assigned size of an em, in pixels or a fixed physical length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EmLength {
+    Pixels(Num),
+    Metres(Num),
+}
+
+impl EmLength {
+    /// Multiply this length by the given factor while keeping its basis.
+    pub fn scale(self, factor: Num) -> Self {
+        match self {
+            Self::Pixels(n) => Self::Pixels(n.mul(factor)),
+            Self::Metres(n) => Self::Metres(n.mul(factor)),
+        }
+    }
+}
+
 /// Document-level settings that CSS units depend on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UnitEnv {
     pub ppi: Num,
-    pub em_px: Num,
+    pub em: EmLength,
+}
+
+impl UnitEnv {
+    /// Convert a pixel amount to metres using this environment's PPI.
+    /// Invalid or unrepresentable scales return NaN.
+    fn pixel_metres(self, pixels: Num) -> Num {
+        if self.ppi.is_negative() || !self.ppi.is_finite() {
+            return Num::Float(f64::NAN);
+        }
+        Num::exact("0.0254")
+            .mul(pixels)
+            .div(self.ppi)
+            .unwrap_or(Num::Float(f64::NAN))
+    }
 }
 
 impl UnitRef {
+    /// Build an unprefixed, first-power unit reference for a definition index.
     pub fn plain(def: usize) -> Self {
         Self {
             def: u16::try_from(def).unwrap_or(u16::MAX),
@@ -282,6 +319,7 @@ impl UnitRef {
         }
     }
 
+    /// Return this unit with the given power and with the superscript marker cleared.
     pub fn with_power(self, power: u8) -> Self {
         Self {
             power,
@@ -290,6 +328,7 @@ impl UnitRef {
         }
     }
 
+    /// Return this unit's prefix definition, if it has a valid prefix index.
     pub fn prefix(self) -> Option<&'static Prefix> {
         self.prefix.and_then(|p| PREFIXES.get(usize::from(p)))
     }
@@ -297,8 +336,10 @@ impl UnitRef {
 
 /// The unit table and the conversions that need it.
 pub trait UnitTable {
+    /// Return the definition referenced by the unit.
     fn unit_def(&self, unit: UnitRef) -> &UnitDef;
 
+    /// Return the dimension of the unit, accounting for square and cubic powers.
     fn dim(&self, unit: UnitRef) -> Dim {
         match unit.power {
             2 => Dim::Area,
@@ -307,41 +348,56 @@ pub trait UnitTable {
         }
     }
 
-    /// Base units per one of `unit`.
+    /// Return base units per one of this unit, using the given CSS settings.
     fn ratio(&self, unit: UnitRef, env: UnitEnv) -> Num {
         let mut ratio = match self.unit_def(unit).factor {
             Factor::Ratio(r) => r,
-            Factor::Pixel => Num::exact("0.0254").div(env.ppi).unwrap_or(Num::ZERO),
-            Factor::Em => Num::exact("0.0254")
-                .mul(env.em_px)
-                .div(env.ppi)
-                .unwrap_or(Num::ZERO),
+            Factor::Pixel => env.pixel_metres(Num::ONE),
+            Factor::Em => match env.em {
+                EmLength::Pixels(n) => env.pixel_metres(n),
+                EmLength::Metres(n) => n,
+            },
         };
+        if matches!(self.unit_def(unit).factor, Factor::Pixel | Factor::Em)
+            && (ratio.is_negative() || ratio.is_zero() || !ratio.is_finite())
+        {
+            return Num::Float(f64::NAN);
+        }
         if let Some(prefix) = unit.prefix() {
             ratio = ratio.mul(Num::exact(prefix.factor));
         }
         ratio.pow(Num::int(i64::from(unit.power.max(1))))
     }
 
-    /// Convert `value` between two units of the same dimension.
+    /// Convert `value` from one unit to another of the same dimension
+    /// using the document's CSS settings. Invalid ratios give no result.
     fn convert(&self, value: Num, from: UnitRef, to: UnitRef, env: UnitEnv) -> Option<Num> {
+        let from_ratio = self.ratio(from, env);
+        let to_ratio = self.ratio(to, env);
+        if !from_ratio.is_finite() || !to_ratio.is_finite() {
+            return None;
+        }
         if from == to {
             return Some(value);
         }
-        let base = value
-            .add(self.unit_def(from).offset)
-            .mul(self.ratio(from, env));
-        Some(base.div(self.ratio(to, env))?.sub(self.unit_def(to).offset))
+        let base = value.add(self.unit_def(from).offset).mul(from_ratio);
+        Some(base.div(to_ratio)?.sub(self.unit_def(to).offset))
     }
 }
 
 impl UnitTable for [UnitDef] {
+    /// Return the definition referenced by the unit.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the table is empty.
     fn unit_def(&self, unit: UnitRef) -> &UnitDef {
         let index = usize::from(unit.def).min(self.len().saturating_sub(1));
         &self[index]
     }
 }
 
+/// Return the index of the first unit definition with the given id, if present.
 pub fn unit_index(units: &[UnitDef], id: &str) -> Option<usize> {
     units.iter().position(|u| u.id == id)
 }
@@ -352,9 +408,14 @@ mod tests {
 
     const ENV: UnitEnv = UnitEnv {
         ppi: Num::Float(96.0),
-        em_px: Num::Float(16.0),
+        em: EmLength::Pixels(Num::Float(16.0)),
     };
 
+    /// Return the plain test unit for an id in the supplied definitions.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the id is absent from the table.
     fn unit(units: &[UnitDef], id: &str) -> UnitRef {
         UnitRef::plain(unit_index(units, id).expect("known unit"))
     }
@@ -385,9 +446,6 @@ mod tests {
             unit(&units, "fahrenheit"),
             ENV,
         );
-        let shown = f
-            .and_then(Num::to_decimal)
-            .map(|d| d.round_dp(10).normalize().to_string());
-        assert_eq!(shown, Some("212".into()));
+        assert_eq!(f.map(|n| n.round_dp(10).to_f64()), Some(212.0), "{f:?}");
     }
 }

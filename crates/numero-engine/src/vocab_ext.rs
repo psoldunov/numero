@@ -3,7 +3,7 @@
 
 use crate::num::Num;
 use crate::units::{Dim, Factor, PREFIXES, Prefixes, UnitDef, UnitRef, UnitTable, unit_index};
-use crate::vocab::{Func, Meaning, Vocab, split_variants};
+use crate::vocab::{Func, Meaning, Vocab, english, split_variants};
 
 impl Vocab {
     /// Numi-style unit id: `m`, `km`, `m2`, `foot3`, `GiB`, `USD`.
@@ -16,12 +16,13 @@ impl Vocab {
         };
         let prefixed = match unit.prefix() {
             Some(prefix) => {
-                let symbol = self
+                let english = english();
+                let symbol = english
                     .prefix_symbols
                     .get(usize::from(unit.prefix.unwrap_or(0)))
                     .cloned()
                     .unwrap_or_default();
-                let unit_symbol = self
+                let unit_symbol = english
                     .unit_symbols
                     .get(usize::from(unit.def))
                     .cloned()
@@ -49,33 +50,40 @@ impl Vocab {
         if let Some(&code) = self.currency_index.get(id) {
             return Some(UnitLike::Currency(code));
         }
-        let (stem, power) = match id.strip_suffix(['2', '3']) {
-            Some(stem) => (stem, if id.ends_with('2') { 2 } else { 3 }),
-            None => (id, 1),
-        };
-        let stem = if stem == "m" { "meter" } else { stem };
-        if let Some(index) = unit_index(&self.units, stem) {
-            return Some(UnitLike::Unit(UnitRef {
-                power,
-                ..UnitRef::plain(index)
-            }));
+        if let Some(unit) = self.unpowered_by_id(id) {
+            return Some(UnitLike::Unit(unit));
         }
-        self.prefixed_by_id(stem)
-            .map(|u| UnitLike::Unit(u.with_power(power)))
+        let stem = id.strip_suffix(['2', '3'])?;
+        let unit = self.unpowered_by_id(stem)?;
+        let power = if id.ends_with('2') { 2 } else { 3 };
+        self.unit_def(unit)
+            .powers
+            .then_some(UnitLike::Unit(unit.with_power(power)))
     }
 
-    fn prefixed_by_id(&self, id: &str) -> Option<UnitRef> {
-        (0..self.units.len()).find_map(|index| {
-            let format = self.unit_symbols.get(index)?;
-            let def = &self.units[index];
+    /// Looks up an exact unit ID, or a built-in prefixed ID, without
+    /// interpreting trailing digits as powers.
+    fn unpowered_by_id(&self, id: &str) -> Option<UnitRef> {
+        let base = if id == "m" { "meter" } else { id };
+        unit_index(&self.units, base)
+            .map(UnitRef::plain)
+            .or_else(|| Self::prefixed_by_id(id))
+    }
+
+    /// Resolves an English prefixed ID such as `km` or `kilometer` to its unit.
+    fn prefixed_by_id(id: &str) -> Option<UnitRef> {
+        let english = english();
+        english.units.iter().enumerate().find_map(|(index, def)| {
+            let format = &english.unit_symbols[index];
             PREFIXES
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| Self::prefix_allowed(def, p))
                 .find_map(|(p, prefix)| {
-                    let symbol = &self.prefix_symbols[p];
-                    let by_symbol = !symbol.is_empty() && id == format!("{symbol}{format}");
-                    let by_name = id == format!("{}{}", prefix.id, def.id);
+                    let symbol = &english.prefix_symbols[p];
+                    let by_symbol = !symbol.is_empty()
+                        && id.strip_prefix(symbol.as_str()) == Some(format.as_str());
+                    let by_name = id.strip_prefix(prefix.id) == Some(def.id.as_str());
                     (by_symbol || by_name).then(|| UnitRef {
                         prefix: u8::try_from(p).ok(),
                         ..UnitRef::plain(index)

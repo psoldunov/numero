@@ -4863,6 +4863,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "iana-time-zone",
  "rust_decimal",
  "thiserror 2.0.21",
 ]

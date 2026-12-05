@@ -34,6 +34,7 @@ pub struct Match {
 }
 
 impl Default for Trie {
+    /// Create an empty trie with its root node.
     fn default() -> Self {
         Self {
             nodes: vec![Node::default()],
@@ -71,6 +72,7 @@ fn fold(c: char) -> char {
     }
 }
 
+/// Whether the character belongs to a word for boundary matching.
 pub fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -108,10 +110,11 @@ impl Trie {
 
     /// Whether a phrase (any meaning) is known, in exactly this case.
     pub fn contains(&self, phrase: &str) -> bool {
-        self.find(phrase, 0, false)
+        self.find(phrase, 0, false, false)
             .is_some_and(|m| m.end == phrase.len())
     }
 
+    /// Insert the missing nodes for a phrase and return its terminal node index.
     fn walk_insert(&mut self, phrase: &str) -> usize {
         let mut node = 0usize;
         for c in phrase.chars().map(fold) {
@@ -137,10 +140,28 @@ impl Trie {
     /// The longest phrase starting at byte `start` of `line` that ends on a
     /// word boundary. The caller checks the boundary before `start`.
     pub fn longest_match(&self, line: &str, start: usize) -> Option<Match> {
-        self.find(line, start, true)
+        self.find(line, start, true, false)
     }
 
-    fn find(&self, line: &str, start: usize, lower_case_retry: bool) -> Option<Match> {
+    /// The longest phrase at byte `start` of `line` for the lexer,
+    /// allowing a unit or currency to stop immediately before a digit.
+    pub fn longest_lexical_match(&self, line: &str, start: usize) -> Option<Match> {
+        self.find(line, start, true, true)
+    }
+
+    /// Return the longest phrase at byte `start` of `line`. The two flags
+    /// control the lowercase fallback and whether unit and currency
+    /// matches may end before a glued numeric literal.
+    ///
+    /// The lowercase retry reads `KB` as `kb` (kilobit) when exact-case
+    /// matching finds no meaning (§1.1 [oracle]).
+    fn find(
+        &self,
+        line: &str,
+        start: usize,
+        lower_case_retry: bool,
+        glued_number: bool,
+    ) -> Option<Match> {
         let mut node = 0usize;
         let mut best = None;
         let mut chars = line[start..].char_indices().peekable();
@@ -157,7 +178,11 @@ impl Trie {
                 continue;
             }
             let end = start + offset + c.len_utf8();
-            if self.nodes[node].entries.is_empty() || !ends_on_boundary(line, end, c) {
+            let boundary = ends_on_boundary(line, end, c);
+            let before_digit = glued_number
+                && !c.is_ascii_digit()
+                && line.as_bytes().get(end).is_some_and(u8::is_ascii_digit);
+            if self.nodes[node].entries.is_empty() || !(boundary || before_digit) {
                 continue;
             }
             let text = &line[start..end];
@@ -166,14 +191,15 @@ impl Trie {
                     .entries
                     .iter()
                     .map(|&e| &self.entries[e as usize])
+                    .filter(|e| {
+                        boundary || matches!(e.meaning, Meaning::Unit(_) | Meaning::Currency(_))
+                    })
             };
             let mut meanings: Vec<Meaning> = entries()
                 .filter(|e| !e.case_sensitive || same_words(&e.phrase, text))
                 .map(|e| e.meaning)
                 .collect();
             if meanings.is_empty() && lower_case_retry {
-                // Numi retries an unknown phrase in lower case: `KB` is
-                // `kb` (kilobit), `G` is `g`, `NM` is `nm` (§1.1 [oracle]).
                 let lower = text.to_lowercase();
                 meanings = entries()
                     .filter(|e| same_words(&e.phrase, &lower))
@@ -188,6 +214,7 @@ impl Trie {
     }
 }
 
+/// Whether the phrase ending at byte `end` of `line` has a right word boundary, given its last character.
 fn ends_on_boundary(line: &str, end: usize, last: char) -> bool {
     if !is_word_char(last) {
         return true;
@@ -198,6 +225,7 @@ fn ends_on_boundary(line: &str, end: usize, last: char) -> bool {
         .is_none_or(|next| !is_word_char(next))
 }
 
+/// Whether phrase and text have identical words after ignoring whitespace differences.
 fn same_words(phrase: &str, text: &str) -> bool {
     phrase.split_whitespace().eq(text.split_whitespace())
 }

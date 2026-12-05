@@ -27,6 +27,7 @@ pub struct ScriptValue {
 }
 
 impl ScriptValue {
+    /// Creates a script value with the given number and optional unit ID.
     pub fn new(number: f64, unit_id: Option<&str>) -> Self {
         Self {
             number,
@@ -36,6 +37,7 @@ impl ScriptValue {
 }
 
 impl From<f64> for ScriptValue {
+    /// Wraps a floating-point number as a unitless script value.
     fn from(number: f64) -> Self {
         Self {
             number,
@@ -80,6 +82,7 @@ pub struct ExtFunction {
 }
 
 impl fmt::Debug for ExtFunction {
+    /// Writes the registered extension ID to the debug formatter.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExtFunction")
             .field("id", &self.id)
@@ -99,6 +102,11 @@ pub enum ExtensionError {
     UnknownLocale(String),
 }
 
+/// Converts a finite script number into the engine's numeric representation.
+///
+/// # Errors
+///
+/// Returns an invalid-number error for NaN and infinity.
 fn number(f: f64) -> Result<Num, ExtensionError> {
     if !f.is_finite() {
         return Err(ExtensionError::Invalid("number"));
@@ -159,13 +167,11 @@ pub fn to_script(value: &Value, vocab: &Vocab) -> ScriptValue {
 /// Run extension function `index` on evaluated arguments.
 pub fn call(index: u16, args: &[Value], scope: &Scope<'_>) -> Eval<Value> {
     let Some(function) = scope.functions.get(usize::from(index)) else {
-        return fail("unknown function");
+        return fail();
     };
     let script_args: Vec<ScriptValue> = args.iter().map(|v| to_script(v, scope.vocab)).collect();
     match (function.run)(&script_args) {
-        Ok(result) => {
-            to_value(&result, scope.vocab, scope.ctx.local_tz).or_else(|e| fail(e.to_string()))
-        }
-        Err(message) => fail(message),
+        Ok(result) => to_value(&result, scope.vocab, scope.ctx.local_tz).or_else(|_| fail()),
+        Err(_) => fail(),
     }
 }

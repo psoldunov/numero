@@ -21,22 +21,37 @@ use crate::vocab::Func;
 const MAX_FACTORIAL: f64 = 170.0;
 
 /// An `f64` result as Numi stores it.
+///
+/// # Errors
+/// Returns a line error for a non-finite result or exponent outside the decimal range.
 fn clean(f: f64) -> Eval<Num> {
-    Num::from_double(f).map_or_else(|| fail("result is not a number"), Ok)
+    Num::from_double(f).map_or_else(fail, Ok)
 }
 
+/// Extract the argument's numeric magnitude as a float.
+///
+/// # Errors
+/// Returns a line error for a date.
 fn plain_arg(value: Value) -> Eval<f64> {
     Ok(quantity(value)?.n.to_f64())
 }
 
+/// Check that the argument count falls in the given inclusive range.
+///
+/// # Errors
+/// Returns an empty-value error if the argument count is wrong.
 fn arity(args: &[Value], min: usize, max: usize) -> Eval<()> {
     if (min..=max).contains(&args.len()) {
         Ok(())
     } else {
-        fail_empty("wrong number of arguments")
+        fail_empty()
     }
 }
 
+/// Call the given built-in or extension with its operands and evaluation scope.
+///
+/// # Errors
+/// Returns a line error for invalid arguments or an invalid result.
 pub fn call(func: Func, args: &[Value], scope: &Scope<'_>) -> Eval<Value> {
     if let Func::Custom(index) = func {
         return ext::call(index, args, scope);
@@ -68,14 +83,22 @@ pub fn call(func: Func, args: &[Value], scope: &Scope<'_>) -> Eval<Value> {
         Func::Cosh => plain(first, f64::cosh),
         Func::Tanh => plain(first, f64::tanh),
         Func::FromUnix => dates::from_unix(first, scope.ctx),
-        Func::Custom(_) => fail("unreachable"),
+        Func::Custom(_) => fail(),
     }
 }
 
+/// Apply a floating-point function to the argument and return a unitless value.
+///
+/// # Errors
+/// Returns a line error for a date or an unrepresentable result.
 fn plain(value: Value, f: fn(f64) -> f64) -> Eval<Value> {
     Ok(Value::plain(clean(f(plain_arg(value)?))?))
 }
 
+/// Apply a numeric function to the argument while keeping its unit and format.
+///
+/// # Errors
+/// Returns a line error for a date.
 fn keep_unit(value: Value, f: impl Fn(Num) -> Num) -> Eval<Value> {
     let q = quantity(value)?;
     Ok(Value::Q(q.map(f(q.n))))
@@ -84,6 +107,9 @@ fn keep_unit(value: Value, f: impl Fn(Num) -> Num) -> Eval<Value> {
 /// `sqrt(16 m)` = `4 m`, `sqrt(16 m2)` = `4 m²`: computed in `f64` with
 /// the unit unchanged, except that a power written `²`/`³` matching the
 /// root goes away (`sqrt(16 km²)` = `4 km`).
+///
+/// # Errors
+/// Returns a line error for a date or unrepresentable result.
 fn root_of(value: Value, degree: u8, f: fn(f64) -> f64) -> Eval<Value> {
     let q = quantity(value)?;
     let n = clean(f(q.n.to_f64()))?;
@@ -94,9 +120,13 @@ fn root_of(value: Value, degree: u8, f: fn(f64) -> f64) -> Eval<Value> {
     Ok(Value::Q(Quantity { n, unit, ..q }))
 }
 
+/// Read a degree and a radicand and return the corresponding unitless root.
+///
+/// # Errors
+/// Returns a line error for missing arguments or an unrepresentable root.
 fn nth_root(args: &[Value]) -> Eval<Value> {
     let [degree, x] = args else {
-        return fail("root needs a degree and a number");
+        return fail();
     };
     let (n, x) = (plain_arg(*degree)?, plain_arg(*x)?);
     let odd = n.fract() == 0.0 && (n as i64) % 2 != 0;
@@ -108,9 +138,13 @@ fn nth_root(args: &[Value]) -> Eval<Value> {
     Ok(Value::plain(clean(r)?))
 }
 
+/// Read a base and argument and return their unitless logarithm.
+///
+/// # Errors
+/// Returns a line error when the arguments or result are invalid.
 fn log(args: &[Value]) -> Eval<Value> {
     let [base, x] = args else {
-        return fail_empty("log needs a base and a number");
+        return fail_empty();
     };
     let result = plain_arg(*x)?.log2() / plain_arg(*base)?.log2();
     Ok(Value::plain(clean(result)?))
@@ -118,10 +152,13 @@ fn log(args: &[Value]) -> Eval<Value> {
 
 /// Γ(x + 1) in `f64`, as Numi's `tgamma`: whole numbers give the double
 /// nearest the exact factorial, others use Lanczos.
+///
+/// # Errors
+/// Returns a line error for dates, gamma poles or unrepresentable results.
 fn factorial(value: Value) -> Eval<Value> {
     let x = plain_arg(value)?;
-    if x > MAX_FACTORIAL {
-        return fail("factorial too large");
+    if x > MAX_FACTORIAL || (x < 0.0 && x.fract() == 0.0) {
+        return fail();
     }
     if x.fract() == 0.0 && x >= 0.0 {
         let n = x as i64;
@@ -163,6 +200,10 @@ fn gamma(x: f64) -> f64 {
     (2.0 * PI).sqrt() * t.powf(x + 0.5) * (-t).exp() * sum
 }
 
+/// Round the first argument to the optional decimal places, preserving its unit.
+///
+/// # Errors
+/// Returns a line error if an argument is a date.
 fn round(args: &[Value]) -> Eval<Value> {
     let digits = match args.get(1) {
         Some(d) => u32::try_from(plain_arg(*d)? as i64).unwrap_or(0),
@@ -171,14 +212,19 @@ fn round(args: &[Value]) -> Eval<Value> {
     keep_unit(args[0], |n| n.round_dp(digits))
 }
 
-/// `sin`/`cos`/`tan`: unitless means degrees.
+/// Evaluate the given trigonometric function on the argument in radians,
+/// using the scope to convert units and treating unitless input as degrees.
+/// Snap floating-point residue near zero to zero (as for sin(180°)).
+///
+/// # Errors
+/// Returns a line error for invalid inputs or an unrepresentable result.
 fn trig(value: Value, f: fn(f64) -> f64, scope: &Scope<'_>) -> Eval<Value> {
     let q = quantity(value)?;
     let (Some(radian), Some(degree)) = (
         unit_ref(scope.vocab, "radian"),
         unit_ref(scope.vocab, "degree"),
     ) else {
-        return fail("no angle units");
+        return fail();
     };
     let from = match q.unit {
         Unit::Phys(u) if scope.vocab.dim(u) == Dim::Angle => u,
@@ -189,24 +235,26 @@ fn trig(value: Value, f: fn(f64) -> f64, scope: &Scope<'_>) -> Eval<Value> {
         .convert(q.n, from, radian, scope.env)
         .unwrap_or(q.n);
     let result = f(radians.to_f64());
-    // sin(180°) is 1.2e-16 in binary floating point; show it as 0.
     let result = if result.abs() < 1e-15 { 0.0 } else { result };
     Ok(Value::plain(clean(result)?))
 }
 
 /// `arcsin`/`arccos`/`arctan`: computed in radians, answered in degrees
 /// with the `°` unit, so `arctan 1 in rad` converts back (§9 [oracle]).
+///
+/// # Errors
+/// Returns a line error for invalid inputs or an unavailable angle conversion.
 fn inverse_trig(value: Value, f: fn(f64) -> f64, scope: &Scope<'_>) -> Eval<Value> {
     let radians = clean(f(plain_arg(value)?))?;
     let (Some(radian), Some(degree)) = (
         unit_ref(scope.vocab, "radian"),
         unit_ref(scope.vocab, "degree"),
     ) else {
-        return fail("no angle units");
+        return fail();
     };
     let degrees = scope
         .vocab
         .convert(radians, radian, degree, scope.env)
-        .map_or_else(|| fail("cannot convert"), Ok)?;
+        .map_or_else(fail, Ok)?;
     Ok(Value::Q(Quantity::with(degrees, Unit::Phys(degree))))
 }
