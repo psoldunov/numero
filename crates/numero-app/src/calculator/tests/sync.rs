@@ -526,6 +526,35 @@ fn a_confirmed_delete_leaves_a_file_replaced_since_it_was_shown(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_confirmed_delete_checks_the_file_when_the_folder_cant_be_listed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, second) = two_calculations(&view, "second", cx);
+    let folder = dir.path().join("calculations");
+    let allow = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    for id in [first, second] {
+        with_view(&view, cx, |calculator, window, cx| {
+            calculator.delete_pressed(&id, window, cx);
+        });
+        std::fs::write(path_of(dir.path(), &id), "replaced by sync").unwrap();
+        allow(0o300);
+        with_view(&view, cx, |calculator, window, cx| {
+            calculator.delete_pressed(&id, window, cx);
+        });
+        allow(0o700);
+
+        let kept = std::fs::read_to_string(path_of(dir.path(), &id)).unwrap();
+        assert_eq!(kept, "replaced by sync", "{id}");
+    }
+}
+
+#[gpui::test]
 fn the_apps_own_writes_are_not_changes_in_the_folder(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));

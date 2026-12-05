@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::mem;
 use std::time::Duration;
 
-use gpui::{Context, Entity, Window};
+use gpui::{App, Context, Entity, Window};
 use gpui_component::input::{InputEvent, InputState};
 
 use super::Calculator;
@@ -179,7 +179,8 @@ impl Calculator {
 
     /// Asks before deleting `id`: the first press arms the delete, the
     /// second one carries it out in `window`. The folder is read again
-    /// before that, and a file changed or gone elsewhere since it was shown
+    /// before that, and the file itself too, since that reading may fail on
+    /// another entry: a file changed, gone or unreadable since it was shown
     /// takes the confirmation back, which the footer says.
     pub(crate) fn delete_pressed(
         &mut self,
@@ -189,15 +190,41 @@ impl Calculator {
     ) {
         if self.pending_delete.as_ref() == Some(id) {
             self.rescan(window, cx);
-            if self.pending_delete.take().is_some() {
+            let confirmed = self.confirmed.take();
+            let unchanged = confirmed.is_some() && confirmed == self.text_on_disk(id);
+            if self.pending_delete.take().is_some() && unchanged {
                 self.delete_calculation(id, window, cx);
             } else {
                 self.show_notice("Changed in the calculations folder: not deleted", cx);
             }
         } else {
+            self.confirmed = self.text_shown(id, cx);
             self.pending_delete = Some(id.clone());
             cx.notify();
         }
+    }
+
+    /// Returns the text the file of `id` should hold if it is as the user
+    /// sees it: the editor's for the open calculation, the list's for
+    /// another. What the file holds now stands in where neither says: for
+    /// unsaved edits, or a calculation not listed. `None` when that can't be
+    /// read.
+    fn text_shown(&self, id: &CalculationId, cx: &App) -> Option<String> {
+        let shown = if self.current.as_ref() != Some(id) {
+            self.entries
+                .iter()
+                .find(|entry| entry.id == *id)
+                .map(|entry| entry.text.clone())
+        } else {
+            (self.revision == self.saved_revision).then(|| self.text(cx))
+        };
+        shown.or_else(|| self.text_on_disk(id))
+    }
+
+    /// Returns what the file of `id` holds now, if it can be read.
+    pub(super) fn text_on_disk(&self, id: &CalculationId) -> Option<String> {
+        let entry = self.library.as_ref()?.entry(id).ok()?;
+        Some(entry.text)
     }
 
     /// Deletes `id`. Deleting the open calculation drops its unsaved edits

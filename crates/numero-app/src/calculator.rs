@@ -139,6 +139,9 @@ pub(crate) struct Calculator {
     /// The calculation whose delete was pressed once, waiting for the
     /// second press that confirms it.
     pub(crate) pending_delete: Option<CalculationId>,
+    /// What the file of [`Calculator::pending_delete`] held as the user was
+    /// asked to confirm, which it must still hold to be deleted.
+    confirmed: Option<String>,
     /// Counts edits, so a save knows whether it caught the latest one.
     revision: u64,
     saved_revision: u64,
@@ -252,6 +255,7 @@ impl Calculator {
             entries: Vec::new(),
             matches: Vec::new(),
             pending_delete: None,
+            confirmed: None,
             revision: 0,
             saved_revision: 0,
             _save: None,
