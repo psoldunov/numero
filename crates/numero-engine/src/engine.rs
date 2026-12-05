@@ -26,8 +26,8 @@ pub struct Engine {
     functions: Vec<ExtFunction>,
 }
 
-/// A whole document's results plus Numi's bottom-bar grand total: every
-/// line result added together, skipping the ones that cannot be added.
+/// A whole document's results and the bottom-bar total. An error line or
+/// an incompatible addition clears the total.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Evaluation {
     pub lines: Vec<LineResult>,
@@ -36,6 +36,7 @@ pub struct Evaluation {
 }
 
 impl fmt::Debug for Engine {
+    /// Writes engine settings and registrations to the debug formatter.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Engine")
             .field("config", &self.config)
@@ -49,12 +50,14 @@ impl fmt::Debug for Engine {
 }
 
 impl Default for Engine {
+    /// Returns an English engine with default formatting.
     fn default() -> Self {
         Self::new(Config::default())
     }
 }
 
 impl Engine {
+    /// Builds an English engine using the supplied configuration.
     pub fn new(config: Config) -> Self {
         Self {
             config,
@@ -67,18 +70,22 @@ impl Engine {
         }
     }
 
+    /// Returns the current formatting and CSS settings.
     pub fn config(&self) -> &Config {
         &self.config
     }
 
+    /// Replaces the formatting and CSS settings with the given configuration.
     pub fn set_config(&mut self, config: Config) {
         self.config = config;
     }
 
+    /// Replaces the exchange rates with the supplied table.
     pub fn set_rates(&mut self, rates: Rates) {
         self.rates = rates;
     }
 
+    /// Returns the current exchange rates.
     pub fn rates(&self) -> &Rates {
         &self.rates
     }
@@ -88,6 +95,7 @@ impl Engine {
         vocab::locales().collect()
     }
 
+    /// Returns the current vocabulary locale ID.
     pub fn locale(&self) -> &str {
         &self.locale
     }
@@ -211,6 +219,7 @@ impl Engine {
         }
     }
 
+    /// Evaluates the document with the given clock and zone, returning lines and total.
     fn run(&self, document: &str, ctx: &EvalContext) -> doc::Outcome {
         let globals: Vec<(String, Value)> = self
             .globals

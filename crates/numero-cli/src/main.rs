@@ -65,6 +65,7 @@ fn read_document(path: Option<&Path>) -> io::Result<String> {
     }
 }
 
+/// Returns fresh rates when requested and available, or falls back to the cache.
 fn load_rates(fetch: bool) -> Option<numero_engine::Rates> {
     if fetch {
         match numero_rates::fetch() {
@@ -80,6 +81,7 @@ fn load_rates(fetch: bool) -> Option<numero_engine::Rates> {
     numero_rates::load_cached()
 }
 
+/// Loads scripts into the supplied engine and prints extension errors to stderr.
 fn load_extensions(engine: &mut Engine) {
     let Some(dir) = numero_extensions::extensions_dir() else {
         return;

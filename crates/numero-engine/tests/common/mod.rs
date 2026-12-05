@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use chrono::{TimeZone, Utc};
 use numero_engine::{Config, Engine, EvalContext, LineKind, LineResult, Rates};
 
+/// Returns the pinned October 2026 clock in Berlin.
 pub fn ctx() -> EvalContext {
     EvalContext {
         now: Utc
@@ -19,6 +20,7 @@ pub fn ctx() -> EvalContext {
     }
 }
 
+/// Returns fixed exchange rates for deterministic currency tests.
 pub fn rates() -> Rates {
     let per_usd: HashMap<String, f64> = [
         ("EUR", 0.9),
@@ -36,6 +38,7 @@ pub fn rates() -> Rates {
     }
 }
 
+/// Creates a default engine with the fixed test exchange rates.
 pub fn engine() -> Engine {
     let mut engine = Engine::new(Config::default());
     engine.set_rates(rates());
@@ -71,6 +74,7 @@ pub fn check_with(engine: &Engine, cases: &[(&str, &str)]) {
     );
 }
 
+/// Checks the last line of each supplied document against its expected display.
 pub fn check(cases: &[(&str, &str)]) {
     check_with(&engine(), cases);
 }

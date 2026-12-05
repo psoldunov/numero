@@ -158,6 +158,7 @@ pub enum Kind {
 }
 
 impl Meaning {
+    /// Returns the phrase-deduplication class for this meaning.
     pub fn kind(self) -> Kind {
         match self {
             Meaning::Unit(_) => Kind::Unit,
@@ -195,6 +196,7 @@ pub struct Vocab {
 }
 
 impl UnitTable for Vocab {
+    /// Returns the vocabulary's definition for the given unit reference.
     fn unit_def(&self, unit: UnitRef) -> &UnitDef {
         self.units.as_slice().unit_def(unit)
     }
@@ -204,6 +206,7 @@ static ENGLISH: LazyLock<Arc<Vocab>> =
     LazyLock::new(|| Arc::new(Vocab::build(&[(EN_VOCAB, EN_CURRENCY)])));
 static OTHERS: LazyLock<Mutex<HashMap<&'static str, Arc<Vocab>>>> = LazyLock::new(Mutex::default);
 
+/// Returns the shared English vocabulary.
 pub fn english() -> Arc<Vocab> {
     Arc::clone(&ENGLISH)
 }
@@ -238,10 +241,12 @@ fn ordered_pairs(text: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Returns a lookup table of the key-value pairs in the supplied locale text.
 fn pairs(text: &str) -> Table<'_> {
     ordered_pairs(text).into_iter().collect()
 }
 
+/// Splits a comma-separated phrase list into trimmed nonempty phrases.
 pub fn split_variants(value: &str) -> impl Iterator<Item = &str> {
     value.split(',').map(str::trim).filter(|v| !v.is_empty())
 }
@@ -296,6 +301,7 @@ impl Vocab {
         this
     }
 
+    /// Registers a phrase and its meaning unless the unit spelling is excluded.
     pub(crate) fn insert(&mut self, phrase: &str, meaning: Meaning) {
         if matches!(meaning, Meaning::Unit(_)) && UNMATCHED.contains(&phrase) {
             return;
@@ -303,12 +309,14 @@ impl Vocab {
         self.trie.insert(phrase, is_case_sensitive(phrase), meaning);
     }
 
+    /// Registers all supplied phrases with the same meaning.
     fn insert_all(&mut self, variants: &[&str], meaning: Meaning) {
         for variant in variants {
             self.insert(variant, meaning);
         }
     }
 
+    /// Registers keywords, operators and function names from the locale tables and English extras.
     fn add_words(&mut self, tables: &[Table<'_>], extra: &Table<'_>) {
         use Meaning as M;
         let words: &[(&str, Meaning)] = &[
@@ -391,6 +399,7 @@ impl Vocab {
         }
     }
 
+    /// Loads unit formats and aliases from the supplied tables in priority order.
     fn add_units(&mut self, tables: &[Table<'_>]) {
         self.prefix_symbols = PREFIXES
             .iter()
@@ -423,8 +432,6 @@ impl Vocab {
             let variants = all(tables, &format!("{}.variants", self.units[index].id));
             self.insert_all(&variants, Meaning::Unit(UnitRef::plain(index)));
         }
-        // Cubic units the strings name outright (`cu inch`, `cc`); Numi
-        // 3.35 never wires them up, Numero maps them to in³ and cm³.
         self.alias_cubic(tables, "cbinch", "inch", None);
         self.alias_cubic(
             tables,
@@ -436,6 +443,9 @@ impl Vocab {
         self.add_power_templates(tables);
     }
 
+    /// Registers cubic aliases from the tables for the given ID, base and optional prefix.
+    ///
+    /// Numi 3.35 leaves these aliases unused. Numero maps them to in³ and cm³.
     fn alias_cubic(&mut self, tables: &[Table<'_>], id: &str, base: &str, prefix: Option<usize>) {
         let Some(base) = unit_index(&self.units, base) else {
             return;
@@ -448,6 +458,7 @@ impl Vocab {
         self.insert_all(&all(tables, &format!("{id}.variants")), Meaning::Unit(unit));
     }
 
+    /// Returns whether the unit definition permits the supplied prefix.
     pub(crate) fn prefix_allowed(def: &UnitDef, prefix: &crate::units::Prefix) -> bool {
         match def.prefixes {
             Prefixes::None => false,
@@ -536,6 +547,7 @@ impl Vocab {
         }
     }
 
+    /// Returns length phrases that can take a power, with their case rules and unit references.
     fn length_phrases(&self, tables: &[Table<'_>]) -> Vec<(String, bool, UnitRef)> {
         let mut out = Vec::new();
         for (index, def) in self.units.iter().enumerate().filter(|(_, d)| d.powers) {
@@ -576,6 +588,7 @@ impl Vocab {
         out
     }
 
+    /// Registers currency formats and phrases from ordered key-value pairs.
     fn add_currencies(&mut self, entries: &[(&str, &str)]) {
         for (key, value) in entries {
             let Some((code, field)) = key.split_once('.') else {
@@ -599,7 +612,8 @@ impl Vocab {
         }
     }
 
-    /// The index of a currency code, registering it if new.
+    /// Returns the index of the given currency code and whether it needs a display format.
+    /// Adds a lowercase alias for a new code if the spelling is free (§1.2 [oracle]).
     fn currency(&mut self, code: &str) -> (u16, bool) {
         if let Some(&index) = self.currency_index.get(code) {
             return (index, self.currencies[usize::from(index)].format.is_empty());
@@ -611,8 +625,6 @@ impl Vocab {
         });
         self.currency_index.insert(code.to_string(), index);
         self.trie.insert(code, true, Meaning::Currency(index));
-        // Codes also match in lower case (`5 usd`), unless that spelling
-        // already means something else (`cup`) (§1.2 [oracle]).
         let lower = code.to_lowercase();
         if !self.trie.contains(&lower) {
             self.trie.insert(&lower, true, Meaning::Currency(index));
@@ -657,12 +669,14 @@ impl Vocab {
 mod tests {
     use super::*;
 
+    /// Returns the first English meaning for a complete match on the given phrase.
     fn meaning(phrase: &str) -> Option<Meaning> {
         let vocab = english();
         let m = vocab.trie.longest_match(phrase, 0)?;
         (m.end == phrase.len()).then(|| m.meanings[0])
     }
 
+    /// Checks that symbol case distinguishes metres, scales and data units.
     #[test]
     fn short_symbols_respect_case() {
         assert!(matches!(meaning("m"), Some(Meaning::Unit(_))));
@@ -671,6 +685,7 @@ mod tests {
         assert!(matches!(meaning("Mb"), Some(Meaning::Unit(_))));
     }
 
+    /// Checks that data units accept kilo and reject milli.
     #[test]
     fn data_units_take_no_negative_prefixes() {
         assert!(meaning("mb").is_none());
@@ -678,6 +693,7 @@ mod tests {
         assert!(matches!(meaning("kB"), Some(Meaning::Unit(_))));
     }
 
+    /// Checks case-insensitive matching of words and multiword phrases.
     #[test]
     fn long_phrases_ignore_case() {
         assert!(matches!(meaning("Nautical Miles"), Some(Meaning::Unit(_))));
@@ -688,6 +704,7 @@ mod tests {
         ));
     }
 
+    /// Checks area and volume templates for supported length units.
     #[test]
     fn templates_build_square_and_cubic_units() {
         let Some(Meaning::Unit(u)) = meaning("km²") else {
@@ -702,6 +719,7 @@ mod tests {
         assert!(meaning("square chain").is_none());
     }
 
+    /// Checks that an explicit point alias takes precedence over a generated prefix.
     #[test]
     fn explicit_variants_beat_generated_prefixes() {
         let Some(Meaning::Unit(u)) = meaning("pt") else {
@@ -710,6 +728,7 @@ mod tests {
         assert_eq!(english().unit_def(u).id, "point");
     }
 
+    /// Checks that script unit IDs survive lookup and formatting.
     #[test]
     fn unit_ids_round_trip() {
         let vocab = english();
@@ -729,6 +748,7 @@ mod tests {
         );
     }
 
+    /// Checks that a localized vocabulary also accepts English phrases.
     #[test]
     fn locales_merge_english() {
         let de = for_locale("de").expect("German tables");

@@ -60,6 +60,7 @@ pub struct Config {
 }
 
 impl Default for Config {
+    /// Returns default number formatting and CSS conversion settings.
     fn default() -> Self {
         Self {
             precision: 2,

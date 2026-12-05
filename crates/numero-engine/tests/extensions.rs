@@ -8,6 +8,7 @@ use std::sync::Arc;
 use common::{check_with, ctx, engine, shown};
 use numero_engine::{ExtensionError, FunctionSpec, ScriptValue, UnitSpec};
 
+/// Returns a test unit worth 2.4 metres.
 fn horse() -> UnitSpec {
     UnitSpec {
         id: "horse".into(),
@@ -19,6 +20,7 @@ fn horse() -> UnitSpec {
     }
 }
 
+/// Checks that documents start with extension globals and may override them.
 #[test]
 fn global_variables() {
     let mut engine = engine();
@@ -42,6 +44,7 @@ fn global_variables() {
     );
 }
 
+/// Checks rejection of invalid names, quantities and unit IDs.
 #[test]
 fn global_variables_validate() {
     let mut engine = engine();
@@ -53,6 +56,7 @@ fn global_variables_validate() {
     assert!(engine.set_global_variable("x", f64::NAN.into()).is_err());
 }
 
+/// Checks conversion, arithmetic and display of extension units.
 #[test]
 fn custom_units() {
     let mut engine = engine();
@@ -69,6 +73,7 @@ fn custom_units() {
     );
 }
 
+/// Checks permitted extension bases and rejects invalid ratios.
 #[test]
 fn custom_units_validate() {
     let mut engine = engine();
@@ -94,6 +99,7 @@ fn custom_units_validate() {
     check_with(&engine, &[("1 horse in m", "2,000 m")]);
 }
 
+/// Checks extension function arguments, return values, aliases and errors.
 #[test]
 fn custom_functions() {
     let mut engine = engine();
@@ -140,6 +146,7 @@ fn custom_functions() {
     );
 }
 
+/// Checks that registered units and functions survive locale changes.
 #[test]
 fn extensions_survive_a_locale_change() {
     let mut engine = engine();
@@ -159,6 +166,7 @@ fn extensions_survive_a_locale_change() {
     check_with(&engine, &[("2 horses in m", "4.8 m"), ("zum(1;1)", "2")]);
 }
 
+/// Checks that an extension receives and returns dates as Unix seconds.
 #[test]
 fn dates_cross_as_unix_seconds() {
     let mut engine = engine();
