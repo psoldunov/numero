@@ -89,9 +89,9 @@ pub fn title(text: &str) -> Option<String> {
 pub enum Saved {
     /// The text is in the calculation's file.
     Written,
-    /// The file had changed on disk since the library last read it, so it
-    /// was left alone and the text went to a new calculation, `copy`, which
-    /// is now the open one.
+    /// An external edit, unreadable file or changed filename prevented an
+    /// in-place save. The text went to the new calculation `copy`, which is
+    /// now the open one.
     Conflict { copy: CalculationId },
 }
 
