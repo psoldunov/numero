@@ -181,16 +181,17 @@ fn rejects_a_fiat_table_in_a_different_base() {
     assert!(matches!(parse_fiat(&foreign), Err(Error::Parse(_))));
 }
 
-/// Checks that an unusable inverted crypto quote cannot corrupt an otherwise valid cache.
+/// Checks that an unusable inverted quote is skipped when another coin has a usable quote.
 #[test]
 fn overflowing_crypto_reciprocal_leaves_a_readable_fiat_cache() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rates.json");
     let fiat = HashMap::from([("EUR".to_owned(), 0.86)]);
-    let crypto = parse_crypto(r#"{"bitcoin":{"usd":1e-310}}"#).unwrap();
+    let crypto = parse_crypto(r#"{"bitcoin":{"usd":1e-310},"ethereum":{"usd":2000}}"#).unwrap();
     save_cache_to(&path, &merge(fiat, crypto, None)).unwrap();
     let cached = load_cached_from(&path).unwrap();
     assert_eq!(cached.per_usd["EUR"], 0.86);
+    assert_eq!(cached.per_usd["ETH"], 0.0005);
     assert!(!cached.per_usd.contains_key("BTC"));
 }
 
@@ -235,6 +236,32 @@ fn malformed_crypto_response_keeps_cached_quote_and_timestamp() {
     .unwrap();
     assert_eq!(rates.per_usd["BTC"], 0.00002);
     assert_eq!(rates.fetched_at, Some(ts(1)));
+}
+
+/// Checks that a response with only an unusable known quote keeps cached crypto stale.
+#[test]
+fn unusable_crypto_response_keeps_cached_quote_and_timestamp() {
+    let rates = fetch_with(
+        |url| {
+            Ok(if url == FIAT_URL {
+                FIAT_OK
+            } else {
+                r#"{"bitcoin":{"usd":null}}"#
+            }
+            .into())
+        },
+        || {
+            Some(Rates {
+                per_usd: HashMap::from([("BTC".into(), 0.00002)]),
+                fetched_at: Some(ts(1)),
+            })
+        },
+        &Mutex::new(None),
+    )
+    .unwrap();
+    assert_eq!(rates.per_usd.get("BTC"), Some(&0.00002));
+    assert_eq!(rates.fetched_at, Some(ts(1)));
+    assert_eq!(rates.per_usd["EUR"], 0.86);
 }
 
 /// Checks that a successful crypto response replaces its quotes and drops omitted coins.
