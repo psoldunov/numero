@@ -95,6 +95,66 @@ fn saving_after_an_external_change_writes_a_conflict_copy() {
     assert_eq!(setup.read("Rent.txt"), "Rent\nmerged");
 }
 
+/// Checks that saving local edits preserves invalid UTF-8 and oversized replacements.
+#[test]
+fn saving_after_an_unreadable_replacement_preserves_both_versions() {
+    let oversized = vec![b'x'; 8 * 1024 * 1024 + 1];
+    for replacement in [[0xff].as_slice(), oversized.as_slice()] {
+        let setup = Setup::new();
+        setup.write_external("Rent.txt", "Rent");
+        let mut library = setup.open();
+        let rent = id("Rent.txt");
+        assert_eq!(library.load(&rent).unwrap(), "Rent");
+        let path = setup.folder().join(rent.as_str());
+        fs::write(&path, replacement).unwrap();
+        assert_eq!(library.rescan().modified, std::slice::from_ref(&rent));
+
+        assert_eq!(
+            library.save(&rent, "Rent\nlocal edit").unwrap(),
+            Saved::Conflict {
+                copy: id("Rent (conflict).txt")
+            }
+        );
+        assert_eq!(fs::read(path).unwrap(), replacement);
+        assert_eq!(setup.read("Rent (conflict).txt"), "Rent\nlocal edit");
+    }
+}
+
+/// Checks that saving after a case-only rename leaves independently deletable files.
+#[test]
+fn pending_saves_after_a_case_only_rename_do_not_alias_a_list_entry() {
+    for text in ["Rent", "Rent\nlocal edit"] {
+        let setup = Setup::new();
+        let mut library = setup.open();
+        let original = library.create("Rent").unwrap();
+        let renamed = id("rent.txt");
+        let folder = setup.folder();
+        let old_path = folder.join(original.as_str());
+        let new_path = folder.join(renamed.as_str());
+        fs::rename(&old_path, folder.join("temp")).unwrap();
+        fs::rename(folder.join("temp"), &new_path).unwrap();
+        let changes = library.rescan();
+        assert_eq!(changes.removed, std::slice::from_ref(&original));
+        assert_eq!(changes.added, std::slice::from_ref(&renamed));
+        let old_path_aliases_renamed = old_path.exists();
+
+        let saved = library.save(&original, text).unwrap();
+
+        let local = if old_path_aliases_renamed {
+            let copy = id("Rent (conflict).txt");
+            assert_eq!(saved, Saved::Conflict { copy: copy.clone() });
+            copy
+        } else {
+            assert_eq!(saved, Saved::Written);
+            original
+        };
+        assert_eq!(library.ids(), [local.clone(), renamed]);
+        assert_eq!(setup.read(local.as_str()), text);
+        library.delete(&local).unwrap();
+        assert_eq!(fs::read_to_string(new_path).unwrap(), "Rent");
+    }
+}
+
 /// Checks that saving text already on disk accepts it without creating a copy.
 #[test]
 fn saving_what_is_already_on_disk_is_harmless() {
@@ -248,6 +308,31 @@ fn saving_preserves_the_calculations_permission_bits() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o644
     );
+}
+
+/// Checks that new calculations and conflict copies use the same mode as a plain file write.
+#[test]
+fn new_calculations_and_conflict_copies_use_the_normal_creation_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let setup = Setup::new();
+    setup.write_external("Reference.txt", "reference");
+    let mode = |name| {
+        fs::metadata(setup.folder().join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let mut library = setup.open();
+    let rent = library.create("Rent").unwrap();
+    assert_eq!(mode(rent.as_str()), mode("Reference.txt"));
+
+    setup.write_external(rent.as_str(), "external change");
+    let Saved::Conflict { copy } = library.save(&rent, "local edit").unwrap() else {
+        panic!("expected a conflict copy");
+    };
+    assert_eq!(mode(copy.as_str()), mode("Reference.txt"));
 }
 
 /// Checks that loading and listing reject a symlink substituted for a calculation.

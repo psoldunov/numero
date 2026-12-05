@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -133,15 +133,18 @@ fn read(state_dir: &Path) -> StateFile {
     }
 }
 
-/// Serializes the supplied metadata and atomically installs it in the state directory.
+/// Serializes `file` through a unique sibling temporary file and atomically
+/// installs it in `state_dir`.
 ///
 /// # Errors
 /// Returns an error if serialization, writing or renaming fails.
 fn write(state_dir: &Path, file: &StateFile) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(file).map_err(io::Error::other)?;
     fs::create_dir_all(state_dir)?;
-    let path = path(state_dir);
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, json)?;
-    fs::rename(&temporary, &path)
+    let mut temporary = tempfile::NamedTempFile::new_in(state_dir)?;
+    temporary.write_all(&json)?;
+    temporary
+        .persist(path(state_dir))
+        .map_err(|error| error.error)?;
+    Ok(())
 }

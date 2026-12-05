@@ -108,6 +108,12 @@ pub(crate) fn describe(hotkey: &str) -> String {
     }
 }
 
+/// The shortcut `hotkey` as Preferences shows it in the app `cx`: the keys
+/// the desktop said work it, or else those asked for.
+fn shown(hotkey: &str, cx: &App) -> String {
+    Hotkey::assigned_keys(hotkey, cx).unwrap_or_else(|| describe(hotkey))
+}
+
 /// `key` with its first character in upper case.
 fn key_name(key: &str) -> String {
     let mut chars = key.chars();
@@ -308,7 +314,7 @@ impl Preferences {
         let (label, ink) = match (recording, &hotkey) {
             _ if is_asking(cx) => (WAITING.to_owned(), look.muted),
             (true, _) => ("Press keys…".to_owned(), look.ink),
-            (false, Some(hotkey)) => (describe(hotkey), look.ink),
+            (false, Some(hotkey)) => (shown(hotkey, cx), look.ink),
             (false, None) => ("Record shortcut".to_owned(), look.muted),
         };
         let (track, hover, clear_hover, muted) =
@@ -490,6 +496,20 @@ mod tests {
     fn a_key_no_global_shortcut_can_be_on_is_refused() {
         assert_eq!(press("ctrl-alt-é"), Outcome::Refuse);
         assert_eq!(press("ctrl-volumeup"), Outcome::Refuse);
+    }
+
+    #[gpui::test]
+    fn the_keys_the_desktop_assigned_are_the_ones_shown(cx: &mut TestAppContext) {
+        let asked = Hotkey::parse("ctrl-alt-space").unwrap();
+        cx.update(|cx| asked.assigned("Meta+N".into(), cx));
+
+        cx.update(|cx| {
+            assert_eq!(shown("alt-ctrl-space", cx), "Meta+N");
+            assert_eq!(shown("ctrl-alt-n", cx), describe("ctrl-alt-n"));
+        });
+
+        cx.update(|cx| asked.assigned(String::new(), cx));
+        cx.update(|cx| assert_eq!(shown("ctrl-alt-space", cx), describe("ctrl-alt-space")));
     }
 
     #[test]

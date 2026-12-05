@@ -111,4 +111,13 @@ To remove it, quit Numero and delete `Numero.app`.
 
 ## Your data
 
-Uninstalling does not touch your calculations or settings. On Linux they live in `~/.local/share/numero` (calculations), `~/.config` (settings) and `~/.cache/numero` (exchange rates), following the XDG variables. On macOS they live under `~/Library/Application Support/numero`, `~/Library/Preferences` and `~/Library/Caches/numero`. Delete them by hand to start clean.
+Uninstalling keeps your data. Quit Numero before removing any files you want to reset.
+
+| Data | Linux default | macOS |
+| --- | --- | --- |
+| Calculations | `~/.local/share/numero/calculations` | `~/Library/Application Support/numero/calculations` |
+| Library order and last selection | `~/.local/share/numero/library.json` | `~/Library/Application Support/numero/library.json` |
+| Settings | `~/.config/numero/settings.json` | `~/Library/Application Support/numero/settings.json` |
+| Exchange rates | `~/.cache/numero/rates.json` | `~/Library/Caches/numero/rates.json` |
+
+On Linux, `$XDG_DATA_HOME`, `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME` override the default data, config and cache directories. If you picked a different calculations folder in Preferences, your calculations are there.
