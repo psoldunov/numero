@@ -5,8 +5,9 @@ use std::path::Path;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::{kept_in, library_in, text, type_document};
+use super::{first_run_in, kept_in, library_in, text, type_document};
 use crate::calculator::{Calculator, Sources, keep_language};
+use crate::library::SAMPLE;
 
 /// Sources kept under `dir`, with the extensions in its `extensions` folder.
 fn with_extensions(dir: &Path) -> Sources {
@@ -142,4 +143,21 @@ fn preferences_follow_a_reopened_calculator(cx: &mut TestAppContext) {
     window.update(|_, cx| crate::settings_panel::open(cx));
     window.run_until_parked();
     assert_eq!(window.update(|_, cx| cx.windows().len()), 2);
+}
+
+#[gpui::test]
+fn only_the_first_window_of_the_first_launch_shows_the_sample(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(gpui_component::init);
+    let sources = first_run_in(dir.path());
+    let (view, window) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
+    window.run_until_parked();
+    assert_eq!(text(&view, window), SAMPLE);
+    close(view, window);
+
+    let sources = first_run_in(dir.path());
+    let (view, window) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
+    window.run_until_parked();
+
+    assert_eq!(text(&view, window), "");
 }

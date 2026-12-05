@@ -13,6 +13,7 @@ use super::controls::{
 };
 use super::look::Look;
 use crate::settings::{GROUPINGS, MAX_PRECISION, Settings, is_size};
+use crate::system_locale;
 
 /// `value` as a settings field shows it: no trailing `.0`.
 pub(super) fn number(value: f64) -> String {
@@ -158,15 +159,19 @@ impl Preferences {
                 })),
             })
             .collect();
-        let grouping = groupings_beside(settings.decimal_separator)
-            .map(|grouping| Choice {
-                label: grouping_sample(grouping).into(),
-                selected: settings.grouping_separator == grouping,
-                on_click: Box::new(cx.listener(move |this, _, _, cx| {
-                    this.update(|settings| settings.grouping_separator = grouping, cx);
-                })),
-            })
-            .collect();
+        let grouping = groupings_beside(
+            settings.decimal_separator,
+            [system_locale::separators().1, settings.grouping_separator],
+        )
+        .into_iter()
+        .map(|grouping| Choice {
+            label: grouping_sample(grouping).into(),
+            selected: settings.grouping_separator == grouping,
+            on_click: Box::new(cx.listener(move |this, _, _, cx| {
+                this.update(|settings| settings.grouping_separator = grouping, cx);
+            })),
+        })
+        .collect();
         section(
             "Results",
             panel(look)
@@ -251,12 +256,39 @@ fn grouping_sample(grouping: Option<char>) -> String {
     grouping.map_or_else(|| "1000".to_owned(), |grouping| format!("1{grouping}000"))
 }
 
-/// The thousands separators that can stand beside `decimal`: every one but
-/// itself, which `Settings::checked` would drop.
-fn groupings_beside(decimal: char) -> impl Iterator<Item = Option<char>> {
-    GROUPINGS
+/// Returns the thousands separators that can stand beside `decimal`: every
+/// one but itself, which `Settings::checked` would drop. A character of
+/// `own`, the system's and the chosen one, that isn't offered everywhere
+/// joins them; a space of its own takes the plain space's place, since the
+/// two look alike, and a later one in `own` wins.
+fn groupings_beside(decimal: char, own: [Option<char>; 2]) -> Vec<Option<char>> {
+    let offered = own.into_iter().flatten().fold(GROUPINGS.to_vec(), offering);
+    offered
         .into_iter()
-        .filter(move |grouping| *grouping != Some(decimal))
+        .filter(|grouping| *grouping != Some(decimal))
+        .collect()
+}
+
+/// Returns `offered` with `found` among them: in the place of the space
+/// offered when `found` is a space, else at the end unless it is there.
+fn offering(offered: Vec<Option<char>>, found: char) -> Vec<Option<char>> {
+    if offered.contains(&Some(found)) {
+        return offered;
+    }
+    let spaced = |grouping: &Option<char>| grouping.is_some_and(char::is_whitespace);
+    if found.is_whitespace() && offered.iter().any(spaced) {
+        return offered
+            .into_iter()
+            .map(|grouping| {
+                if spaced(&grouping) {
+                    Some(found)
+                } else {
+                    grouping
+                }
+            })
+            .collect();
+    }
+    offered.into_iter().chain([Some(found)]).collect()
 }
 
 #[cfg(test)]
@@ -295,10 +327,20 @@ mod tests {
 
     #[test]
     fn the_decimal_separator_is_never_offered_for_thousands() {
-        let beside_point: Vec<_> = groupings_beside('.').collect();
+        let beside_point = groupings_beside('.', [None, None]);
         assert_eq!(beside_point, [None, Some(','), Some(' ')]);
-        let beside_comma: Vec<_> = groupings_beside(',').collect();
+        let beside_comma = groupings_beside(',', [None, Some('.')]);
         assert_eq!(beside_comma, [None, Some('.'), Some(' ')]);
+    }
+
+    #[test]
+    fn the_systems_own_grouping_character_is_offered() {
+        let french = groupings_beside(',', [Some('\u{202f}'), Some('\u{202f}')]);
+        assert_eq!(french, [None, Some('.'), Some('\u{202f}')]);
+        let swiss = groupings_beside('.', [Some('\u{2019}'), Some(',')]);
+        assert_eq!(swiss, [None, Some(','), Some(' '), Some('\u{2019}')]);
+        let plain_chosen = groupings_beside(',', [Some('\u{202f}'), Some(' ')]);
+        assert_eq!(plain_chosen, [None, Some('.'), Some(' ')]);
     }
 
     #[gpui::test]

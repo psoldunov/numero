@@ -3,7 +3,8 @@
 //!
 //! The whole calculation is evaluated again after every edit, on the UI
 //! thread: the engine is fast and a calculation is small. The results then
-//! colour the editor's text and fill the results column.
+//! colour the editor's text and fill the results column. One longer than
+//! [`LIVE_LINES`] lines is only shown and edited.
 //!
 //! - `calculations`: saving, and adding, opening and deleting calculations.
 //! - `preferences`: the settings, applied live, and zooming.
@@ -40,12 +41,17 @@ use numero_engine::{Engine, EvalContext, LineResult};
 
 pub(crate) use self::exporting::{FILE_LIMIT, read_text_file};
 use self::kept::Kept;
-pub(crate) use self::kept::{keep_language, keep_rates_fresh};
+pub(crate) use self::kept::{keep_language, keep_launched_before, keep_rates_fresh};
 pub(crate) use self::preferences::Zoom;
 use crate::document::{self, ResultRow};
-use crate::library::{CalculationId, Entry, FolderWatcher, Library, LibraryPaths, SAMPLE};
+use crate::library::{CalculationId, Entry, FolderWatcher, Library, LibraryPaths};
 use crate::settings::{Settings, SettingsFile};
 use crate::theme::Palette;
+
+/// The most lines a calculation may have and still be evaluated as it is
+/// edited: every edit evaluates all of them before the next redraw, and an
+/// imported text may have millions.
+pub(crate) const LIVE_LINES: usize = 10_000;
 
 /// Where the calculator keeps things. `None` keeps nothing, as in tests.
 #[derive(Debug, Default)]
@@ -113,6 +119,9 @@ pub(crate) struct Calculator {
     _watcher: Option<FolderWatcher>,
     _watch_task: Option<Task<()>>,
     _poll_task: Option<Task<()>>,
+    /// The calculations' files as last listed or written; `None` until the
+    /// folder in use has been listed.
+    listed: Option<sync::Listing>,
     /// The open calculation; `None` when nothing is kept on disk.
     pub(crate) current: Option<CalculationId>,
     /// The list of calculations: whether it is open, its search field and
@@ -134,8 +143,9 @@ pub(crate) struct Calculator {
 }
 
 impl Calculator {
-    /// Opens the calculation open last, or the sample when there is none,
-    /// kept as `sources` says, in `window`.
+    /// Opens the calculation open last, kept as `sources` says, in `window`.
+    /// With none kept, the first launch shows the welcome sample and every
+    /// later one an empty calculation.
     ///
     /// The library and the extensions' engine are the app run's: taken over
     /// from the last calculator, or built for the first one. The first
@@ -162,7 +172,8 @@ impl Calculator {
         if let Some(library) = &library {
             tracing::info!(folder = %library.folder().display(), "opening the calculations");
         }
-        let (current, text) = open_last(library.as_mut());
+        let welcome = kept::welcome(cx);
+        let (current, text) = open_last(library.as_mut(), welcome);
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(false)
@@ -229,6 +240,7 @@ impl Calculator {
             _watcher: None,
             _watch_task: None,
             _poll_task: None,
+            listed: None,
             current,
             list_open: false,
             search,
@@ -293,17 +305,30 @@ impl Calculator {
     }
 
     /// Evaluates the whole calculation and shows the results and the total.
+    /// One longer than [`LIVE_LINES`] lines gets neither: its results are
+    /// paused.
     pub(crate) fn evaluate(&mut self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
-        numero_extensions::reset_evaluation_budget();
-        let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
-        self.results = evaluation.lines;
-        self.grand_total = evaluation
-            .grand_total
-            .filter(|total| !total.trim().is_empty());
+        if text.matches('\n').count() < LIVE_LINES {
+            numero_extensions::reset_evaluation_budget();
+            let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
+            self.results = evaluation.lines;
+            self.grand_total = evaluation
+                .grand_total
+                .filter(|total| !total.trim().is_empty());
+        } else {
+            self.results = Vec::new();
+            self.grand_total = None;
+        }
         self.rows = document::result_rows(&self.results);
         self.highlight(&text, cx);
         cx.notify();
+    }
+
+    /// Whether the calculation is too long to be evaluated as it is edited:
+    /// even an empty one that was evaluated has a result.
+    pub(crate) fn results_paused(&self) -> bool {
+        self.results.is_empty()
     }
 
     /// Colours `text`, the editor's, by the results' spans.
@@ -356,12 +381,12 @@ impl Calculator {
     }
 }
 
-/// Returns the calculation open last in `library` and its text, or the
-/// welcome sample with no file when nothing is kept: an empty folder gets
-/// the sample's file only once the user types.
-fn open_last(library: Option<&mut Library>) -> (Option<CalculationId>, String) {
+/// Returns the calculation open last in `library` and its text, or
+/// `welcome` with no file when nothing is kept: an empty folder gets a file
+/// only once the user types.
+fn open_last(library: Option<&mut Library>, welcome: &str) -> (Option<CalculationId>, String) {
     let kept = library.filter(|library| !library.is_empty());
-    let opened = kept.and_then(|library| match library.open_last(SAMPLE) {
+    let opened = kept.and_then(|library| match library.open_last("") {
         Ok(opened) => Some(opened),
         Err(error) => {
             tracing::error!(%error, "couldn't open a calculation; edits won't be saved");
@@ -370,7 +395,7 @@ fn open_last(library: Option<&mut Library>) -> (Option<CalculationId>, String) {
     });
     match opened {
         Some((id, text)) => (Some(id), text),
-        None => (None, SAMPLE.to_owned()),
+        None => (None, welcome.to_owned()),
     }
 }
 
