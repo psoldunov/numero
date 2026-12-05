@@ -25,6 +25,7 @@ mod watch;
 
 use std::path::PathBuf;
 
+pub use files::MAX_FILE_BYTES;
 pub use id::CalculationId;
 pub use library::Library;
 pub use watch::{FolderWatcher, watch};

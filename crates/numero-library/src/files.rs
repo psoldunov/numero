@@ -13,7 +13,7 @@ use crate::id::CalculationId;
 use crate::naming::{self, Taken};
 
 /// Maximum size of a calculation or legacy index.
-const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The file identity and attributes used to skip rereading a calculation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,19 +3,18 @@
 //! text file into a new calculation; and the extensions folder.
 
 use std::fs::{self, File, Permissions};
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{App, ClipboardItem, Context, PathPromptOptions};
 
 use super::Calculator;
 use super::main_window::with_calculator;
-use crate::export;
+use crate::{export, json_file};
 
 /// The largest file opened as a calculation, by Import or by the system: the
-/// largest the library keeps. A test holds the two together.
-pub(crate) const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+/// largest the library keeps.
+pub(crate) const FILE_LIMIT: u64 = numero_library::MAX_FILE_BYTES;
 
 impl Calculator {
     /// Copies the whole calculation, each line's result beside it, to the
@@ -167,7 +166,6 @@ pub(crate) fn read_text_file(path: &Path, limit: u64) -> Result<String, String> 
 /// The error of writing or renaming the new file, or that `path` is
 /// read-only.
 fn replace_file(path: &Path, content: &str) -> io::Result<()> {
-    static SAVES: AtomicU32 = AtomicU32::new(0);
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let permissions = fs::metadata(&target)
         .ok()
@@ -175,21 +173,5 @@ fn replace_file(path: &Path, content: &str) -> io::Result<()> {
     if permissions.as_ref().is_some_and(Permissions::readonly) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let temporary = target.with_file_name(format!(
-        ".numero-export-{}-{}.tmp",
-        std::process::id(),
-        SAVES.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = File::create_new(&temporary)?;
-    let written = file
-        .write_all(content.as_bytes())
-        .and_then(|()| permissions.map_or(Ok(()), |kept| file.set_permissions(kept)))
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&temporary, &target));
-    if written.is_err()
-        && let Err(error) = fs::remove_file(&temporary)
-    {
-        tracing::warn!(%error, path = %temporary.display(), "couldn't remove a partial export");
-    }
-    written
+    json_file::replace(&target, content.as_bytes(), permissions)
 }
