@@ -214,12 +214,18 @@ fn unreadable_calculation_disappears_and_recovers_in_the_list() {
     let rent = id("Rent.txt");
     fs::write(setup.folder().join(rent.as_str()), [0xff]).unwrap();
 
-    assert_eq!(library.rescan().modified, [rent.clone()]);
+    assert_eq!(
+        library.rescan().modified.as_slice(),
+        std::slice::from_ref(&rent)
+    );
     assert!(library.entry(&rent).is_err());
     assert!(library.rescan().is_empty());
 
     setup.write_external(rent.as_str(), "Rent");
-    assert_eq!(library.rescan().modified, [rent.clone()]);
+    assert_eq!(
+        library.rescan().modified.as_slice(),
+        std::slice::from_ref(&rent)
+    );
     assert_eq!(library.entry(&rent).unwrap().text, "Rent");
     assert!(library.rescan().is_empty());
 }
