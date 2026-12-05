@@ -1,8 +1,9 @@
 //! The app's own JSON files, the settings and the window's frame: read
 //! whole, and replaced whole on saving.
 
-use std::fs::{self, File};
+use std::fs::{self, Permissions};
 use std::io::{self, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use serde::Serialize;
@@ -39,7 +40,11 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Option<T> {
 /// When the copy can't be written.
 fn copy_aside(path: &Path) -> io::Result<()> {
     let aside = path.with_extension("json.bad");
-    fs::copy(path, &aside)?;
+    replace(
+        &aside,
+        &fs::read(path)?,
+        Some(fs::metadata(path)?.permissions()),
+    )?;
     tracing::warn!(path = %aside.display(), "kept a copy of the unreadable file");
     Ok(())
 }
@@ -73,9 +78,67 @@ pub(crate) fn save<T: Serialize + DeserializeOwned>(path: &Path, value: &T) -> i
     }
     keep_unreadable::<T>(path)?;
     let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    let temporary = path.with_extension("json.tmp");
-    let mut file = File::create(&temporary)?;
-    file.write_all(&json)?;
-    file.sync_all()?;
-    fs::rename(&temporary, path)
+    replace(path, &json, None)
+}
+
+/// Puts a file holding `bytes` at `path`, in the place of whatever has that
+/// name, a link included. It is written under a new name of its own beside
+/// `path`, with `permissions` or else those of any new file, and is on disk
+/// before it is renamed.
+///
+/// # Errors
+///
+/// When the file can't be written or renamed.
+fn replace(path: &Path, bytes: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o666))
+        .tempfile_in(folder)?;
+    temporary.write_all(bytes)?;
+    if let Some(permissions) = permissions {
+        temporary.as_file().set_permissions(permissions)?;
+    }
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn saving_leaves_what_a_stale_temporary_name_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "keep me").unwrap();
+        symlink(&other, dir.path().join("settings.json.tmp")).unwrap();
+        let path = dir.path().join("settings.json");
+
+        save(&path, &1_u32).unwrap();
+
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep me");
+        assert_eq!(load::<u32>(&path), Some(1));
+    }
+
+    #[test]
+    fn keeping_a_bad_file_leaves_what_an_old_copys_name_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "keep me").unwrap();
+        let aside = dir.path().join("settings.json.bad");
+        symlink(&other, &aside).unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "not json").unwrap();
+
+        assert_eq!(load::<u32>(&path), None);
+
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep me");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "not json");
+    }
 }
