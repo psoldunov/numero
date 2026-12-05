@@ -907,11 +907,35 @@ fn short_date_and_time_formats_preserve_the_value_selection() {
 }
 
 #[test]
+fn short_clocks_follow_the_region() {
+    for tag in [
+        "C",
+        "en",
+        "en_US.UTF-8",
+        "en-PH",
+        "en-AU",
+        "en-CA",
+        "en-IN",
+        "en-NZ",
+        "en-US",
+    ] {
+        let locale = numero_engine::date_time_locale(tag);
+        assert_eq!(locale.is_none(), tag == "C", "{tag}");
+        let engine = Engine::new(Config {
+            date_time: locale,
+            ..Config::default()
+        });
+        let lines = engine.evaluate_with("2:30 pm", &ctx());
+        assert_eq!(shown(&lines[0]), "2:30 PM", "{tag}");
+    }
+}
+
+#[test]
 fn configured_short_dates_and_times_are_numeric() {
     for tag in [
         "af", "ar", "bs-BA", "cs", "da", "de", "de-AT", "de-CH", "el", "en", "he-IL", "en-GB",
-        "en-PH", "es", "fi", "fr", "it", "ja", "ko", "nb", "nl", "nl-BE", "nn", "no", "pl", "pt",
-        "pt-BR", "pt-PT", "ro", "ru", "sv", "tr", "uk", "zh-Hans", "zh-Hant",
+        "en-PH", "en-US", "es", "fi", "fr", "it", "ja", "ko", "nb", "nl", "nl-BE", "nn", "no",
+        "pl", "pt", "pt-BR", "pt-PT", "ro", "ru", "sv", "tr", "uk", "zh-Hans", "zh-Hant",
     ] {
         let locale = numero_engine::date_time_locale(tag).expect(tag);
         let engine = Engine::new(Config {
@@ -919,17 +943,21 @@ fn configured_short_dates_and_times_are_numeric() {
             ..Config::default()
         });
         let lines = engine.evaluate_with("today\nnow", &ctx());
-        if tag == "en-PH" {
+        if matches!(tag, "en-PH" | "en-US") {
             assert_eq!(
                 lines.iter().map(shown).collect::<Vec<_>>(),
-                ["10/14/26", "14:00"]
+                ["10/14/26", "2:00 PM"]
             );
         }
         for line in lines {
             let display = line.display.expect(tag);
             assert!(
                 display.chars().any(|c| c.is_ascii_digit())
-                    && !display.chars().any(char::is_alphabetic),
+                    && !display
+                        .trim_end_matches(" AM")
+                        .trim_end_matches(" PM")
+                        .chars()
+                        .any(char::is_alphabetic),
                 "{tag}: {display}"
             );
         }

@@ -441,11 +441,13 @@ whose only calculation token is an out-of-range literal is skipped.
 
 Selection [inf from the branch structure, which calls two calendar predicates `FUN_00095c10`/`FUN_00095d40`]: a value whose time falls on the current day uses B (`now`, `time`, `2:30 pm HKT in Berlin`); any other day uses A for `regular` and C for `short`. [oracle] The two predicates are "time is 12:00" and "date is today": a value at 12:00 (seconds ignored) shows only its date, which is how `today`, `tomorrow`, `12:00` and `today + 1 week` read; otherwise a value whose date, in the zone it is shown in, equals today's local date shows only the time; anything else shows both (`now in JST` → `10/15/26, 4:22 AM` in the evening in Berlin). macOS 27 puts U+202F before AM/PM; Numero uses a plain space (Deliberate deviations).
 
-The Numero CLI selects date and time formats using the first nonempty value
-of `LC_ALL`, `LC_TIME`, and `LANG`. A configured locale uses numeric dates and
-24-hour times. Dates fall back to year-month-day when Chrono's date pattern
-includes words and Numero has no numeric pattern for that locale. Tags
-that cannot be mapped use the engine's default US formatting.
+The CLI and desktop app pass the same date and time configuration to the
+engine. The CLI and the Linux app use the first nonempty value of `LC_ALL`,
+`LC_TIME`, and `LANG`. The macOS app uses the current system locale. Dates
+are numeric, with a year-month-day fallback when Chrono's pattern includes
+words and Numero has no numeric pattern for the locale. Times in en_US,
+en_PH, en_AU, en_CA, en_IN, and en_NZ use AM/PM. Other configured locales
+use a 24-hour clock. Unrecognized locale tags use the default US formatting.
 
 ---
 
