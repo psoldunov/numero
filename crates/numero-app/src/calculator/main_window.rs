@@ -10,6 +10,7 @@ use gpui::{AnyWindowHandle, App, Context, Entity, Global, WeakEntity, Window};
 
 use super::Calculator;
 
+/// The global noting the calculator: its window, and its view held weakly.
 struct MainCalculator {
     window: AnyWindowHandle,
     view: WeakEntity<Calculator>,
@@ -29,11 +30,11 @@ pub(crate) fn calculator(cx: &App) -> Option<Entity<Calculator>> {
 
 /// Saves the open calculation now, if the calculator exists: before any
 /// close of its window, so the last edits inside the autosave delay are
-/// kept.
-pub(crate) fn save(cx: &mut App) {
-    if let Some(calculator) = calculator(cx) {
-        calculator.update(cx, |calculator, cx| calculator.save_now(cx));
-    }
+/// kept. Returns `false` when it couldn't be written: the window should then
+/// stay.
+pub(crate) fn save(cx: &mut App) -> bool {
+    calculator(cx)
+        .is_none_or(|calculator| calculator.update(cx, |calculator, cx| calculator.save_now(cx)))
 }
 
 /// The calculator's window, while it is open.

@@ -1,7 +1,8 @@
 //! The Preferences window, as Numi's (`docs/numi-spec-ui.md` §1.1): a
 //! General tab and an Extensions tab. Every change applies at once and is
 //! saved; the settings themselves live with the calculator, which this
-//! window changes through `Calculator::update_settings`.
+//! window changes through `Calculator::update_settings`. It closes with that
+//! calculator: opening it again finds the one there is then.
 //!
 //! - `chrome`: the window's options and its title bar, which holds the tabs.
 //! - `look` and `controls`: the window's colours, and the sections, rows
@@ -75,6 +76,8 @@ pub(crate) fn open(cx: &mut App) {
     }
 }
 
+/// The Preferences window's view: the tab shown, the typed fields and what
+/// the system last said.
 pub(crate) struct Preferences {
     calculator: WeakEntity<Calculator>,
     pub(crate) tab: Tab,
@@ -94,6 +97,10 @@ pub(crate) struct Preferences {
 }
 
 impl Preferences {
+    /// Builds the view of `calculator`'s settings in `window`: fills the typed
+    /// fields from them and subscribes through `cx` to the fields and the
+    /// calculator, closing the window when the calculator is released. Returns
+    /// the view.
     pub(crate) fn new(
         calculator: WeakEntity<Calculator>,
         window: &mut Window,
@@ -115,6 +122,11 @@ impl Preferences {
         ];
         if let Some(calculator) = calculator.upgrade() {
             subscriptions.push(cx.observe(&calculator, |_, _, cx| cx.notify()));
+            subscriptions.push(
+                cx.observe_release_in(&calculator, window, |_, _, window, _| {
+                    window.remove_window();
+                }),
+            );
         }
         let focus = cx.focus_handle();
         subscriptions.push(cx.on_blur(&focus, window, |this, _, cx| {
@@ -165,6 +177,7 @@ impl Preferences {
         cx.notify();
     }
 
+    /// Shows `tab`, stops any shortcut recording and redraws through `cx`.
     pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
         self.tab = tab;
         self.recorder.stop(cx);
@@ -173,12 +186,15 @@ impl Preferences {
 }
 
 impl Focusable for Preferences {
+    /// Returns the window's focus handle; the app context is unused.
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
 impl Render for Preferences {
+    /// Draws the title bar over the scrolling body of the selected tab, in
+    /// `window`, with `cx`. Returns the window's whole content.
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let body = match self.tab {
             Tab::General => self.general(window, cx).into_any_element(),
