@@ -39,7 +39,7 @@ fn carriage_returns_do_not_affect_output() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "1+1  │ 2\n2    │ 2\nTotal  │ 4\n"
+        "1+1    │ 2\n2      │ 2\nTotal  │ 4\n"
     );
 }
 
@@ -50,12 +50,92 @@ fn the_first_nonempty_locale_is_used() {
         &[
             ("LC_ALL", ""),
             ("LC_MESSAGES", "es_ES.UTF-8"),
+            ("LC_NUMERIC", "C"),
             ("LANG", "C"),
         ],
         "5 millas in km\n",
     );
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("│ 8.05 km"));
+}
+
+/// Uses LC_ALL for numeric separators ahead of LC_NUMERIC and LANG.
+#[test]
+fn lc_all_overrides_the_numeric_locale() {
+    let output = run(
+        &["--no-extensions"],
+        &[
+            ("LC_ALL", "de_DE.UTF-8"),
+            ("LC_NUMERIC", "C"),
+            ("LANG", "C"),
+        ],
+        "1,5 + 2\n",
+    );
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("│ 3,5"));
+}
+
+/// Uses the numeric region even when its vocabulary falls back to the base language.
+#[test]
+fn mexican_spanish_uses_a_decimal_point() {
+    let output = run(
+        &["--no-extensions"],
+        &[("LC_ALL", "es_MX.UTF-8")],
+        "1.5 + 2\n",
+    );
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("│ 3.5"));
+}
+
+/// Uses LC_NUMERIC for parsing and grouping while LC_MESSAGES sets phrases.
+#[test]
+fn numeric_and_message_locales_are_independent() {
+    let output = run(
+        &["--no-extensions"],
+        &[
+            ("LC_ALL", ""),
+            ("LC_NUMERIC", "de_DE.UTF-8"),
+            ("LC_MESSAGES", "es_ES.UTF-8"),
+            ("LANG", "C"),
+        ],
+        "1234,5 + 2\n5 millas in km\n",
+    );
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("│ 1.236,5"));
+    assert!(stdout.contains("│ 8,05 km"));
+}
+
+/// Accepts Swiss and French grouping marks when the platform locale is unavailable.
+#[test]
+fn localized_grouped_input_round_trips() {
+    for (locale, amount, expected) in [
+        ("de_CH.UTF-8", "1’234.5 + 2\n", "│ 1’236.5"),
+        ("fr_FR.UTF-8", "1\u{202f}234,5 + 2\n", "│ 1\u{202f}236,5"),
+    ] {
+        let output = run(
+            &["--no-extensions"],
+            &[("LC_ALL", locale), ("PATH", "")],
+            amount,
+        );
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains(expected));
+    }
+}
+
+/// Aligns result separators for fullwidth and combining characters.
+#[test]
+fn result_columns_align_by_terminal_width() {
+    let output = run(
+        &["--no-extensions"],
+        &[("LC_ALL", "C")],
+        "価格: 5\nprice: 5\ncafe\u{301}: 5\n",
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "価格: 5   │ 5\nprice: 5  │ 5\ncafe\u{301}: 5   │ 5\nTotal     │ 15\n"
+    );
 }
 
 #[test]

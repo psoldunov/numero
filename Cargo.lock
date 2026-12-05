@@ -4855,6 +4855,7 @@ dependencies = [
  "numero-engine",
  "numero-extensions",
  "numero-rates",
+ "unicode-width",
 ]
 
 [[package]]
