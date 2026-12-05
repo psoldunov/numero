@@ -1,7 +1,8 @@
 //! The Preferences window, as Numi's (`docs/numi-spec-ui.md` §1.1): a
 //! General tab and an Extensions tab. Every change applies at once and is
 //! saved; the settings themselves live with the calculator, which this
-//! window changes through `Calculator::update_settings`.
+//! window changes through `Calculator::update_settings`. It closes with that
+//! calculator: opening it again finds the one there is then.
 //!
 //! - `chrome`: the window's options and its title bar, which holds the tabs.
 //! - `look` and `controls`: the window's colours, and the sections, rows
@@ -115,6 +116,9 @@ impl Preferences {
         ];
         if let Some(calculator) = calculator.upgrade() {
             subscriptions.push(cx.observe(&calculator, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe_release_in(&calculator, window, |_, _, window, _| {
+                window.remove_window();
+            }));
         }
         let focus = cx.focus_handle();
         subscriptions.push(cx.on_blur(&focus, window, |this, _, cx| {

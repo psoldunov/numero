@@ -206,16 +206,7 @@ pub(crate) fn from_args(args: impl IntoIterator<Item = OsString>, cwd: &Path) ->
 
 /// The text of the file at `path`, to open as a calculation.
 pub(crate) fn read_calculation(path: &Path) -> Result<String, String> {
-    let shown = path.display();
-    let metadata = fs::metadata(path).map_err(|error| format!("{shown}: {error}"))?;
-    if !metadata.is_file() {
-        return Err(format!("{shown} isn't a file"));
-    }
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err(format!("{shown} is too big to be a calculation"));
-    }
-    let bytes = fs::read(path).map_err(|error| format!("{shown}: {error}"))?;
-    String::from_utf8(bytes).map_err(|_| format!("{shown} isn't UTF-8 text"))
+    crate::calculator::read_text_file(path, MAX_FILE_BYTES)
 }
 
 #[cfg(test)]

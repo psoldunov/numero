@@ -10,9 +10,11 @@ use super::{
     ImportFile, Minimize, NewCalculation, OpenDocs, OpenExtensionsFolder, OpenPreferences,
     OpenSample, ShowAll, ShowList, SurroundWithParentheses, ZoomWindow,
 };
-use crate::calculator::main_window::with_calculator;
+use crate::calculator::main_window::{self, with_calculator};
 use crate::settings_panel;
 
+/// Handles every command app-wide, through `cx`. Closing the calculator's
+/// window saves first, and leaves it open when that fails.
 pub(super) fn register(cx: &mut App) {
     on_calculator::<NewCalculation>(cx, |calculator, window, cx| {
         calculator.set_list_open(false, window, cx);
@@ -52,10 +54,13 @@ pub(super) fn register(cx: &mut App) {
     on_app::<ShowAll>(cx, |cx| cx.unhide_other_apps());
     cx.on_action(|_: &CloseWindow, cx| {
         cx.defer(|cx| {
-            crate::calculator::main_window::save(cx);
+            let saved = main_window::save(cx);
             let Some(active) = cx.active_window() else {
                 return;
             };
+            if !saved && main_window::window(cx) == Some(active) {
+                return;
+            }
             if let Err(error) = active.update(cx, |_, window, _| window.remove_window()) {
                 tracing::warn!(%error, "couldn't reach the window in front");
             }

@@ -14,7 +14,7 @@ use gpui::{
 };
 use gpui_component::Theme;
 
-use crate::calculator::{Calculator, Sources};
+use crate::calculator::{Calculator, Sources, keep_rates_fresh};
 use crate::settings::SettingsFile;
 use crate::system::{self, Launch};
 use crate::{frame, menus};
@@ -59,6 +59,7 @@ fn start(launch: Launch, cx: &mut App) {
     if cfg!(target_os = "macos") {
         menus::set(cx);
     }
+    keep_rates_fresh(cx);
     let settings = SettingsFile::from_env()
         .map(|file| file.load())
         .unwrap_or_default();
@@ -95,8 +96,7 @@ pub(crate) fn open_window(
         // Joined now, so the first frame knows whether the desktop blurs.
         frame::connect(window, cx);
         cx.new(|cx| {
-            let mut calculator = Calculator::new(sources, window, cx);
-            calculator.start_rates(cx);
+            let calculator = Calculator::new(sources, window, cx);
             cx.observe_window_bounds(window, |_, window, cx| system::frame_changed(window, cx))
                 .detach();
             calculator

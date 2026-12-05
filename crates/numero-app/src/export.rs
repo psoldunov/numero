@@ -1,43 +1,48 @@
 //! A calculation as plain text, for the Export menu: the lines with their
 //! results beside them, or the results alone.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
-use numero_engine::{LineKind, LineResult};
+use numero_engine::LineResult;
+
+use crate::document::result_rows;
 
 /// How far the results stand from the longest line.
 const GAP: usize = 4;
 
-/// The display of each line that has a value, by line.
-fn displays(results: &[LineResult]) -> impl Iterator<Item = Option<&str>> {
-    results.iter().map(|result| {
-        result
-            .display
-            .as_deref()
-            .filter(|_| result.kind == LineKind::Value)
-            .map(str::trim)
-            .filter(|display| !display.is_empty())
-    })
+/// The widest line that still pushes the results column out. A longer one
+/// gets its result [`GAP`] spaces after it, so one long line can't pad every
+/// short one to its width.
+const MAX_ALIGNED: usize = 120;
+
+/// What each line of `results` shows, by line, for those that show a value.
+fn displays(results: &[LineResult]) -> HashMap<usize, String> {
+    result_rows(results)
+        .into_iter()
+        .map(|row| (row.line, row.display))
+        .collect()
 }
 
-/// Every line, and after each one with a value, that value, the values
-/// lined up in one column.
+/// Every line of `text`, and after each one with a value in `results`, that
+/// value, the values lined up in one column.
 pub(crate) fn with_results(text: &str, results: &[LineResult]) -> String {
     let lines: Vec<&str> = text.split('\n').map(str::trim_end).collect();
-    let width = lines
-        .iter()
-        .zip(displays(results))
-        .filter(|(_, display)| display.is_some())
-        .map(|(line, _)| line.chars().count())
+    let shown = displays(results);
+    let width = shown
+        .keys()
+        .filter_map(|line| lines.get(*line))
+        .map(|line| line.chars().count())
+        .filter(|width| *width <= MAX_ALIGNED)
         .max()
         .unwrap_or(0);
     lines
         .iter()
-        .zip(displays(results).chain(std::iter::repeat(None)))
-        .map(|(line, display)| match display {
+        .enumerate()
+        .map(|(index, line)| match shown.get(&index) {
             Some(display) => {
-                let pad = width + GAP - line.chars().count();
+                let pad = width.saturating_sub(line.chars().count()) + GAP;
                 format!("{line}{}{display}", " ".repeat(pad))
             }
             None => (*line).to_owned(),
@@ -46,23 +51,23 @@ pub(crate) fn with_results(text: &str, results: &[LineResult]) -> String {
         .join("\n")
 }
 
-/// What Edit → Copy All copies: the lines `selection` touches (every line
-/// when it is empty), each followed by ` = ` and its result where it has
-/// one, a line apart.
+/// What Edit → Copy All copies: the lines of `text` that `selection`
+/// touches (every line when it is empty), each followed by ` = ` and its
+/// value in `results` where it has one, a line apart. A selection ending at a
+/// line's start doesn't take that line.
 pub(crate) fn copy_all(text: &str, results: &[LineResult], selection: Range<usize>) -> String {
     let (first, last) = if selection.start < selection.end {
         let end = selection.end.min(text.len());
-        // A selection ending at a line's start doesn't take that line.
         let last_byte = end.saturating_sub(1).max(selection.start);
         (line_of(text, selection.start), line_of(text, last_byte))
     } else {
         (0, usize::MAX)
     };
+    let shown = displays(results);
     text.split('\n')
-        .zip(displays(results).chain(std::iter::repeat(None)))
         .enumerate()
         .filter(|(index, _)| (first..=last).contains(index))
-        .map(|(_, (line, display))| match display {
+        .map(|(index, line)| match shown.get(&index) {
             Some(display) => format!("{} = {display}", line.trim_end()),
             None => line.trim_end().to_owned(),
         })
@@ -70,19 +75,26 @@ pub(crate) fn copy_all(text: &str, results: &[LineResult], selection: Range<usiz
         .join("\n")
 }
 
-/// The index of the line holding byte `offset` of `text`.
+/// The index of the line of `text` holding byte `offset`, which may fall
+/// inside a character.
 fn line_of(text: &str, offset: usize) -> usize {
-    text.get(..offset)
-        .map_or(0, |before| before.matches('\n').count())
+    text.bytes()
+        .take(offset)
+        .filter(|byte| *byte == b'\n')
+        .count()
 }
 
-/// The values alone, one per line, in order.
+/// The values of `results` alone, one per line, in order.
 pub(crate) fn results_only(results: &[LineResult]) -> String {
-    displays(results).flatten().collect::<Vec<_>>().join("\n")
+    result_rows(results)
+        .into_iter()
+        .map(|row| row.display)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// What "Save as…" writes to `path`: the calculation as it is for a
-/// `.numi` file, and with its results for anything else.
+/// What "Save as…" writes to `path`: the calculation `text` as it is for a
+/// `.numi` file, and with its `results` for anything else.
 pub(crate) fn for_path(path: &Path, text: &str, results: &[LineResult]) -> String {
     let raw = path
         .extension()
@@ -116,6 +128,8 @@ pub(crate) fn file_name(title: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use numero_engine::LineKind;
+
     use super::*;
 
     fn line(kind: LineKind, display: Option<&str>) -> LineResult {
@@ -167,6 +181,31 @@ mod tests {
             copy_all(text, &results, start..end),
             "120 EUR in USD = $ 130.20\n"
         );
+    }
+
+    #[test]
+    fn copy_all_takes_a_line_whose_selection_ends_inside_a_non_ascii_letter() {
+        let text = "1\n2 // é";
+        let results = vec![
+            line(LineKind::Value, Some("1")),
+            line(LineKind::Value, Some("2")),
+        ];
+        let start = text.find('é').unwrap();
+        assert_eq!(
+            copy_all(text, &results, start..start + 'é'.len_utf8()),
+            "2 // é = 2"
+        );
+    }
+
+    #[test]
+    fn a_very_long_line_does_not_pad_the_short_ones() {
+        let long = "1".repeat(5_000);
+        let text = format!("{long}\n2");
+        let results = vec![
+            line(LineKind::Value, Some("1")),
+            line(LineKind::Value, Some("2")),
+        ];
+        assert_eq!(with_results(&text, &results), format!("{long}    1\n2    2"));
     }
 
     #[test]

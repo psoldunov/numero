@@ -151,11 +151,10 @@ fn the_list_filters_as_you_type_and_enter_opens_the_first_match(cx: &mut TestApp
     });
     cx.run_until_parked();
 
-    let titles: Vec<_> = view.read_with(cx, |calculator, cx| {
-        calculator
-            .visible_entries(cx)
-            .into_iter()
-            .map(|entry| entry.title)
+    let titles: Vec<_> = view.read_with(cx, |calculator, _| {
+        (0..calculator.visible_count())
+            .filter_map(|position| calculator.visible_entry(position))
+            .map(|entry| entry.title.clone())
             .collect()
     });
     assert_eq!(titles, [Some("# Rent".to_owned())]);
@@ -234,14 +233,14 @@ fn a_click_copies_the_result_and_says_so_for_a_moment(cx: &mut TestAppContext) {
 
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(display.as_str()));
-    assert_eq!(
-        view.read_with(cx, |calculator, _| calculator.copied),
-        Some(0)
-    );
+    let notice = |view: &Entity<Calculator>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |calculator, _| calculator.notice.clone())
+    };
+    assert_eq!(notice(&view, cx), Some("Result copied".into()));
 
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |calculator, _| calculator.copied), None);
+    assert_eq!(notice(&view, cx), None);
 }
 
 #[gpui::test]
@@ -320,12 +319,16 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
     );
 
     assert_eq!(
-        view.read_with(cx, |calculator, _| calculator.copied),
-        Some(line)
+        view.read_with(cx, |calculator, _| calculator.notice.clone()),
+        Some("Result copied".into())
     );
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("25"));
 }
 
+mod app_run;
 mod commands;
+mod exporting;
+mod list;
+mod saving;
 mod sync;

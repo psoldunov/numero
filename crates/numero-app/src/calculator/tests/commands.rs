@@ -55,8 +55,8 @@ fn copy_result_copies_the_caret_lines_result(cx: &mut TestAppContext) {
 
     assert_eq!(clipboard(cx).as_deref(), Some("5"));
     assert_eq!(
-        view.read_with(cx, |calculator, _| calculator.copied),
-        Some(1)
+        view.read_with(cx, |calculator, _| calculator.notice.clone()),
+        Some("Result copied".into())
     );
 }
 
@@ -87,6 +87,21 @@ fn delete_all_empties_the_calculation(cx: &mut TestAppContext) {
         assert!(calculator.rows.is_empty());
         assert_eq!(calculator.grand_total, None);
     });
+}
+
+#[gpui::test]
+fn delete_all_acts_only_while_the_editor_has_the_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    with_menus(cx);
+    type_document(&view, "keep", cx);
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
+    });
+
+    cx.dispatch_action(DeleteAll);
+    cx.run_until_parked();
+
+    assert_eq!(text(&view, cx), "keep");
 }
 
 #[gpui::test]

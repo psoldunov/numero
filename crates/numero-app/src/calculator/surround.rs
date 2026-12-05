@@ -42,14 +42,27 @@ fn expression(line: &str, spans: &[Span]) -> Option<Range<usize>> {
         return None;
     }
     let start = after_prefix(line, spans);
-    let end = spans
-        .iter()
-        .find(|span| span.class == TokenClass::Comment && span.range.start >= start)
-        .map_or(line.len(), |comment| comment.range.start);
-    trim(line, start..end)
+    trim(line, start..before_trailing_comments(line, spans, start))
 }
 
-/// Where the expression starts: past a leading label and an assignment.
+/// Where the expression starting at `start` of `line` ends: before the
+/// comments among `spans` that close the line. A comment between two
+/// operands stays inside.
+fn before_trailing_comments(line: &str, spans: &[Span], start: usize) -> usize {
+    let mut end = line.trim_end().len();
+    while let Some(comment) = spans.iter().find(|span| {
+        span.class == TokenClass::Comment
+            && (start..end).contains(&span.range.start)
+            && span.range.end >= end
+    }) {
+        end = line[..comment.range.start].trim_end().len();
+    }
+    end
+}
+
+/// Where the expression of `line` starts: past a leading label and an
+/// assignment, as `spans` mark them. A label's colon may sit outside its
+/// span, so it is skipped too.
 fn after_prefix(line: &str, spans: &[Span]) -> usize {
     let mut rest = spans.iter().peekable();
     let mut start = 0;
@@ -63,7 +76,6 @@ fn after_prefix(line: &str, spans: &[Span]) -> usize {
     if let Some((_, operator)) = assignment {
         start = operator.range.end;
     }
-    // A label's colon may sit outside its span.
     let skipped = line[start..]
         .find(|c: char| !(c.is_whitespace() || c == ':'))
         .unwrap_or(line.len() - start);
@@ -116,6 +128,18 @@ mod tests {
             Some("Price: ($6 times 5)")
         );
         assert_eq!(wrap_at("x = 4 + 5", 0).as_deref(), Some("x = (4 + 5)"));
+    }
+
+    #[test]
+    fn only_a_trailing_comment_stays_outside() {
+        assert_eq!(
+            wrap_at("2 + \"fee\" 3", 0).as_deref(),
+            Some("(2 + \"fee\" 3)")
+        );
+        assert_eq!(
+            wrap_at("2 + 3 \"fee\" // note", 0).as_deref(),
+            Some("(2 + 3) \"fee\" // note")
+        );
     }
 
     #[test]
