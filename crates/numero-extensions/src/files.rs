@@ -1,11 +1,14 @@
 //! The extensions folder on disk: the seed `Default.js` and the sorted,
 //! recursive list of `*.js` files to run.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The file seeded into an empty extensions folder.
 pub const DEFAULT_FILE: &str = "Default.js";
+
+/// Maximum on-disk source size of one extension.
+const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 
 /// What `Default.js` starts as: Numi's three examples, all commented out.
 pub const DEFAULT_SOURCE: &str = r#"// Numero extensions
@@ -55,6 +58,24 @@ pub fn seed(dir: &Path) -> io::Result<()> {
 pub struct ScriptFile {
     pub name: String,
     pub path: PathBuf,
+}
+
+/// Reads the UTF-8 script at `path`, keeping at most one byte past the source limit.
+///
+/// # Errors
+/// Returns I/O errors, or invalid-data errors for oversized or non-UTF-8 sources.
+pub fn read_source(path: &Path) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_SCRIPT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_SCRIPT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("script exceeds the {MAX_SCRIPT_BYTES}-byte limit"),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// Every `*.js` file under `dir`, in nested folders too, sorted by

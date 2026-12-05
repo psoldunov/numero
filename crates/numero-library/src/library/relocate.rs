@@ -13,8 +13,8 @@ use crate::state;
 
 impl Library {
     /// Moves every calculation into `target` (created if need be) and
-    /// returns the library there. Names already used in `target` are never
-    /// overwritten: a clash gets `Name 2.txt`. The moved calculations go on
+    /// returns the library there. A clash in `target` gets a numbered name
+    /// such as `Name 2.txt`. The moved calculations go on
     /// top of any already there, in their order, and the one open last
     /// stays open.
     ///
@@ -46,10 +46,7 @@ impl Library {
             destination.last_open = arrived.last_open.clone();
         }
         for (old, new) in &moved {
-            if let Some(text) = self.known.get(old) {
-                destination.remember(new, text.clone(), None);
-            }
-            self.forget(old);
+            destination.remember_move(&mut self, old, new);
         }
         destination.persist();
         self.leave(&moved);
@@ -57,6 +54,27 @@ impl Library {
         match failure {
             Some(error) => Err(error),
             None => Ok(destination),
+        }
+    }
+
+    /// Transfers the save baseline and last report for `old` in `source` to
+    /// `new`. Keeps the old stamp until a destination read confirms the
+    /// moved text, so an edit during the move still triggers a rescan.
+    fn remember_move(&mut self, source: &mut Self, old: &CalculationId, new: &CalculationId) {
+        let reported = source.reported.remove(old);
+        let source_stamp = source.stamps.remove(old);
+        if let Some(text) = source.known.remove(old) {
+            let expected = reported.as_ref().unwrap_or(&text);
+            let stamp = source_stamp.and_then(|previous| {
+                files::read(&self.folder.join(new.as_str()))
+                    .ok()
+                    .filter(|(on_disk, _)| on_disk == expected)
+                    .map_or(Some(previous), |(_, stamp)| stamp)
+            });
+            self.remember(new, text, stamp);
+        }
+        if let Some(reported) = reported {
+            self.reported.insert(new.clone(), reported);
         }
     }
 
@@ -104,5 +122,27 @@ impl Library {
         } else {
             self.persist();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_destination_edit_during_relocation_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let mut source = Library::open(&root.path().join("source"), &state);
+        let id = source.create("Rent").unwrap();
+        let mut destination = Library::open(&root.path().join("target"), &state);
+        let path = destination.folder().join(id.as_str());
+        files::move_file(&source.folder().join(id.as_str()), &path).unwrap();
+        destination.order.push(id.clone());
+        fs::write(&path, "edited after move").unwrap();
+
+        destination.remember_move(&mut source, &id, &id);
+
+        assert_eq!(destination.rescan().modified, [id]);
     }
 }

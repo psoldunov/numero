@@ -126,11 +126,16 @@ pub(crate) fn read(path: &Path) -> io::Result<(String, Option<Stamp>)> {
     ))
 }
 
-/// Writes and syncs `text` in a unique hidden temporary file in `folder`.
+/// Returns a unique hidden temporary file in `folder` with `text` and any
+/// supplied `permissions` written and synced.
 ///
 /// # Errors
 /// Returns an error if the text exceeds the file size limit or staging fails.
-fn staged_text(folder: &Path, text: &str) -> io::Result<NamedTempFile> {
+fn staged_text(
+    folder: &Path,
+    text: &str,
+    permissions: Option<fs::Permissions>,
+) -> io::Result<NamedTempFile> {
     if text.len() as u64 > MAX_FILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -139,17 +144,20 @@ fn staged_text(folder: &Path, text: &str) -> io::Result<NamedTempFile> {
     }
     fs::create_dir_all(folder)?;
     let mut temporary = NamedTempFile::new_in(folder)?;
-    if let Err(error) = temporary
-        .write_all(text.as_bytes())
-        .and_then(|()| temporary.as_file().sync_all())
-    {
+    let written = temporary.write_all(text.as_bytes()).and_then(|()| {
+        if let Some(permissions) = permissions {
+            temporary.as_file().set_permissions(permissions)?;
+        }
+        temporary.as_file().sync_all()
+    });
+    if let Err(error) = written {
         close(temporary);
         return Err(error);
     }
     Ok(temporary)
 }
 
-/// Installs `text` at `id` in `folder` without replacing any file. Returns its stamp.
+/// Installs `text` at an available `id` in `folder` and returns its stamp.
 ///
 /// # Errors
 /// Returns `AlreadyExists` if the name is taken, or an error if staging or installation fails.
@@ -158,7 +166,7 @@ pub(crate) fn write_new(
     id: &CalculationId,
     text: &str,
 ) -> io::Result<Option<Stamp>> {
-    let installed = install_new(staged_text(folder, text)?, &folder.join(id.as_str()))?;
+    let installed = install_new(staged_text(folder, text, None)?, &folder.join(id.as_str()))?;
     Ok(installed.metadata().ok().as_ref().and_then(stamp))
 }
 
@@ -179,11 +187,12 @@ pub(crate) fn replace(
     })
 }
 
-/// Stages `text` and exchanges it with `id` in `folder` using the supplied syscall.
+/// Stages `text` with the permissions of `id` in `folder` and installs it using
+/// `exchange`, falling back to an ordinary rename when necessary.
 /// Returns the new stamp and a recovery path if the displaced text differs from `expected`.
 ///
 /// # Errors
-/// Returns an error if staging or installation fails.
+/// Returns an error if checking permissions, staging or installation fails.
 fn replace_with_exchange(
     folder: &Path,
     id: &CalculationId,
@@ -191,14 +200,19 @@ fn replace_with_exchange(
     expected: &str,
     exchange: impl FnOnce(&Path, &Path) -> rustix::io::Result<()>,
 ) -> io::Result<(Option<Stamp>, Option<PathBuf>)> {
+    let target = folder.join(id.as_str());
+    let permissions = match fs::symlink_metadata(&target) {
+        Ok(metadata) => metadata.is_file().then(|| metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
     let staging = tempfile::tempdir_in(folder)?;
-    let temporary = staged_text(staging.path(), text)?;
+    let temporary = staged_text(staging.path(), text, permissions)?;
     let staged = staging.path().join(id.as_str());
     let file = temporary.persist(&staged).map_err(|error| {
         close(error.file);
         error.error
     })?;
-    let target = folder.join(id.as_str());
     let recovery = match exchange(&staged, &target) {
         Ok(()) => {
             let staging = staging.keep();
@@ -259,19 +273,44 @@ fn finish_exclusive_rename(
     renamed: rustix::io::Result<()>,
 ) -> io::Result<()> {
     match renamed.map_err(flagged_rename_error) {
-        Err(error) if error.kind() == io::ErrorKind::Unsupported => link_then_remove(from, to),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            link_then_remove(from, to, |from, to| fs::hard_link(from, to))
+        }
         result => result,
     }
 }
 
-/// Moves `from` to an unoccupied `to` using hard links on the same filesystem.
+/// Moves `from` to an unoccupied `to` using `link`. If hard links are
+/// unsupported, checks the destination before a plain rename. A file created
+/// by another process between that check and the rename can be overwritten.
 ///
 /// # Errors
-/// Returns an error if linking or removing the source fails. A failed
-/// removal rolls back the new link where possible.
-fn link_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+/// Returns an error if the destination is occupied or the move fails.
+/// A failed removal rolls back the new link where possible.
+fn link_then_remove(
+    from: &Path,
+    to: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let source = fs::symlink_metadata(from)?;
-    fs::hard_link(from, to)?;
+    if let Err(error) = link(from, to) {
+        use rustix::io::Errno;
+
+        let unavailable = error
+            .raw_os_error()
+            .map(Errno::from_raw_os_error)
+            .is_some_and(|code| {
+                [Errno::PERM, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&code)
+            });
+        if !unavailable {
+            return Err(error);
+        }
+        return match fs::symlink_metadata(to) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+            Err(error) => Err(error),
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        };
+    }
     let installed = fs::symlink_metadata(to)
         .ok()
         .filter(|metadata| metadata.dev() == source.dev() && metadata.ino() == source.ino())
@@ -467,6 +506,7 @@ mod tests {
         let id = CalculationId::try_from("Rent.txt").unwrap();
         let target = folder.path().join(id.as_str());
         fs::write(&target, "old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
 
         for (before, after) in [("old", "first edit"), ("first edit", "second edit")] {
             let (installed, recovery) =
@@ -476,7 +516,9 @@ mod tests {
                 .unwrap();
             assert!(recovery.is_none());
             assert_eq!(fs::read_to_string(&target).unwrap(), after);
-            assert_eq!(installed, stamp(&fs::metadata(&target).unwrap()));
+            let metadata = fs::metadata(&target).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o644);
+            assert_eq!(installed, stamp(&metadata));
             assert_eq!(names(folder.path()), ["Rent.txt"]);
         }
     }
@@ -505,6 +547,32 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
         assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
         assert!(!source.exists());
+    }
+
+    #[test]
+    fn exclusive_rename_without_flags_or_links_renames_only_an_unoccupied_target() {
+        use rustix::io::Errno;
+
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let target = folder.path().join("target");
+        for error in [Errno::PERM, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP] {
+            let link = |_: &Path, _: &Path| Err(io::Error::from(error));
+            fs::write(&source, "mine").unwrap();
+            std::os::unix::fs::symlink("missing", &target).unwrap();
+            assert_eq!(
+                link_then_remove(&source, &target, link).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(fs::read_link(&target).unwrap(), Path::new("missing"));
+            assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
+            fs::remove_file(&target).unwrap();
+
+            link_then_remove(&source, &target, link).unwrap();
+            assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
+            assert!(!source.exists());
+            fs::remove_file(&target).unwrap();
+        }
     }
 
     #[test]
@@ -593,7 +661,9 @@ mod tests {
         let target = folder.path().join("Rent.txt");
         fs::write(&source, "mine").unwrap();
         let original = fs::metadata(&parent).unwrap().permissions();
-        for move_file in [copy_then_remove, link_then_remove] {
+        for move_file in [copy_then_remove, |from: &Path, to: &Path| {
+            link_then_remove(from, to, |from, to| fs::hard_link(from, to))
+        }] {
             fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
             let result = move_file(&source, &target);
             fs::set_permissions(&parent, original.clone()).unwrap();

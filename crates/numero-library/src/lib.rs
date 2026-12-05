@@ -10,10 +10,10 @@
 //! folder.
 //!
 //! Another device may change the folder at any time. [`Library::rescan`]
-//! reports what changed since the library last read or wrote each file, and
-//! [`Library::save`] never overwrites a file changed behind its back: it
-//! writes a conflict copy beside it instead. [`watch`] tells the app when
-//! to rescan.
+//! reports what changed since the library last read or wrote each file.
+//! [`Library::save`] writes a conflict copy when it detects an external edit
+//! before saving. On filesystems with atomic exchange, it also preserves
+//! edits that arrive during the save. [`watch`] tells the app when to rescan.
 
 mod files;
 mod id;
@@ -102,8 +102,8 @@ pub struct Changes {
     pub added: Vec<CalculationId>,
     /// Files gone from the folder, now gone from the list.
     pub removed: Vec<CalculationId>,
-    /// Files whose text differs from what the library last read or wrote.
-    /// Each new text is reported once; [`Library::load`] accepts it.
+    /// Files whose text or readability changed. This includes a return to the
+    /// saved text after a reported edit. [`Library::load`] accepts the current text.
     pub modified: Vec<CalculationId>,
 }
 
