@@ -53,7 +53,7 @@ The launcher entry names `numero-app` by its store path, so the app starts from 
 
 ## Linux without Nix
 
-You need Rust 1.99 (`rust-toolchain.toml` pins it, and rustup reads it), a C compiler, `pkg-config`, and the development packages for fontconfig and freetype. At runtime GPUI loads Vulkan, Wayland or X11, and xkbcommon libraries, so install your distribution's packages for those too.
+You need Rust 1.100 (`rust-toolchain.toml` pins it, and rustup reads it), a C compiler, `pkg-config`, and the development packages for fontconfig and freetype. At runtime GPUI loads Vulkan, Wayland or X11, and xkbcommon libraries, so install your distribution's packages for those too.
 
 ```sh
 just install-linux
@@ -79,7 +79,7 @@ That deletes the files above and refreshes the caches. It leaves the `x-scheme-h
 
 ## macOS
 
-macOS builds on the Mac itself. You need Xcode's command line tools and either Nix (the repository's dev shell sets up Rust) or a Rust 1.99 toolchain.
+macOS builds on the Mac itself. You need Xcode's command line tools and either Nix (the repository's dev shell sets up Rust) or a Rust 1.100 toolchain.
 
 ```sh
 nix develop -c just bundle

@@ -65,6 +65,12 @@ impl Drop for Binding {
     }
 }
 
+/// Registers `hotkey` with the system. Returns the manager that holds the
+/// registration, and the key as registered.
+///
+/// # Errors
+///
+/// Why the shortcut couldn't be registered, in words.
 fn register(hotkey: Hotkey) -> Result<(GlobalHotKeyManager, HotKey), String> {
     let code = hotkey
         .key
@@ -76,7 +82,7 @@ fn register(hotkey: Hotkey) -> Result<(GlobalHotKeyManager, HotKey), String> {
         (hotkey.modifiers.control, Modifiers::CONTROL),
         (hotkey.modifiers.alt, Modifiers::ALT),
         (hotkey.modifiers.shift, Modifiers::SHIFT),
-        (hotkey.modifiers.platform, Modifiers::SUPER),
+        (hotkey.modifiers.platform, Modifiers::META),
     ] {
         if held {
             modifiers |= modifier;

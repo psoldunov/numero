@@ -6,7 +6,7 @@
 
 use gpui::{
     Context, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _,
-    Pixels, Render, ScrollWheelEvent, Styled as _, Window, div, px,
+    Pixels, Render, ScrollEvent, Styled as _, Window, div, px,
 };
 use gpui_component::input::Editor;
 
@@ -69,6 +69,9 @@ impl Render for Calculator {
 }
 
 impl Calculator {
+    /// The column of results beside the editor: `window_width` sets its
+    /// width, `line_height` its rows' and `cx` this view. A wheel turned
+    /// over it scrolls the editor.
     fn results_pane(
         &self,
         window_width: Pixels,
@@ -84,7 +87,7 @@ impl Calculator {
             .h_full()
             .pl(px(8.))
             .pr(px(14.))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.scroll_editor(event, cx);
             }))
             .child(FollowEditorScroll::new(

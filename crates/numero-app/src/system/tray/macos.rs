@@ -7,11 +7,13 @@
 //! AppKit owns the status item, so it is made on the main thread and lives
 //! in the app's state until menu-bar mode is turned off.
 //!
-//! `muda` and `tray-icon` each take one event handler per process and ignore
-//! every later one, so the handlers are installed once and an item of the
-//! menu is told by its id, which is the same every time the menu is built.
+//! The libraries' event handlers are never taken away. `muda` replaces the
+//! menu's with each new item's, which knows that menu's ids. `tray-icon`
+//! keeps the first thing it is given for clicks, even nothing, for as long
+//! as the process runs; the first handler sends to the app's one channel, so
+//! it serves every later item.
 
-use std::sync::Once;
+use std::sync::Arc;
 
 use async_channel::Sender;
 use gpui::App;
@@ -46,8 +48,7 @@ impl Tray {
     /// whether it shows and what the user does with it. Returns the item,
     /// which stays up until it is dropped. Call it on the main thread.
     pub(in crate::system) fn start(events: Sender<Event>, _cx: &App) -> Self {
-        listen(&events);
-        match build() {
+        match build(&events) {
             Ok(item) => {
                 tracing::info!("the menu-bar item is up");
                 send(&events, TrayEvent::Shown);
@@ -62,70 +63,52 @@ impl Tray {
     }
 }
 
-/// Sends the clicks and menu choices of every status item this process puts
-/// up to `events`. Only the first call installs the handlers: the libraries
-/// keep the first one they get, and `events` is the app's one channel.
-fn listen(events: &Sender<Event>) {
-    static LISTENING: Once = Once::new();
-    LISTENING.call_once(|| {
-        let chosen = events.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if let Some(item) = item_of(&event.id) {
-                send(&chosen, TrayEvent::Chose(item));
-            }
-        }));
-        let clicked = events.clone();
-        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                send(&clicked, TrayEvent::Toggle);
-            }
-        }));
-    });
-}
-
-/// The id the menu entry for `item` is built with, the same for every menu.
-fn menu_id(item: TrayItem) -> MenuId {
-    MenuId::new(format!("{item:?}"))
-}
-
-/// The item of [`MENU`] whose entry has `id`, if one does.
-fn item_of(id: &MenuId) -> Option<TrayItem> {
-    MENU.iter()
-        .flatten()
-        .map(|&(_, item)| item)
-        .find(|&item| menu_id(item) == *id)
-}
-
-/// Builds the status item with its icon and menu.
+/// Puts a status item in the menu bar with [`MENU`], a `None` being a
+/// separator, and sends its clicks and the menu's choices to `events`. Returns the item, which stays up while it lives.
 ///
 /// # Errors
 ///
-/// The library's reason, when AppKit won't take the menu, the icon or the
-/// item.
-fn build() -> Result<TrayIcon, String> {
+/// What the menu, the glyph or the system refused, in words.
+fn build(events: &Sender<Event>) -> Result<TrayIcon, String> {
     let menu = Menu::new();
+    let mut items: Vec<(MenuId, TrayItem)> = Vec::new();
     for entry in MENU {
         let appended = match entry {
             Some((label, item)) => {
-                menu.append(&MenuItem::with_id(menu_id(item), label, true, None))
+                let menu_item = MenuItem::new(label, true, None);
+                items.push((menu_item.id().clone(), item));
+                menu.append(&menu_item)
             }
             None => menu.append(&PredefinedMenuItem::separator()),
         };
         appended.map_err(|error| error.to_string())?;
     }
-    TrayIconBuilder::new()
+    let item = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_menu_on_right_click(true)
         .with_icon_templated(icon()?)
         .with_tooltip(TITLE)
         .build()
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    let chosen = events.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+        if let Some((_, item)) = items.iter().find(|(id, _)| *id == event.id) {
+            send(&chosen, TrayEvent::Chose(*item));
+        }
+    })));
+    let clicked = events.clone();
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            send(&clicked, TrayEvent::Toggle);
+        }
+    }));
+    Ok(item)
 }
 
 /// The glyph, black where it covers and clear elsewhere, for a template
@@ -140,17 +123,4 @@ fn icon() -> Result<Icon, String> {
         .flat_map(|alpha| [0, 0, 0, alpha])
         .collect();
     Icon::from_rgba(rgba, ICON_SIZE, ICON_SIZE).map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_menu_entry_is_known_by_its_id_in_any_menu_built() {
-        for &(_, item) in MENU.iter().flatten() {
-            assert_eq!(item_of(&menu_id(item)), Some(item));
-        }
-        assert_eq!(item_of(&MenuId::new("Print")), None);
-    }
 }
