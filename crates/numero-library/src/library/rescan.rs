@@ -1,9 +1,28 @@
 //! Noticing what changed in the folder behind the library's back.
 
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::Path;
+
 use super::Library;
 use crate::Changes;
 use crate::files;
 use crate::id::CalculationId;
+
+/// The calculation files of a folder as [`scan`] listed them.
+#[derive(Debug)]
+pub struct Scan(Vec<files::OnDisk>);
+
+/// Lists the calculations in `folder` without reading any and without a
+/// [`Library`], so that it can be done off the thread that owns one. Returns
+/// what [`Library::differs`] and [`Library::apply`] take.
+///
+/// # Errors
+/// Returns an error when the listing is incomplete, a missing folder included:
+/// that is not an empty one.
+pub fn scan(folder: &Path) -> io::Result<Scan> {
+    files::calculations(folder).map(Scan)
+}
 
 impl Library {
     /// Reports additions, removals and changes in text or readability in the
@@ -11,14 +30,35 @@ impl Library {
     /// External text is reported once until it changes again or is accepted by
     /// [the editor's load operation](Library::load).
     pub fn rescan(&mut self) -> Changes {
-        let listing = match files::calculations(&self.folder) {
-            Ok(listing) => listing,
+        match scan(&self.folder) {
+            Ok(scan) => self.apply(scan),
             Err(error) => {
                 tracing::warn!(%error, folder = %self.folder.display(), "couldn't list the calculations");
-                return Changes::default();
+                Changes::default()
             }
-        };
-        let stamps: std::collections::HashMap<_, _> = listing
+        }
+    }
+
+    /// Returns whether `scan`, of this library's folder, lists other
+    /// calculations than the library holds, or a file that isn't as it was
+    /// last read. Touches no file.
+    pub fn differs(&self, scan: &Scan) -> bool {
+        let listed: HashSet<&CalculationId> = scan.0.iter().map(|file| &file.id).collect();
+        // shortcut: a file that can't be read has no stamp, so it differs every time and is tried again; remember its stamp if that read stalls a caller.
+        listed.len() != self.order.len()
+            || self.order.iter().any(|id| !listed.contains(id))
+            || scan.0.iter().any(|file| {
+                file.stamp.is_none() || file.stamp.as_ref() != self.stamps.get(&file.id)
+            })
+    }
+
+    /// Does what [`Library::rescan`] does with `scan`, taken of this
+    /// library's folder, in place of listing it: only the files whose listing
+    /// isn't as last read are read. The caller drops a scan taken before the
+    /// library's own latest write, which would read as undoing it.
+    pub fn apply(&mut self, scan: Scan) -> Changes {
+        let Scan(listing) = scan;
+        let stamps: HashMap<_, _> = listing
             .iter()
             .filter_map(|file| Some((file.id.clone(), file.stamp?)))
             .collect();

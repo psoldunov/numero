@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 
 use common::{Setup, id, ids};
-use numero_library::{Entry, Library, title};
+use numero_library::{Changes, Entry, Library, scan, title};
 
 const WELCOME: &str = "# Sample\n8 / (45 - 20%)";
 
@@ -434,4 +434,34 @@ fn set_modified(setup: &Setup, name: &str, seconds: u64) {
         .unwrap();
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
     file.set_modified(time).unwrap();
+}
+
+/// Checks that a scan made apart tells what differs and is applied as taken.
+#[test]
+fn a_scan_made_apart_differs_until_it_is_applied_as_taken() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    let id = library.create("one").unwrap();
+    assert!(!library.differs(&scan(&setup.folder()).unwrap()));
+
+    setup.write_external(id.as_str(), "one, changed elsewhere");
+    let taken = scan(&setup.folder()).unwrap();
+    setup.write_external("Late.txt", "listed too late");
+
+    assert!(library.differs(&taken));
+    let changes = library.apply(taken);
+    assert_eq!(
+        changes,
+        Changes {
+            modified: vec![id.clone()],
+            ..Changes::default()
+        }
+    );
+    assert_eq!(library.ids(), [id]);
+
+    let newer = scan(&setup.folder()).unwrap();
+    assert!(library.differs(&newer), "the late file");
+    assert_eq!(library.apply(newer).added.len(), 1);
+    assert!(!library.differs(&scan(&setup.folder()).unwrap()));
+    assert!(scan(&setup.folder().join("missing")).is_err());
 }

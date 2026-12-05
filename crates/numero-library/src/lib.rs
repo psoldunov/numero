@@ -10,7 +10,8 @@
 //! folder.
 //!
 //! Another device may change the folder at any time. [`Library::rescan`]
-//! reports what changed since the library last read or wrote each file.
+//! reports what changed since the library last read or wrote each file;
+//! [`scan`] and [`Library::apply`] do the same with the listing made apart.
 //! [`Library::save`] writes a conflict copy when it detects an external edit
 //! before saving. On filesystems with atomic exchange, it also preserves
 //! edits that arrive during the save. [`watch`] tells the app when to rescan.
@@ -27,7 +28,7 @@ use std::path::PathBuf;
 
 pub use files::MAX_FILE_BYTES;
 pub use id::CalculationId;
-pub use library::Library;
+pub use library::{Library, Scan, scan};
 pub use watch::{FolderWatcher, watch};
 
 /// The calculations folder when the user hasn't picked one:
