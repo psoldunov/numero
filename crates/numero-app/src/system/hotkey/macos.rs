@@ -12,7 +12,7 @@ use std::sync::Once;
 use async_channel::Sender;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use gpui::App;
+use gpui::{App, Task};
 
 use super::Hotkey;
 use crate::system::Event;
@@ -34,25 +34,33 @@ impl std::fmt::Debug for Binding {
 
 impl Binding {
     /// Registers `hotkey` in place of `previous` and sends [`Event::Toggle`]
-    /// to `events` on every press. Returns what is bound afterwards: the new
+    /// to `events` on every press. Returns what is bound afterwards, the new
     /// shortcut or, when the system refuses it (another app holds the keys),
-    /// `previous`, if there was one. A refusal is logged.
+    /// `previous`, if there was one; and whether the system took the new one,
+    /// with why not. A refusal is logged.
     pub(in crate::system) fn bind(
         hotkey: Hotkey,
         previous: Option<Self>,
         events: Sender<Event>,
         _cx: &App,
-    ) -> Option<Self> {
+    ) -> (Option<Self>, Task<Result<(), String>>) {
         listen(events);
+        let (bound, outcome) = Self::registered(hotkey, previous);
+        if let Err(reason) = &outcome {
+            tracing::warn!(%reason, keys = hotkey.keystroke(), "couldn't register the global shortcut");
+        }
+        (bound, Task::ready(outcome))
+    }
+
+    /// Registers `hotkey` in place of `previous`. Returns what is bound
+    /// afterwards and whether the system took `hotkey`, with why not.
+    fn registered(hotkey: Hotkey, previous: Option<Self>) -> (Option<Self>, Result<(), String>) {
         let wanted = match system_hotkey(hotkey) {
             Ok(wanted) => wanted,
-            Err(reason) => {
-                tracing::warn!(%reason, "couldn't register the global shortcut");
-                return previous;
-            }
+            Err(reason) => return (previous, Err(reason)),
         };
         if previous.as_ref().is_some_and(|held| held.hotkey == wanted) {
-            return previous;
+            return (previous, Ok(()));
         }
         let registered = match previous {
             Some(held) => held.replaced_by(wanted),
@@ -61,12 +69,9 @@ impl Binding {
         match registered {
             Ok(binding) => {
                 tracing::info!(keys = hotkey.keystroke(), "registered the global shortcut");
-                Some(binding)
+                (Some(binding), Ok(()))
             }
-            Err((reason, kept)) => {
-                tracing::warn!(%reason, keys = hotkey.keystroke(), "couldn't register the global shortcut");
-                kept
-            }
+            Err((reason, kept)) => (kept, Err(reason)),
         }
     }
 
