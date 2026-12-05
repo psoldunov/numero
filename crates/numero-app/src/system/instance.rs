@@ -6,16 +6,18 @@
 //! app's own data directory, also the user's alone.
 //!
 //! A message is one line of JSON: `{"open":[…]}`, each entry an
-//! [`Opening`], one message per connection; more than a message may hold go
-//! in several. A socket left behind by an app that crashed refuses the
+//! [`Opening`], or a file's path as bytes where it isn't UTF-8, one message
+//! per connection; more than a message may hold go in several. A socket left behind by an app that crashed refuses the
 //! connection; the next launch removes it and listens in its place.
 //!
 //! The running app also holds an exclusive lock on a file beside the socket.
 //! Only the launch that takes the lock may remove or bind the socket, so
 //! launches that start together can't both become the app.
 
+use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -50,13 +52,46 @@ const RETRY: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Message {
-    open: Vec<Opening>,
+    open: Vec<Entry>,
+}
+
+/// One opening as a message carries it.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    /// A file whose path isn't UTF-8, which JSON has no string for.
+    RawFile {
+        raw_file: Vec<u8>,
+    },
+    Plain(Opening),
+}
+
+impl From<&Opening> for Entry {
+    /// The entry that carries `opening`.
+    fn from(opening: &Opening) -> Self {
+        match opening {
+            Opening::File(path) if path.to_str().is_none() => Self::RawFile {
+                raw_file: path.as_os_str().as_bytes().to_vec(),
+            },
+            other => Self::Plain(other.clone()),
+        }
+    }
+}
+
+impl From<Entry> for Opening {
+    /// The opening `entry` carries.
+    fn from(entry: Entry) -> Self {
+        match entry {
+            Entry::RawFile { raw_file } => Self::File(OsString::from_vec(raw_file).into()),
+            Entry::Plain(opening) => opening,
+        }
+    }
 }
 
 /// Encodes `openings` as a message line.
 fn encode(openings: &[Opening]) -> io::Result<Vec<u8>> {
     let mut line = serde_json::to_vec(&Message {
-        open: openings.to_vec(),
+        open: openings.iter().map(Entry::from).collect(),
     })
     .map_err(io::Error::other)?;
     line.push(b'\n');
@@ -65,7 +100,7 @@ fn encode(openings: &[Opening]) -> io::Result<Vec<u8>> {
 
 /// `openings` as message lines the running app accepts, in order: each of no
 /// more than [`MAX_OPENINGS`] and [`MAX_MESSAGE`] bytes. An opening that
-/// can't be encoded (a path that isn't UTF-8) is left out and logged.
+/// can't be encoded is left out and logged.
 fn batches(openings: &[Opening]) -> Vec<Vec<u8>> {
     let fits = |line: &[u8]| openings.len() <= MAX_OPENINGS && line.len() as u64 <= MAX_MESSAGE;
     match encode(openings) {
@@ -88,10 +123,11 @@ fn decode(line: &[u8]) -> Result<Vec<Opening>, String> {
     if message.open.len() > MAX_OPENINGS {
         return Err(format!("more than {MAX_OPENINGS} things to open at once"));
     }
-    if let Some(bad) = message.open.iter().find(|opening| !opening.is_valid()) {
+    let openings: Vec<Opening> = message.open.into_iter().map(Opening::from).collect();
+    if let Some(bad) = openings.iter().find(|opening| !opening.is_valid()) {
         return Err(format!("can't open {bad:?}"));
     }
-    Ok(message.open)
+    Ok(openings)
 }
 
 /// The socket's path.
@@ -365,6 +401,17 @@ mod tests {
         assert_eq!(line.last(), Some(&b'\n'));
         assert_eq!(decode(&line).unwrap(), openings());
         assert_eq!(decode(&encode(&[]).unwrap()).unwrap(), []);
+    }
+
+    #[test]
+    fn a_path_that_isnt_utf8_reaches_the_running_numero() {
+        let path = PathBuf::from(OsString::from_vec(b"/tmp/caf\xe9.numi".to_vec()));
+        let sent = vec![Opening::File(path), Opening::Link(Link::Show)];
+
+        let lines = batches(&sent);
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(decode(&lines[0]), Ok(sent));
     }
 
     #[test]
