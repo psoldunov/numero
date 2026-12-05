@@ -157,32 +157,33 @@ pub(crate) fn claim(openings: &[Opening]) -> Claim {
         tracing::warn!("no runtime directory; a second launch will start a second Numero");
         return Claim::First(None);
     };
-    claim_at(&path, openings)
+    claim_at(&path, openings, TIMEOUT)
 }
 
-/// [`claim`] on the socket at `path`.
+/// [`claim`] on the socket at `path`, either side waiting up to `patience`
+/// on the other.
 ///
 /// Whatever listens on the socket is the running Numero, even one that
 /// answers late or refuses a message: this launch hands over what it can and
 /// ends. With nothing listening, the launch that takes the lock becomes the
 /// app. One that finds the lock held waits for its holder to listen, or to
-/// let go, and gives up after [`TIMEOUT`] without becoming a second app.
+/// let go, and gives up after `patience` without becoming a second app.
 /// Where the socket or the lock can't be used at all, the launch runs on its
 /// own.
 ///
 /// The messages are made before connecting: encoding a large batch takes
-/// time the running app would count against [`TIMEOUT`].
-fn claim_at(path: &Path, openings: &[Opening]) -> Claim {
+/// time the running app would count against its patience.
+fn claim_at(path: &Path, openings: &[Opening], patience: Duration) -> Claim {
     if let Err(error) = SocketAddr::from_pathname(path) {
         tracing::error!(%error, path = %path.display(), "the socket's path is too long for the system; a second launch will start a second Numero");
         return Claim::First(None);
     }
     let messages = batches(openings);
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + patience;
     loop {
         match UnixStream::connect(path) {
             Ok(stream) => {
-                if let Err(error) = forward(stream, path, &messages, TIMEOUT) {
+                if let Err(error) = forward(stream, path, &messages, patience) {
                     tracing::warn!(%error, path = %path.display(), "the running Numero didn't take everything");
                 }
                 return Claim::Forwarded;
@@ -198,7 +199,7 @@ fn claim_at(path: &Path, openings: &[Opening]) -> Claim {
             }
         }
         match lock(path) {
-            Ok(Some(lock)) => return take_over(path, lock),
+            Ok(Some(lock)) => return take_over(path, lock, patience),
             Ok(None) if Instant::now() < deadline => thread::sleep(RETRY),
             Ok(None) => {
                 tracing::warn!(path = %path.display(), "another Numero holds the lock and doesn't listen; leaving it be");
@@ -239,9 +240,9 @@ fn lock(path: &Path) -> io::Result<Option<File>> {
 }
 
 /// Listens at `path` as the one Numero, holding `lock`, after removing a
-/// socket a closed Numero left there. Only the holder of the lock may call
-/// it.
-fn take_over(path: &Path, lock: File) -> Claim {
+/// socket a closed Numero left there. The instance waits up to `patience`
+/// on each later launch. Only the holder of the lock may call it.
+fn take_over(path: &Path, lock: File, patience: Duration) -> Claim {
     match fs::remove_file(path) {
         Ok(()) => tracing::info!(path = %path.display(), "removed the socket a closed Numero left"),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -252,6 +253,7 @@ fn take_over(path: &Path, lock: File) -> Claim {
             listener,
             path: path.to_owned(),
             lock,
+            patience,
         })),
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "couldn't listen for a second launch");
@@ -288,6 +290,10 @@ fn forward(
 /// Writes the message `line` to `stream` and waits up to `patience` for each
 /// write and read.
 ///
+/// The write side stays open: the newline ends the message, and the running
+/// app may have answered and closed already, which macOS reports as
+/// `NotConnected` on shutting down.
+///
 /// # Errors
 ///
 /// When writing or reading fails or takes longer than `patience`, or the
@@ -296,7 +302,6 @@ fn send(mut stream: UnixStream, line: &[u8], patience: Duration) -> io::Result<(
     stream.set_write_timeout(Some(patience))?;
     stream.set_read_timeout(Some(patience))?;
     stream.write_all(line)?;
-    stream.shutdown(std::net::Shutdown::Write)?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
     if answer.trim() == "ok" {
@@ -313,6 +318,8 @@ pub(crate) struct Instance {
     path: PathBuf,
     /// Keeps other launches from taking the socket over.
     lock: File,
+    /// How long it waits on a second launch.
+    patience: Duration,
 }
 
 impl Instance {
@@ -324,6 +331,7 @@ impl Instance {
             listener,
             path,
             lock,
+            patience,
         } = self;
         let spawned = thread::Builder::new()
             .name("numero-instance".to_owned())
@@ -332,7 +340,7 @@ impl Instance {
                 for stream in listener.incoming() {
                     match stream {
                         Ok(stream) => {
-                            if let Some(openings) = answer(stream)
+                            if let Some(openings) = answer(stream, patience)
                                 && events.send_blocking(Event::Open(openings)).is_err()
                             {
                                 return;
@@ -349,11 +357,13 @@ impl Instance {
     }
 }
 
-/// Reads one message from a second launch and answers it.
-fn answer(mut stream: UnixStream) -> Option<Vec<Opening>> {
+/// Reads one message from a second launch on `stream` and answers it,
+/// waiting up to `patience` for each read and write. Returns what it asked
+/// to open, or `None` when the message was refused.
+fn answer(mut stream: UnixStream, patience: Duration) -> Option<Vec<Opening>> {
     let read = (|| {
-        stream.set_read_timeout(Some(TIMEOUT))?;
-        stream.set_write_timeout(Some(TIMEOUT))?;
+        stream.set_read_timeout(Some(patience))?;
+        stream.set_write_timeout(Some(patience))?;
         let mut line = Vec::new();
         BufReader::new((&stream).take(MAX_MESSAGE)).read_until(b'\n', &mut line)?;
         Ok::<_, io::Error>(line)
@@ -394,6 +404,10 @@ mod tests {
     use super::*;
     use crate::system::opening::Link;
 
+    /// How long a test's launches wait on each other: far longer than a
+    /// loaded machine needs, so only a hang can use it up.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
     /// One opening of each shape: a file, a new-calculation link and a show
     /// link.
     fn openings() -> Vec<Opening> {
@@ -424,7 +438,7 @@ mod tests {
         let dir = socket_dir();
         let path = dir.path().join("x".repeat(200)).join("numero.sock");
 
-        assert!(matches!(claim_at(&path, &[]), Claim::First(None)));
+        assert!(matches!(claim_at(&path, &[], PATIENCE), Claim::First(None)));
         assert!(!path.parent().unwrap().exists());
     }
 
@@ -460,13 +474,16 @@ mod tests {
     fn a_second_launch_hands_its_openings_to_the_first() {
         let dir = socket_dir();
         let path = dir.path().join("run").join("numero.sock");
-        let Claim::First(Some(first)) = claim_at(&path, &[]) else {
+        let Claim::First(Some(first)) = claim_at(&path, &[], PATIENCE) else {
             panic!("the first launch should listen");
         };
         let (events, received) = async_channel::unbounded();
         first.serve(events);
 
-        assert!(matches!(claim_at(&path, &openings()), Claim::Forwarded));
+        assert!(matches!(
+            claim_at(&path, &openings(), PATIENCE),
+            Claim::Forwarded
+        ));
 
         let Ok(Event::Open(got)) = received.recv_blocking() else {
             panic!("the first launch should hear of the second");
@@ -495,7 +512,7 @@ mod tests {
                     .map(|_| {
                         scope.spawn(|| {
                             start.wait();
-                            match claim_at(&path, &[]) {
+                            match claim_at(&path, &[], PATIENCE) {
                                 Claim::First(instance) => {
                                     instance.map(|instance| instance.serve(events.clone()));
                                     1
@@ -520,14 +537,15 @@ mod tests {
         let path = dir.path().join("numero.sock");
         let _busy = UnixListener::bind(&path).unwrap();
 
-        assert!(matches!(claim_at(&path, &[]), Claim::Forwarded));
+        let soon = Duration::from_millis(50);
+        assert!(matches!(claim_at(&path, &[], soon), Claim::Forwarded));
     }
 
     #[test]
     fn more_openings_than_a_message_holds_all_arrive() {
         let dir = socket_dir();
         let path = dir.path().join("numero.sock");
-        let Claim::First(Some(first)) = claim_at(&path, &[]) else {
+        let Claim::First(Some(first)) = claim_at(&path, &[], PATIENCE) else {
             panic!("the first launch should listen");
         };
         let (events, received) = async_channel::unbounded();
@@ -542,9 +560,8 @@ mod tests {
         );
         let asked: Vec<Opening> = files.chain(long).collect();
 
-        let patience = Duration::from_secs(60);
         let connected = UnixStream::connect(&path).unwrap();
-        forward(connected, &path, &batches(&asked), patience).unwrap();
+        forward(connected, &path, &batches(&asked), PATIENCE).unwrap();
 
         let mut got = Vec::new();
         while got.len() < asked.len() {
@@ -563,6 +580,9 @@ mod tests {
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
 
-        assert!(matches!(claim_at(&path, &[]), Claim::First(Some(_))));
+        assert!(matches!(
+            claim_at(&path, &[], PATIENCE),
+            Claim::First(Some(_))
+        ));
     }
 }
