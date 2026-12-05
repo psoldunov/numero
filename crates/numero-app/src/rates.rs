@@ -15,6 +15,11 @@ use numero_engine::Rates;
 /// slept, when timers stand still.
 const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// How long after a fetch that left the rates stale the next one waits: a
+/// source that never answers keeps its old time, and asking every
+/// [`CHECK_EVERY`] would only get the other source to refuse.
+const RETRY_STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+
 /// The rates saved last time, if any. Instant.
 pub(crate) fn cached() -> Option<Rates> {
     let rates = numero_rates::load_cached();
@@ -33,7 +38,8 @@ pub(crate) fn cached() -> Option<Rates> {
 /// newest rates, `current` to begin with, are missing or older than
 /// [`numero_rates::MAX_AGE`], and hands what it brings to `publish`. A failed
 /// fetch publishes nothing, so the last good rates stay, and is tried again
-/// after [`CHECK_EVERY`].
+/// after [`CHECK_EVERY`]; one that brings rates still stale is published and
+/// tried again after [`RETRY_STALE_AFTER`].
 pub(crate) fn keep_fresh(
     current: Option<Rates>,
     fetch: impl Fn(&App) -> Task<Option<Rates>> + 'static,
@@ -43,17 +49,21 @@ pub(crate) fn keep_fresh(
     cx.spawn(async move |cx| {
         let mut current = current;
         loop {
+            let mut wait = CHECK_EVERY;
             if current
                 .as_ref()
                 .is_none_or(|rates| numero_rates::is_stale(rates, Utc::now()))
             {
                 let fetching = cx.update(|cx| fetch(cx));
                 if let Some(rates) = fetching.await {
+                    if numero_rates::is_stale(&rates, Utc::now()) {
+                        wait = RETRY_STALE_AFTER;
+                    }
                     current = Some(rates.clone());
                     cx.update(|cx| publish(rates, cx));
                 }
             }
-            cx.background_executor().timer(CHECK_EVERY).await;
+            cx.background_executor().timer(wait).await;
         }
     })
 }
@@ -137,10 +147,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn rates_are_fetched_again_once_stale(cx: &mut TestAppContext) {
+    fn a_fetch_that_leaves_rates_stale_waits_an_hour(cx: &mut TestAppContext) {
         let max_age = TimeDelta::from_std(numero_rates::MAX_AGE).unwrap();
         let stale = fetched(Utc::now() - max_age - TimeDelta::minutes(1));
-        let seen = fetches_and_publications(vec![Some(stale), Some(fetched(Utc::now()))], 2, cx);
-        assert_eq!(seen, [(1, 1), (2, 2), (2, 2)]);
+        let checks = usize::try_from(RETRY_STALE_AFTER.as_secs() / CHECK_EVERY.as_secs()).unwrap();
+        let seen =
+            fetches_and_publications(vec![Some(stale), Some(fetched(Utc::now()))], checks + 1, cx);
+        assert!(seen[..checks].iter().all(|&seen| seen == (1, 1)));
+        assert_eq!(seen[checks..], [(2, 2), (2, 2)]);
     }
 }
