@@ -19,9 +19,6 @@ use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::big::Big;
 
-/// Largest exponent computed by repeated decimal multiplication.
-const MAX_EXACT_POWER: u64 = 256;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Num {
     Dec(Decimal),
@@ -229,11 +226,10 @@ impl Num {
         Some(Num::from_double(remainder).unwrap_or(Num::Float(remainder)))
     }
 
-    /// Raise this number to the given power, using decimal arithmetic for small
-    /// integer exponents and binary floating point otherwise.
+    /// Raise this number to the given power, trying decimal arithmetic for
+    /// integer exponents that fit in an `i64` before using binary floating point.
     pub fn pow(self, exponent: Num) -> Self {
         if let Some(e) = exponent.to_i64()
-            && e.unsigned_abs() <= MAX_EXACT_POWER
             && let Some(base) = self.to_big()
         {
             if let Num::Dec(d) = self
@@ -249,17 +245,27 @@ impl Num {
         Num::from_double(f).unwrap_or(Num::Float(f))
     }
 
-    /// Round to `dp` fraction digits, halves away from zero.
+    /// Round to `dp` fraction digits, halves away from zero. Keep a finite
+    /// float unchanged if scaling it would overflow. Split large scales to
+    /// round subnormals, whose last representable digit is at place 324.
     pub fn round_dp(self, dp: u32) -> Self {
         match self {
             Num::Dec(d) => {
                 Num::Dec(d.round_dp_with_strategy(dp, RoundingStrategy::MidpointAwayFromZero))
             }
             Num::Big(b) => Num::from_big(b.round_dp(dp)),
-            Num::Float(f) if f.fract() == 0.0 => self,
+            Num::Float(f) if f.fract() == 0.0 || dp >= 324 => self,
             Num::Float(f) => {
-                let scale = 10f64.powi(i32::try_from(dp).unwrap_or(i32::MAX));
-                Num::Float((f * scale).round() / scale)
+                let places = i32::try_from(dp).unwrap_or(0);
+                let first = places.min(f64::MAX_10_EXP);
+                let scale = 10f64.powi(first);
+                let tail_scale = 10f64.powi(places - first);
+                let scaled = (f * scale) * tail_scale;
+                if f.is_finite() && !scaled.is_finite() {
+                    self
+                } else {
+                    Num::Float((scaled.round() / tail_scale) / scale)
+                }
             }
         }
     }
@@ -375,11 +381,13 @@ fn decimal_powi(base: Decimal, exponent: i64) -> Option<Decimal> {
 }
 
 /// Raise the wide decimal base to an integer exponent by repeated squaring.
+/// For a negative exponent, take the reciprocal before squaring to avoid
+/// rounding a tiny intermediate before inversion.
 /// Returns none for an out-of-range result or a reciprocal of zero.
 fn big_powi(base: Big, exponent: i64) -> Option<Big> {
     let one = Big::new(false, 1, 0)?;
     let mut result = one;
-    let mut square = base;
+    let mut square = if exponent < 0 { one.div(base)? } else { base };
     let mut remaining = exponent.unsigned_abs();
     while remaining > 0 {
         if remaining & 1 == 1 {
@@ -390,11 +398,7 @@ fn big_powi(base: Big, exponent: i64) -> Option<Big> {
             square = square.mul(square)?;
         }
     }
-    if exponent < 0 {
-        one.div(result)
-    } else {
-        Some(result)
-    }
+    Some(result)
 }
 
 #[cfg(test)]

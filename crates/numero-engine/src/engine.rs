@@ -85,8 +85,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error for an unknown locale or a unit that cannot be
-    /// registered in the new vocabulary, leaving the engine unchanged.
+    /// Returns an error for an unknown locale or an extension unit or function
+    /// that cannot be registered in the new vocabulary. The engine is unchanged.
     pub fn set_locale(&mut self, locale: &str) -> Result<(), ExtensionError> {
         let base = vocab::for_locale(locale)
             .ok_or_else(|| ExtensionError::UnknownLocale(locale.into()))?;
@@ -104,7 +104,7 @@ impl Engine {
                 u16::try_from(index).unwrap_or(u16::MAX),
                 &function.id,
                 &function.phrases,
-            );
+            )?;
         }
         *self = next;
         Ok(())
@@ -136,7 +136,8 @@ impl Engine {
     ///
     /// Returns an error for an invalid or duplicate ID, an invalid ratio
     /// (including overflow when combined with the base ratio), or an unknown
-    /// or unsupported base unit.
+    /// or unsupported base unit. Unit spellings cannot conflict with a
+    /// registered extension function.
     pub fn add_unit(&mut self, spec: UnitSpec) -> Result<(), ExtensionError> {
         if spec.id.trim().is_empty() {
             return Err(ExtensionError::Invalid("unit id"));
@@ -175,24 +176,32 @@ impl Engine {
             dim,
             factor,
             &spec.format,
-        );
+        )?;
         self.units.push(spec);
         Ok(())
     }
 
     /// `numi.addFunction`: callable as `id(2; 3)` or by any phrase.
-    pub fn add_function(&mut self, spec: FunctionSpec, function: ScriptFunction) {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty ID, a conflicting ID or phrase, or a full
+    /// function table.
+    pub fn add_function(
+        &mut self,
+        spec: FunctionSpec,
+        function: ScriptFunction,
+    ) -> Result<(), ExtensionError> {
+        let index = u16::try_from(self.functions.len())
+            .map_err(|_| ExtensionError::Invalid("function table size"))?;
         let vocab = Arc::make_mut(&mut self.vocab);
-        vocab.add_function(
-            u16::try_from(self.functions.len()).unwrap_or(u16::MAX),
-            &spec.id,
-            &spec.phrases,
-        );
+        vocab.add_function(index, &spec.id, &spec.phrases)?;
         self.functions.push(ExtFunction {
             id: spec.id,
             phrases: spec.phrases,
             run: function,
         });
+        Ok(())
     }
 
     /// Evaluate a whole document against the system clock and local zone.
@@ -257,13 +266,15 @@ mod tests {
                 ..UnitSpec::default()
             })
             .expect("valid unit");
-        engine.add_function(
-            FunctionSpec {
-                id: "double".into(),
-                phrases: String::new(),
-            },
-            Arc::new(|values| Ok((values[0].number * 2.0).into())),
-        );
+        engine
+            .add_function(
+                FunctionSpec {
+                    id: "double".into(),
+                    phrases: String::new(),
+                },
+                Arc::new(|values| Ok((values[0].number * 2.0).into())),
+            )
+            .expect("valid function");
         engine.units.push(UnitSpec {
             id: "unavailable".into(),
             base_unit_id: "missing".into(),

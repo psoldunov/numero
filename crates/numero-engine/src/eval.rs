@@ -22,7 +22,7 @@ use crate::value::{Eval, Quantity, Unit, Value, fail};
 use crate::vocab::{NumFmt, PctOp, Vocab};
 use crate::{EvalContext, Rates};
 
-/// e to the 28 digits a decimal holds.
+/// The source digits of Euler's number. The numeric parser chooses the stored precision.
 pub const E: &str =
     "2.718281828459045235360287471352662497757247093699959574966967627724076630353547";
 

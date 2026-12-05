@@ -38,7 +38,7 @@ pub enum Sym {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Num(Num, NumFmt),
-    /// A radix literal whose value exceeds the supported integer range.
+    /// A radix or decimal literal outside the supported numeric range.
     InvalidNumber,
     /// A clock time such as `14:30` or `2:30:15`; `padded` when the hour
     /// was written with a leading zero (`09:30`), which rules out PM.
@@ -326,11 +326,8 @@ impl Lexer<'_> {
     }
 
     /// Consume the phrase, symbol, or free text beginning with the given character.
+    /// Try the trie before scanning the full word so glued quantities stay linear.
     fn word_or_symbol(&mut self, c: char) {
-        let word_len = self
-            .rest()
-            .find(|ch: char| !is_word_char(ch))
-            .unwrap_or(self.rest().len());
         let at_boundary = self.at_word_boundary();
         if (at_boundary || !is_word_char(c))
             && let Some(m) = self.vocab.trie.longest_lexical_match(self.line, self.i)
@@ -338,7 +335,7 @@ impl Lexer<'_> {
             self.push(Tok::Phrase(m.meanings), m.end);
             return;
         }
-        if at_boundary && let Some((meanings, len)) = self.function_before_digit(word_len) {
+        if at_boundary && let Some((meanings, len)) = self.function_before_digit() {
             self.push(Tok::Phrase(meanings), self.i + len);
             return;
         }
@@ -346,6 +343,10 @@ impl Lexer<'_> {
             self.push(tok, self.i + len);
             return;
         }
+        let word_len = self
+            .rest()
+            .find(|ch: char| !is_word_char(ch))
+            .unwrap_or(self.rest().len());
         let len = if word_len > 0 { word_len } else { c.len_utf8() };
         self.push(Tok::Ident, self.i + len);
     }
@@ -353,14 +354,11 @@ impl Lexer<'_> {
 
 impl Lexer<'_> {
     /// Return function meanings and their byte length when the word at the
-    /// cursor, of length `word_len`, starts with a function glued to a number.
-    fn function_before_digit(&self, word_len: usize) -> Option<(Vec<Meaning>, usize)> {
+    /// cursor starts with a function glued to a number.
+    fn function_before_digit(&self) -> Option<(Vec<Meaning>, usize)> {
         let rest = self.rest();
         let letters = rest.find(|c: char| !c.is_alphabetic())?;
-        if letters == 0
-            || letters >= word_len
-            || !rest[letters..].starts_with(|c: char| c.is_ascii_digit())
-        {
+        if letters == 0 || !rest[letters..].starts_with(|c: char| c.is_ascii_digit()) {
             return None;
         }
         let head = &self.line[..self.i + letters];
@@ -434,7 +432,7 @@ fn match_name(rest: &str, name: &str) -> Option<usize> {
 }
 
 /// Return the punctuation token starting the remaining text and its byte length.
-fn symbol(rest: &str) -> Option<(Tok, usize)> {
+pub(crate) fn symbol(rest: &str) -> Option<(Tok, usize)> {
     const TWO: &[(&str, Tok)] = &[
         ("**", Tok::Sym(Sym::Pow)),
         ("<<", Tok::Sym(Sym::Shl)),
