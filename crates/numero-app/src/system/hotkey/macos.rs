@@ -24,19 +24,11 @@ pub(in crate::system) struct Binding {
     hotkey: HotKey,
 }
 
-impl std::fmt::Debug for Binding {
-    /// Writes only the type's name. Takes the formatter and returns what
-    /// writing to it gave.
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Binding")
-    }
-}
-
 impl Binding {
     /// Registers `hotkey` in place of `previous` and sends [`Event::Toggle`]
     /// to `events` on every press. Returns what is bound afterwards, the new
-    /// shortcut or, when the system refuses it (another app holds the keys),
-    /// `previous`, if there was one; and whether the system took the new one,
+    /// shortcut or, when the system refuses it (another app holds the keys,
+    /// say), `previous`, if there was one; and whether the system took the new one,
     /// with why not. A refusal is logged.
     pub(in crate::system) fn bind(
         hotkey: Hotkey,
@@ -132,9 +124,18 @@ fn listen(events: Sender<Event>) {
 ///
 /// The system's refusal, in words.
 fn register(manager: &GlobalHotKeyManager, hotkey: HotKey) -> Result<(), String> {
-    manager
-        .register(hotkey)
-        .map_err(|error| format!("another app holds the keys ({error})"))
+    manager.register(hotkey).map_err(|error| refusal(&error))
+}
+
+/// Why the system refused a shortcut with `error`, in words: another app is
+/// blamed only when the system says the keys are taken.
+fn refusal(error: &global_hotkey::Error) -> String {
+    let why = if matches!(error, global_hotkey::Error::AlreadyRegistered(_)) {
+        "another app holds the keys"
+    } else {
+        "the system refused the keys"
+    };
+    format!("{why} ({error})")
 }
 
 /// `hotkey` as the system registers it.
@@ -160,4 +161,22 @@ fn system_hotkey(hotkey: Hotkey) -> Result<HotKey, String> {
         }
     }
     Ok(HotKey::new(Some(modifiers), code))
+}
+
+#[cfg(test)]
+mod tests {
+    use global_hotkey::Error;
+
+    use super::*;
+
+    #[test]
+    fn only_taken_keys_are_blamed_on_another_app() {
+        let taken = Error::AlreadyRegistered(HotKey::new(None, Code::KeyA));
+        assert!(refusal(&taken).starts_with("another app holds the keys ("));
+
+        let failed = Error::FailedToRegister("OSStatus -50".to_owned());
+        let said = refusal(&failed);
+        assert!(said.starts_with("the system refused the keys ("), "{said}");
+        assert!(said.contains("OSStatus -50"), "{said}");
+    }
 }

@@ -276,9 +276,8 @@ fn clamp_or(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
 /// separators when they are written, and the rest.
 #[derive(Debug, Serialize, Deserialize)]
 struct Stored {
-    #[serde(default)]
     version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     decimal_separator: Option<char>,
     /// `Some(None)` is a written `null`: no grouping.
     #[serde(

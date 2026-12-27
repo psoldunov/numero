@@ -97,7 +97,7 @@ impl Preferences {
             panel(look)
                 .child(row(
                     "Global shortcut",
-                    Some(self.recorder_hint(look)),
+                    Some(self.recorder_hint(look, cx)),
                     self.recorder(look, cx),
                     look,
                 ))

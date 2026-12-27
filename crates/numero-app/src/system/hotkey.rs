@@ -20,7 +20,7 @@ pub(super) use linux::Binding;
 #[cfg(target_os = "macos")]
 pub(super) use macos::Binding;
 
-use gpui::{App, Global};
+use gpui::{App, Global, Keystroke, Modifiers, OperatingSystem};
 
 /// The shortcut bound last and what the desktop calls the keys that work it,
 /// which it may have chosen over those asked for.
@@ -31,16 +31,6 @@ struct Assigned {
 
 impl Global for Assigned {}
 
-/// The modifiers a shortcut holds. `platform` is ⌘ on macOS and the Super
-/// (logo) key on Linux.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Modifiers {
-    pub control: bool,
-    pub alt: bool,
-    pub shift: bool,
-    pub platform: bool,
-}
-
 /// A key a global shortcut can be on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Key {
@@ -50,69 +40,41 @@ pub(crate) enum Key {
     Digit(char),
     /// F1 to F20.
     Function(u8),
-    Named(Named),
+    Named(&'static Named),
 }
 
-/// The keys with a name rather than a character, and the punctuation keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Named {
-    Space,
-    Enter,
-    Escape,
-    Tab,
-    Backspace,
-    Delete,
-    Insert,
-    Home,
-    End,
-    PageUp,
-    PageDown,
-    Up,
-    Down,
-    Left,
-    Right,
-    Minus,
-    Equal,
-    Comma,
-    Period,
-    Slash,
-    Semicolon,
-    Quote,
-    BracketLeft,
-    BracketRight,
-    Backslash,
-    Backquote,
-}
+/// A key with a name rather than a character, or a punctuation key: GPUI's
+/// name for it, the XKB keysym name the portal takes and its W3C code.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Named(&'static str, &'static str, &'static str);
 
-/// Each named key: GPUI's name for it and the XKB keysym name the portal
-/// takes.
-const NAMED: [(Named, &str, &str); 26] = [
-    (Named::Space, "space", "space"),
-    (Named::Enter, "enter", "Return"),
-    (Named::Escape, "escape", "Escape"),
-    (Named::Tab, "tab", "Tab"),
-    (Named::Backspace, "backspace", "BackSpace"),
-    (Named::Delete, "delete", "Delete"),
-    (Named::Insert, "insert", "Insert"),
-    (Named::Home, "home", "Home"),
-    (Named::End, "end", "End"),
-    (Named::PageUp, "pageup", "Page_Up"),
-    (Named::PageDown, "pagedown", "Page_Down"),
-    (Named::Up, "up", "Up"),
-    (Named::Down, "down", "Down"),
-    (Named::Left, "left", "Left"),
-    (Named::Right, "right", "Right"),
-    (Named::Minus, "-", "minus"),
-    (Named::Equal, "=", "equal"),
-    (Named::Comma, ",", "comma"),
-    (Named::Period, ".", "period"),
-    (Named::Slash, "/", "slash"),
-    (Named::Semicolon, ";", "semicolon"),
-    (Named::Quote, "'", "apostrophe"),
-    (Named::BracketLeft, "[", "bracketleft"),
-    (Named::BracketRight, "]", "bracketright"),
-    (Named::Backslash, "\\", "backslash"),
-    (Named::Backquote, "`", "grave"),
+const NAMED: [Named; 26] = [
+    Named("space", "space", "Space"),
+    Named("enter", "Return", "Enter"),
+    Named("escape", "Escape", "Escape"),
+    Named("tab", "Tab", "Tab"),
+    Named("backspace", "BackSpace", "Backspace"),
+    Named("delete", "Delete", "Delete"),
+    Named("insert", "Insert", "Insert"),
+    Named("home", "Home", "Home"),
+    Named("end", "End", "End"),
+    Named("pageup", "Page_Up", "PageUp"),
+    Named("pagedown", "Page_Down", "PageDown"),
+    Named("up", "Up", "ArrowUp"),
+    Named("down", "Down", "ArrowDown"),
+    Named("left", "Left", "ArrowLeft"),
+    Named("right", "Right", "ArrowRight"),
+    Named("-", "minus", "Minus"),
+    Named("=", "equal", "Equal"),
+    Named(",", "comma", "Comma"),
+    Named(".", "period", "Period"),
+    Named("/", "slash", "Slash"),
+    Named(";", "semicolon", "Semicolon"),
+    Named("'", "apostrophe", "Quote"),
+    Named("[", "bracketleft", "BracketLeft"),
+    Named("]", "bracketright", "BracketRight"),
+    Named("\\", "backslash", "Backslash"),
+    Named("`", "grave", "Backquote"),
 ];
 
 /// The highest function key a shortcut can be on.
@@ -204,6 +166,7 @@ impl Hotkey {
             alt,
             shift,
             platform,
+            ..
         } = self.modifiers;
         [
             (control, "CTRL"),
@@ -222,24 +185,12 @@ impl Hotkey {
     /// The shortcut as a GPUI keystroke, in GPUI's own order: what the
     /// portal remembers it by.
     pub(crate) fn keystroke(&self) -> String {
-        let Modifiers {
-            control,
-            alt,
-            shift,
-            platform,
-        } = self.modifiers;
-        [
-            (control, "ctrl"),
-            (alt, "alt"),
-            (platform, "super"),
-            (shift, "shift"),
-        ]
-        .into_iter()
-        .filter(|(held, _)| *held)
-        .map(|(_, name)| name.to_owned())
-        .chain([self.key.gpui_name()])
-        .collect::<Vec<_>>()
-        .join("-")
+        Keystroke {
+            modifiers: self.modifiers,
+            key: self.key.gpui_name(),
+            key_char: None,
+        }
+        .unparse(OperatingSystem::Linux)
     }
 }
 
@@ -287,8 +238,8 @@ fn parse_key(key: &str) -> Result<Key, String> {
     }
     NAMED
         .iter()
-        .find(|(_, gpui, _)| *gpui == lower)
-        .map(|(named, _, _)| Key::Named(*named))
+        .find(|named| named.0 == lower)
+        .map(Key::Named)
         .ok_or_else(|| format!("{key:?} can't be a global shortcut's key"))
 }
 
@@ -299,10 +250,7 @@ impl Key {
         match self {
             Self::Letter(letter) | Self::Digit(letter) => letter.to_string(),
             Self::Function(number) => format!("F{number}"),
-            Self::Named(named) => NAMED
-                .iter()
-                .find(|(each, _, _)| *each == named)
-                .map_or_else(String::new, |(_, _, keysym)| (*keysym).to_owned()),
+            Self::Named(named) => named.1.to_owned(),
         }
     }
 
@@ -314,13 +262,7 @@ impl Key {
             Self::Letter(letter) => format!("Key{}", letter.to_ascii_uppercase()),
             Self::Digit(digit) => format!("Digit{digit}"),
             Self::Function(number) => format!("F{number}"),
-            Self::Named(named) => match named {
-                Named::Up => "ArrowUp".to_owned(),
-                Named::Down => "ArrowDown".to_owned(),
-                Named::Left => "ArrowLeft".to_owned(),
-                Named::Right => "ArrowRight".to_owned(),
-                other => format!("{other:?}"),
-            },
+            Self::Named(named) => named.2.to_owned(),
         }
     }
 
@@ -329,10 +271,7 @@ impl Key {
         match self {
             Self::Letter(letter) | Self::Digit(letter) => letter.to_string(),
             Self::Function(number) => format!("f{number}"),
-            Self::Named(named) => NAMED
-                .iter()
-                .find(|(each, _, _)| *each == named)
-                .map_or_else(String::new, |(_, gpui, _)| (*gpui).to_owned()),
+            Self::Named(named) => named.0.to_owned(),
         }
     }
 }
@@ -374,7 +313,7 @@ mod tests {
                 ..Modifiers::default()
             }
         );
-        assert_eq!(hotkey.key, Key::Named(Named::Space));
+        assert_eq!(hotkey.key.code(), "Space");
     }
 
     #[test]
@@ -389,8 +328,8 @@ mod tests {
     fn the_minus_key_survives_the_dashes() {
         let hotkey = parsed("ctrl--");
         assert!(hotkey.modifiers.control);
-        assert_eq!(hotkey.key, Key::Named(Named::Minus));
-        assert_eq!(parsed("ctrl-alt--").key, Key::Named(Named::Minus));
+        assert_eq!(hotkey.key.code(), "Minus");
+        assert_eq!(parsed("ctrl-alt--").key.code(), "Minus");
     }
 
     #[test]
@@ -398,8 +337,8 @@ mod tests {
         assert_eq!(parsed("f5").key, Key::Function(5));
         assert_eq!(parsed("alt-F12").key, Key::Function(12));
         assert_eq!(parsed("ctrl-1").key, Key::Digit('1'));
-        assert_eq!(parsed("ctrl-=").key, Key::Named(Named::Equal));
-        assert_eq!(parsed("ctrl-pageup").key, Key::Named(Named::PageUp));
+        assert_eq!(parsed("ctrl-=").key.code(), "Equal");
+        assert_eq!(parsed("ctrl-pageup").key.code(), "PageUp");
     }
 
     #[test]

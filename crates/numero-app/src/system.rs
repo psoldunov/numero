@@ -365,6 +365,39 @@ pub(crate) fn bind_hotkey(keystroke: String, cx: &mut App) -> Task<Result<(), St
     })
 }
 
+/// Gives the global shortcut back to the desktop, one it hasn't answered for
+/// yet included. `cx` is the app.
+pub(crate) fn unbind_hotkey(cx: &mut App) {
+    if !cx.has_global::<Desktop>() {
+        return;
+    }
+    set_hotkey(None, cx);
+    if let Some(applied) = &mut cx.global_mut::<Desktop>().applied {
+        applied.hotkey = None;
+    }
+}
+
+/// Lets the global shortcut go while a recording listens (`suspended`), so
+/// its own keys reach the recorder, and registers the one applied last again
+/// afterwards. `cx` is the app.
+///
+/// # Remarks
+///
+/// macOS only: elsewhere asking the desktop again may prompt the user.
+pub(crate) fn suspend_hotkey(suspended: bool, cx: &mut App) {
+    if !cfg!(target_os = "macos") || !cx.has_global::<Desktop>() {
+        return;
+    }
+    if suspended {
+        cx.global_mut::<Desktop>().hotkey = None;
+        return;
+    }
+    let applied = cx.global::<Desktop>().applied.as_ref();
+    if let Some(keys) = applied.and_then(|applied| applied.hotkey.clone()) {
+        set_hotkey(Some(&keys), cx);
+    }
+}
+
 /// Opens the calculator's window or brings it forward, where there is a
 /// desktop to do it.
 pub(crate) fn show_window(cx: &mut App) {

@@ -15,10 +15,10 @@ use gpui_component::input::Input;
 use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 
-use crate::assets::Glyph;
 use crate::calculator::Calculator;
 use crate::library::Entry;
 use crate::widgets::corner_button;
+use gpui::assets::IconName as Glyph;
 
 /// Numi's list panel is 230 px wide (`docs/numi-spec-ui.md` §5.1).
 const WIDTH: f32 = 230.;

@@ -7,7 +7,7 @@
 //! and maximizes. A right press opens the desktop's window menu.
 //!
 //! On macOS the controls are the system's traffic lights, which AppKit
-//! draws inside this bar at [`TRAFFIC_LIGHTS`] (concierge's ADR 0063). The
+//! draws inside this bar at [`traffic_lights`] (concierge's ADR 0063). The
 //! bar leaves them room and draws no controls of its own, and a double
 //! click does what the system setting says.
 
@@ -24,7 +24,7 @@ use crate::frame::no_text_selection;
 use crate::widgets::corner_button;
 
 /// The title bar's height.
-const HEIGHT: f32 = 34.;
+pub(crate) const HEIGHT: f32 = 34.;
 
 /// The side of AppKit's traffic-light buttons, and the width of all three
 /// with their gaps.
@@ -33,18 +33,25 @@ const TRAFFIC_LIGHT_SIZE: f32 = 14.;
 #[cfg(target_os = "macos")]
 const TRAFFIC_LIGHTS_WIDTH: f32 = 52.;
 
-/// Where AppKit puts the traffic lights: as far in from the left as the
-/// bar's padding, centred on its height.
+/// How far in from the left AppKit puts the traffic lights: the bar's
+/// padding.
 #[cfg(target_os = "macos")]
-pub(crate) const TRAFFIC_LIGHTS: gpui::Point<gpui::Pixels> = gpui::Point {
-    x: px(12.),
-    y: px((HEIGHT - TRAFFIC_LIGHT_SIZE) / 2.),
-};
+const TRAFFIC_LIGHTS_X: f32 = 12.;
+
+/// Where AppKit puts the traffic lights in a title bar `bar_height` high:
+/// [`TRAFFIC_LIGHTS_X`] in from the left, centred on its height.
+#[cfg(target_os = "macos")]
+pub(crate) const fn traffic_lights(bar_height: f32) -> gpui::Point<gpui::Pixels> {
+    gpui::Point {
+        x: px(TRAFFIC_LIGHTS_X),
+        y: px((bar_height - TRAFFIC_LIGHT_SIZE) / 2.),
+    }
+}
 
 /// `bar` with its padding on the left: past the traffic lights on macOS.
 #[cfg(target_os = "macos")]
 fn leading_padding<E: Styled>(bar: E) -> E {
-    bar.pl(TRAFFIC_LIGHTS.x * 2. + px(TRAFFIC_LIGHTS_WIDTH))
+    bar.pl(px(TRAFFIC_LIGHTS_X * 2. + TRAFFIC_LIGHTS_WIDTH))
 }
 
 /// `bar` with 20 px of padding on its left.
