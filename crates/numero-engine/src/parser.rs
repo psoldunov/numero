@@ -23,7 +23,7 @@
 use chrono_tz::Tz;
 
 use crate::TokenClass;
-use crate::lexer::{Sym, Tok, Token};
+use crate::lexer::{Clock, Sym, Tok, Token};
 use crate::num::Num;
 use crate::units::UnitRef;
 use crate::vocab::{Func, Meaning, NumFmt, PctOp};
@@ -73,12 +73,7 @@ pub enum Expr {
     Avg,
     Date(DateWord),
     Now(Option<Tz>),
-    Clock {
-        hour: u32,
-        minute: u32,
-        second: u32,
-        padded: bool,
-    },
+    Clock(Clock),
     Neg(Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Add(Vec<(BinOp, Expr)>),
@@ -99,12 +94,7 @@ pub enum Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum P {
     Num(Num, NumFmt),
-    Clock {
-        hour: u32,
-        minute: u32,
-        second: u32,
-        padded: bool,
-    },
+    Clock(Clock),
     Meridiem(bool),
     Var(String),
     Op(BinOp),
@@ -148,7 +138,7 @@ impl P {
         matches!(
             self,
             P::Num(..)
-                | P::Clock { .. }
+                | P::Clock(_)
                 | P::Meridiem(_)
                 | P::Var(_)
                 | P::RParen
@@ -173,7 +163,7 @@ impl P {
 
     /// Whether this resolved token represents a date, clock, or meridiem.
     fn is_time_like(&self) -> bool {
-        matches!(self, P::Clock { .. } | P::Meridiem(_) | P::Now | P::Date(_))
+        matches!(self, P::Clock(_) | P::Meridiem(_) | P::Now | P::Date(_))
     }
 
     /// Whether this resolved token begins an operand of its own.
@@ -181,7 +171,7 @@ impl P {
         matches!(
             self,
             P::Num(..)
-                | P::Clock { .. }
+                | P::Clock(_)
                 | P::Var(_)
                 | P::Pi
                 | P::E
@@ -201,7 +191,7 @@ impl P {
 /// Whether the token can start a value, including units before a quantity.
 fn starts_value(tok: &Tok, following: Option<&Tok>) -> bool {
     match tok {
-        Tok::Num(..) | Tok::Time { .. } | Tok::LParen | Tok::Var(_) => true,
+        Tok::Num(..) | Tok::Time(_) | Tok::LParen | Tok::Var(_) => true,
         Tok::Sym(s) => matches!(s, Sym::Minus | Sym::Plus),
         Tok::Phrase(ms) => ms.iter().any(|m| {
             (matches!(m, Meaning::Unit(_)) && starts_unit_prefix(following))
@@ -227,7 +217,7 @@ fn starts_value(tok: &Tok, following: Option<&Tok>) -> bool {
 
 /// Whether the next significant token can take a prefixed unit.
 fn starts_unit_prefix(next: Option<&Tok>) -> bool {
-    matches!(next, Some(Tok::Num(..) | Tok::Time { .. }))
+    matches!(next, Some(Tok::Num(..) | Tok::Time(_)))
 }
 
 /// Return the conversion target represented by this phrase meaning, if any.
@@ -293,20 +283,7 @@ fn resolve_one(tok: &Tok, context: &Context<'_>) -> (Option<P>, TokenClass) {
     match tok {
         Tok::Num(n, fmt) => (Some(P::Num(*n, *fmt)), C::Number),
         Tok::InvalidNumber => (Some(P::Fail { resets: false }), C::Number),
-        Tok::Time {
-            hour,
-            minute,
-            second,
-            padded,
-        } => (
-            Some(P::Clock {
-                hour: *hour,
-                minute: *minute,
-                second: *second,
-                padded: *padded,
-            }),
-            C::Number,
-        ),
+        Tok::Time(clock) => (Some(P::Clock(*clock)), C::Number),
         Tok::Meridiem(pm) => (Some(P::Meridiem(*pm)), C::Keyword),
         Tok::Var(name) => (Some(P::Var(name.clone())), C::Variable),
         Tok::LParen => (Some(P::LParen), C::Operator),
@@ -606,9 +583,6 @@ impl Parser {
         let mut lhs = self.prefix(nesting)?;
         while let Some(p) = self.peek().cloned() {
             if is_postfix(&p) {
-                if BP_POSTFIX < min_bp {
-                    break;
-                }
                 self.pos += 1;
                 lhs = Parsed::bounded(postfix(lhs.expr, p), lhs.depth + 1)?;
             } else if p == P::Conv {
@@ -630,11 +604,11 @@ impl Parser {
                 }
                 let rhs = self.expr(right, nesting + 1)?;
                 lhs = lhs.infix(p, rhs)?;
-            } else if BP_POSTFIX < min_bp {
-                break;
             } else if p == P::LParen {
                 let group = self.prefix(nesting + 1)?;
                 lhs = lhs.infix(P::Op(BinOp::Mul), group)?;
+            } else if min_bp == BP_POSTFIX && p.starts_operand() {
+                break;
             } else if self.implicit_addition_ahead() {
                 let rhs = self.expr(BP_POSTFIX, nesting + 1)?;
                 lhs = lhs.infix(P::Op(BinOp::Add), rhs)?;
@@ -677,17 +651,7 @@ impl Parser {
         }
         let expr = match self.next().ok_or(ParseError::Syntax)? {
             P::Num(n, fmt) => Expr::Num(n, fmt),
-            P::Clock {
-                hour,
-                minute,
-                second,
-                padded,
-            } => Expr::Clock {
-                hour,
-                minute,
-                second,
-                padded,
-            },
+            P::Clock(clock) => Expr::Clock(clock),
             P::Var(name) => Expr::Var(name),
             P::Pi => Expr::Pi,
             P::E => Expr::E,

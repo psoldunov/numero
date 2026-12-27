@@ -122,12 +122,23 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
         .split('\n')
         .enumerate()
         .map(|(index, original)| {
-            let line = if index == 0 { original.strip_prefix('\u{feff}').unwrap_or(original) } else { original };
+            let line = if index == 0 {
+                original.strip_prefix('\u{feff}').unwrap_or(original)
+            } else {
+                original
+            };
             let offset = original.len() - line.len();
             let env_before_line = state.env;
             let (mut result, effect) =
                 evaluate_line(line.strip_suffix('\r').unwrap_or(line), inputs, &mut state);
-            result.spans = result.spans.into_iter().map(|span| Span { range: span.range.start + offset..span.range.end + offset, ..span }).collect();
+            result.spans = result
+                .spans
+                .into_iter()
+                .map(|span| Span {
+                    range: span.range.start + offset..span.range.end + offset,
+                    ..span
+                })
+                .collect();
             state.prev = None;
             if !matches!(effect, Effect::Value(_)) {
                 state.block.clear();
@@ -202,14 +213,13 @@ fn add_to_block_sum(sum: Option<Eval<Value>>, value: Value, scope: &Scope<'_>) -
 /// and runtime inputs, preserving the original order of addition.
 fn rebuild_block_sum(state: &mut State, inputs: &Inputs<'_>) {
     let scope = scope(inputs, state);
-    let mut sum = None;
-    for &value in &state.block {
-        sum = Some(add_to_block_sum(sum, value, &scope));
-        if matches!(sum, Some(Err(_))) {
-            break;
-        }
-    }
-    state.block_sum = sum;
+    state.block_sum = state
+        .block
+        .iter()
+        .try_fold(None, |sum: Option<Value>, &value| {
+            add_to_block_sum(sum.map(Ok), value, &scope).map(Some)
+        })
+        .transpose();
 }
 
 /// Add this line's value to the document grand total under the current inputs.
@@ -346,7 +356,7 @@ fn label_end(line: &str, tokens: &[Token]) -> Option<usize> {
     let mut ignored = tokens
         .iter()
         .filter_map(|token| match &token.tok {
-            Tok::Time { .. } | Tok::Comment => Some(token.span.clone()),
+            Tok::Time(_) | Tok::Comment => Some(token.span.clone()),
             Tok::Phrase(meanings) if meanings.contains(&Meaning::GmtOffset) => {
                 let start = token.span.start;
                 let end = start + line[token.span.clone()].trim_end_matches(':').len();
