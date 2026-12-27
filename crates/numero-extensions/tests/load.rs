@@ -612,3 +612,39 @@ fn oversized_script_is_skipped_before_evaluation() {
     assert_eq!(result(&engine, "skipme"), None);
     assert_eq!(result(&engine, "after").as_deref(), Some("7"));
 }
+
+#[test]
+fn later_errors_survive_oversized_diagnostics() {
+    let (_, log, _) = loaded(&[
+        ("a.js", "throw new Error('x'.repeat(256 * 1024));"),
+        ("b.js", "throw new Error('real');"),
+    ]);
+    assert!(log.errors().any(|error| error.contains("real")), "{log:?}");
+    assert!(log.lines.iter().map(String::len).sum::<usize>() < 256 * 1024);
+}
+
+#[test]
+fn startup_drains_promise_registrations() {
+    let (engine, log, _) = loaded(&[("jobs.js", "Promise.resolve().then(() => numi.setVariable('deferredvalue', 7));")]);
+    assert_eq!(log.errors().count(), 0, "{log:?}");
+    assert_eq!(result(&engine, "deferredvalue").as_deref(), Some("7"));
+}
+
+#[test]
+fn queued_jobs_throw_and_time_out_with_the_script() {
+    let (engine, log, _) = loaded(&[
+        ("a.js", "queueMicrotask(() => { throw new Error('job failed'); });"),
+        ("b.js", "function again() { Promise.resolve().then(again); } again();"),
+        ("c.js", "numi.setVariable('afterjobs', 9);"),
+    ]);
+    assert!(log.errors().any(|e| e.contains("job failed")), "{log:?}");
+    assert!(log.errors().any(|e| e.contains("ran longer than")), "{log:?}");
+    assert_eq!(result(&engine, "afterjobs").as_deref(), Some("9"));
+}
+
+#[test]
+fn calls_drain_jobs_before_the_next_call() {
+    let (engine, _, _) = loaded(&[("calls.js", "let count = 0; numi.addFunction({id:'jobcount'}, () => { Promise.resolve().then(() => count++); return count; });")]);
+    assert_eq!(result(&engine, "jobcount(1)").as_deref(), Some("0"));
+    assert_eq!(result(&engine, "jobcount(1)").as_deref(), Some("1"));
+}

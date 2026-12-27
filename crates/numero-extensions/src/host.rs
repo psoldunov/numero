@@ -123,7 +123,7 @@ impl LogBudget {
     fn append(&self, events: &Events, line: Option<String>, is_error: bool) -> bool {
         if let Some(line) = line {
             let bytes = line.len() + std::mem::size_of::<Event>();
-            if let Some(left) = self.remaining.get().checked_sub(bytes) {
+            if let Some(left) = self.remaining.get().checked_sub(bytes).or_else(|| is_error.then_some(self.remaining.get())) {
                 self.remaining.set(left);
                 push(
                     events,
@@ -320,6 +320,17 @@ fn serve(
     drop(runtime);
 }
 
+/// Drains queued jobs in `ctx` under its active interrupt deadline.
+///
+/// # Errors
+/// Rethrows a failed job's retained exception into the calling context.
+fn drain_jobs(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+    ctx.drain_jobs().map_err(|error| match error.into_value(ctx) {
+        Ok(value) => ctx.throw(value),
+        Err(error) => error,
+    })
+}
+
 /// Creates a memory- and stack-limited runtime and context with the given interrupt deadline.
 ///
 /// # Errors
@@ -409,9 +420,10 @@ fn run_file<'js>(
     options.filename = Some(name.to_string());
     let end = Instant::now() + FILE_TIMEOUT;
     deadline.set(Some(end));
-    let result = ctx.eval_with_options::<(), _>(source, options);
+    let result = ctx.eval_with_options::<(), _>(source, options)
+        .and_then(|()| drain_jobs(ctx));
     if result.is_err() || Instant::now() >= end {
-        let mut text = TextBudget::new(&budget.startup, length, budget.remaining.get());
+        let mut text = TextBudget::new(&budget.startup, length, LOG_BYTES);
         let thrown = ctx.catch();
         let line = text
             .charge(std::mem::size_of::<Event>())
@@ -659,7 +671,10 @@ fn invoke<'js>(
     let values = prepared.map_err(|e| e.to_string())?;
     let available = Cell::new(LOG_BYTES);
     let mut text = TextBudget::new(&available, length, LOG_BYTES);
-    match function.call::<_, Value<'_>>((values,)) {
+    match function.call::<_, Value<'_>>((values,)).and_then(|value| {
+        drain_jobs(ctx)?;
+        Ok(value)
+    }) {
         Ok(result) => {
             convert::script_value(&result, &mut text).map_err(|e| format!("extension result: {e}"))
         }
