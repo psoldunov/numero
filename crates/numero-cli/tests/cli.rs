@@ -276,3 +276,12 @@ fn extension_loading_reports_conflicting_unit_phrases() {
     let lines = engine.evaluate("1 cratesize in m");
     assert_eq!(lines[0].display.as_deref(), Some("2 m"));
 }
+
+#[test]
+fn byte_order_mark_keeps_first_header_out_of_total() {
+    let output = run(&["--no-extensions"], &[("LC_ALL", "C")], "\u{feff}# 2026 budget\n5\n");
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("2,026"));
+    assert!(text.lines().last().unwrap().ends_with("│ 5"));
+}

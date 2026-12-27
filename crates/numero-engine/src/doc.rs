@@ -120,10 +120,14 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
     };
     let lines = document
         .split('\n')
-        .map(|line| {
+        .enumerate()
+        .map(|(index, original)| {
+            let line = if index == 0 { original.strip_prefix('\u{feff}').unwrap_or(original) } else { original };
+            let offset = original.len() - line.len();
             let env_before_line = state.env;
-            let (result, effect) =
+            let (mut result, effect) =
                 evaluate_line(line.strip_suffix('\r').unwrap_or(line), inputs, &mut state);
+            result.spans = result.spans.into_iter().map(|span| Span { range: span.range.start + offset..span.range.end + offset, ..span }).collect();
             state.prev = None;
             if !matches!(effect, Effect::Value(_)) {
                 state.block.clear();

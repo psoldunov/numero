@@ -1097,3 +1097,15 @@ fn scientific_output_strips_zeros_stored_at_the_exponent_limit() {
         ("12e128", "1.2E129"),
     ]);
 }
+
+#[test]
+fn byte_order_mark_preserves_headers_and_spans() {
+    let document = "\u{feff}# 2026 budget\n5";
+    let result = engine().evaluate_with(document, &ctx());
+    assert_eq!(result[0].kind, LineKind::Header);
+    assert_eq!(result[0].spans[0].range, 3..16);
+    assert_eq!(shown(&result[1]), "5");
+    let values = engine().evaluate_with("\u{feff}5 + 2", &ctx());
+    assert_eq!(shown(&values[0]), "7");
+    assert_eq!(values[0].spans[0].range.start, 3);
+}
