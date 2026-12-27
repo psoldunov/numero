@@ -162,7 +162,7 @@ fn factorial(value: Value) -> Eval<Value> {
     if x.fract() == 0.0 && x >= 0.0 {
         let n = x as i64;
         let exact = (2..=n).fold(Num::ONE, |acc, k| acc.mul(Num::int(k)));
-        let nearest = exact.to_big_lossy().map_or(f64::NAN, Big::to_f64);
+        let nearest = exact.to_big_lossy().map_or(f64::NAN, Big::to_nearest_f64);
         return Ok(Value::plain(clean(nearest)?));
     }
     Ok(Value::plain(clean(gamma(x + 1.0))?))

@@ -114,10 +114,11 @@ impl Num {
         Big::new(value < 0.0, u128::from(mantissa), exponent).map(Num::from_big)
     }
 
-    /// Convert this number to its nearest binary floating-point value.
+    /// Convert decimal variants through Foundation's `Decimal.doubleValue` algorithm
+    /// (see [`Big::to_f64`]), preserving an existing binary float unchanged.
     pub fn to_f64(self) -> f64 {
         match self {
-            Num::Dec(d) => d.to_f64().unwrap_or(f64::NAN),
+            Num::Dec(d) => Big::from_decimal(d).to_f64(),
             Num::Big(b) => b.to_f64(),
             Num::Float(f) => f,
         }
@@ -401,6 +402,19 @@ fn big_powi(base: Big, exponent: i64) -> Option<Big> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn foundation_pi_round_trips_bit_for_bit() {
+        let pi = Num::from_double(std::f64::consts::PI).expect("finite pi");
+        assert_eq!(pi.to_f64().to_bits(), std::f64::consts::PI.to_bits());
+        let wide = Num::Big(pi.to_big_lossy().expect("decimal pi"));
+        assert_eq!(wide.to_f64().to_bits(), std::f64::consts::PI.to_bits());
+        assert_eq!(
+            pi.neg().to_f64().to_bits(),
+            (-std::f64::consts::PI).to_bits()
+        );
+        assert_eq!(Num::exact("1e20").to_f64(), 1e20);
+    }
+
     /// Checks that adding two finite decimals produces the exact decimal sum.
     #[test]
     fn decimal_sums_are_exact() {
@@ -408,7 +422,6 @@ mod tests {
         assert_eq!(sum, Num::exact("0.3"));
     }
 
-    /// Checks exact arithmetic beyond the small decimal coefficient limit.
     #[test]
     fn overflow_moves_to_38_digit_decimals() {
         let big = Num::exact("1e27").mul(Num::exact("1e27"));
@@ -416,7 +429,7 @@ mod tests {
         assert!((big.to_f64() - 1e54).abs() < 1e40);
         let power = Num::int(10).pow(Num::int(38));
         assert!(matches!(power, Num::Big(_)));
-        assert_eq!(power.to_f64(), 1e38);
+        assert_eq!(power, Num::exact("1e38"));
     }
 
     /// Checks that integer powers preserve their exact decimal result.
