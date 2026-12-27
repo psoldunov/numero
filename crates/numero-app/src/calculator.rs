@@ -323,7 +323,9 @@ impl Calculator {
 
     /// Evaluates the whole calculation and shows the results and the total.
     /// One longer than [`LIVE_LINES`] lines or [`LIVE_BYTES`] bytes gets
-    /// neither: its results are paused.
+    /// neither: its results are paused. A total that goes takes the pointer
+    /// on it along: GPUI says nothing about leaving an element it no longer
+    /// draws.
     pub(crate) fn evaluate(&mut self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
         if text.len() <= LIVE_BYTES && text.matches('\n').count() < LIVE_LINES {
@@ -337,6 +339,7 @@ impl Calculator {
             self.results = Vec::new();
             self.grand_total = None;
         }
+        self.hovered_total &= self.grand_total.is_some();
         self.rows = document::result_rows(&self.results);
         self.highlight(&text, cx);
         cx.notify();

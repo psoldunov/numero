@@ -295,6 +295,23 @@ fn the_total_shows_only_when_the_calculation_has_one(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_totals_hint_goes_with_the_total(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    type_document(&view, "2\n3", cx);
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator.hover_total(true, cx)
+    });
+
+    type_document(&view, "# Notes", cx);
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, None, "nothing is left to click");
+
+    type_document(&view, "2\n3", cx);
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, None, "nor under the pointer once a total is back");
+}
+
+#[gpui::test]
 fn a_dragged_result_pane_keeps_its_width(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));
