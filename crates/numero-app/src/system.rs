@@ -41,11 +41,14 @@ use async_channel::{Receiver, Sender};
 use gpui::{App, Application, Global, Subscription, Task, WindowId};
 
 pub(crate) use self::hotkey::Hotkey;
+pub(crate) use self::login::{is_on as launch_at_login, set as set_launch_at_login};
 use self::opening::Link;
 pub(crate) use self::opening::Opening;
 pub(crate) use self::saved_frame::MIN_SIZE as MIN_WINDOW_SIZE;
 use self::saved_frame::{FrameFile, SavedFrame};
 use self::tray::{TrayEvent, TrayItem};
+#[cfg(target_os = "macos")]
+pub(crate) use self::window_level::native_window;
 use crate::calculator::{FILE_LIMIT, main_window, read_text_file};
 use crate::library::CalculationId;
 use crate::menus;
@@ -498,16 +501,6 @@ fn flush_frame(cx: &mut App) {
     let desktop = cx.global_mut::<Desktop>();
     desktop.frame_save = None;
     save_frame(desktop);
-}
-
-/// Whether Numero opens when the user logs in.
-pub(crate) fn launch_at_login() -> bool {
-    login::is_on()
-}
-
-/// Add Numero to, or remove it from, the programs that open at login.
-pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), String> {
-    login::set(enabled)
 }
 
 #[cfg(test)]

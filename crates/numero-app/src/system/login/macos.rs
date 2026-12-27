@@ -3,7 +3,7 @@
 //! from its bundle has one; the binary `cargo run` builds says so instead.
 
 use objc2::rc::Retained;
-use objc2_foundation::{NSAppleEventManager, NSBundle, NSError};
+use objc2_foundation::{NSAppleEventManager, NSBundle};
 use objc2_service_management::{SMAppService, SMAppServiceStatus, kSMErrorAlreadyRegistered};
 
 /// Why a bare binary can't open at login.
@@ -52,7 +52,7 @@ fn main_app() -> Retained<SMAppService> {
     unsafe_code,
     reason = "objc2 marks every SMAppService method unsafe; none of them is"
 )]
-pub(in crate::system) fn is_on() -> bool {
+pub(crate) fn is_on() -> bool {
     if !from_bundle() {
         return false;
     }
@@ -66,7 +66,7 @@ pub(in crate::system) fn is_on() -> bool {
     unsafe_code,
     reason = "objc2 marks every SMAppService method unsafe; none of them is"
 )]
-pub(in crate::system) fn set(on: bool) -> Result<(), String> {
+pub(crate) fn set(on: bool) -> Result<(), String> {
     if !from_bundle() {
         return Err(UNBUNDLED.to_owned());
     }
@@ -81,12 +81,7 @@ pub(in crate::system) fn set(on: bool) -> Result<(), String> {
         // SAFETY: as above.
         unsafe { service.unregisterAndReturnError() }
     };
-    done.map_err(|error| describe(&error))?;
+    done.map_err(|error| error.localizedDescription().to_string())?;
     tracing::info!(on, "changed Numero's login item");
     Ok(())
-}
-
-/// What `error` says, as the user reads it.
-fn describe(error: &NSError) -> String {
-    error.localizedDescription().to_string()
 }

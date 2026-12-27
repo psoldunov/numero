@@ -96,21 +96,6 @@ const fn cursor(edge: ResizeEdge) -> CursorStyle {
 /// The edge a press at `position` resizes from, in a window of `size`:
 /// within [`RESIZE_REACH`] of a free edge of the frame, corners first.
 fn resize_edge(position: Point<Pixels>, size: Size<Pixels>, tiling: Tiling) -> Option<ResizeEdge> {
-    /// The edge each pair of sides names: rows by the vertical side (none,
-    /// top, bottom), columns by the horizontal one (none, left, right).
-    const EDGES: [[Option<ResizeEdge>; 3]; 3] = [
-        [None, Some(ResizeEdge::Left), Some(ResizeEdge::Right)],
-        [
-            Some(ResizeEdge::Top),
-            Some(ResizeEdge::TopLeft),
-            Some(ResizeEdge::TopRight),
-        ],
-        [
-            Some(ResizeEdge::Bottom),
-            Some(ResizeEdge::BottomLeft),
-            Some(ResizeEdge::BottomRight),
-        ],
-    ];
     let insets = insets(tiling);
     let vertical = side(
         position.y,
@@ -122,11 +107,17 @@ fn resize_edge(position: Point<Pixels>, size: Size<Pixels>, tiling: Tiling) -> O
         (insets.left, size.width - insets.right),
         (tiling.left, tiling.right),
     )?;
-    EDGES
-        .get(vertical)
-        .and_then(|row| row.get(horizontal))
-        .copied()
-        .flatten()
+    match (vertical, horizontal) {
+        (1, 0) => Some(ResizeEdge::Top),
+        (2, 0) => Some(ResizeEdge::Bottom),
+        (0, 1) => Some(ResizeEdge::Left),
+        (0, 2) => Some(ResizeEdge::Right),
+        (1, 1) => Some(ResizeEdge::TopLeft),
+        (1, 2) => Some(ResizeEdge::TopRight),
+        (2, 1) => Some(ResizeEdge::BottomLeft),
+        (2, 2) => Some(ResizeEdge::BottomRight),
+        _ => None,
+    }
 }
 
 /// Where `at` falls along one axis of the frame, which runs `from` one edge

@@ -47,17 +47,6 @@ pub(in crate::system) struct Tray {
     _registering: Task<()>,
 }
 
-impl std::fmt::Debug for Tray {
-    /// Writes only the type's name to `formatter`.
-    ///
-    /// # Errors
-    ///
-    /// When the formatter fails.
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Tray")
-    }
-}
-
 impl Tray {
     /// Registers the item with [`MENU`] and reports to `events` whether it
     /// shows and what the user does with it.

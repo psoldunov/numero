@@ -27,20 +27,19 @@
 //! the desktop's text size over 0.875, and buttons and fields scale with it
 //! as they do in Qt and GTK.
 
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use gpui::App;
 
 /// Pixels per point at the 96 dpi Linux desktops lay text out at; display
 /// scaling comes on top, in GPUI's logical pixels.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const PX_PER_PT: f32 = 96. / 72.;
 
 /// `text_sm`, gpui-component's label size, in rems.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const LABEL_REMS: f32 = 0.875;
 
 /// The desktop text sizes, in pixels, the UI follows; anything outside is
 /// clamped, so a broken setting can't make the UI unusable.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const TEXT_PX: (f32, f32) = (10., 24.);
 
 /// Points the theme's fonts at the desktop's.
@@ -55,7 +54,6 @@ pub(crate) fn apply(_cx: &mut App) {}
 
 /// Which of the desktop's fonts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum Role {
     /// The sans UI font: the theme's family and rem.
     Ui,
@@ -63,7 +61,6 @@ enum Role {
     Mono,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl Role {
     const ALL: [Self; 2] = [Self::Ui, Self::Mono];
 
@@ -95,7 +92,6 @@ impl Role {
 /// A desktop font: its family, and its text size in pixels when the setting
 /// gives one.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct DesktopFont {
     family: String,
     size_px: Option<f32>,
@@ -103,46 +99,42 @@ struct DesktopFont {
 
 impl DesktopFont {
     /// The theme rem that makes labels the desktop's text size.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn rem_px(&self) -> Option<f32> {
         self.size_px
             .map(|size| size.clamp(TEXT_PX.0, TEXT_PX.1) / LABEL_REMS)
     }
 }
 
+/// The style, variant, weight and stretch words of a Pango font description,
+/// without their hyphens, which Pango 1.56 reads with or without.
+const STYLE_WORDS: &str = "normal roman oblique italic \
+    smallcaps allsmallcaps petitecaps allpetitecaps unicase titlecaps \
+    thin ultralight extralight light semilight demilight book regular medium \
+    semibold demibold bold ultrabold extrabold heavy black ultraheavy \
+    extraheavy ultrablack extrablack ultracondensed extracondensed condensed \
+    semicondensed semiexpanded expanded extraexpanded ultraexpanded";
+
+/// Whether `word`, of a Pango font description, is one of [`STYLE_WORDS`].
+fn is_style_word(word: &str) -> bool {
+    let word = word.to_ascii_lowercase().replace('-', "");
+    STYLE_WORDS.split_whitespace().any(|style| style == word)
+}
+
 /// A Pango font description, as GNOME writes `font-name`: `"Cantarell 11"`,
 /// `"SF Pro Display  10"`, `"Noto Sans Bold Italic 10"`, `"Inter, Noto Sans
-/// 11px"`. The size is points unless it ends in `px`; the style words before
-/// it go; of a family list, the first family stays.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn parse_pango(description: &str) -> Option<DesktopFont> {
-    const STYLE_WORDS: [&str; 24] = [
-        "normal",
-        "roman",
-        "regular",
-        "oblique",
-        "italic",
-        "small-caps",
-        "thin",
-        "ultra-light",
-        "extra-light",
-        "light",
-        "semi-light",
-        "demi-light",
-        "book",
-        "medium",
-        "semi-bold",
-        "demi-bold",
-        "bold",
-        "ultra-bold",
-        "extra-bold",
-        "heavy",
-        "black",
-        "condensed",
-        "expanded",
-        "ultra-heavy",
-    ];
+/// 11px @wght=400"`. The size is points unless it ends in `px`; the
+/// variations (`@…`) and features (`#…`) after it and the style words before
+/// it go; of a family list, the first family stays. A family among
+/// `installed_names` keeps a style word its name ends in. Returns `None` when
+/// no family is left.
+fn parse_pango(description: &str, installed_names: &[String]) -> Option<DesktopFont> {
     let mut words: Vec<&str> = description.split_whitespace().collect();
+    while words
+        .last()
+        .is_some_and(|last| last.starts_with(['@', '#']))
+    {
+        words.pop();
+    }
     let size_px = words.last().and_then(|last| match last.strip_suffix("px") {
         Some(pixels) => pixels.parse::<f32>().ok(),
         None => last.parse::<f32>().ok().map(|points| points * PX_PER_PT),
@@ -150,9 +142,8 @@ fn parse_pango(description: &str) -> Option<DesktopFont> {
     if size_px.is_some() {
         words.pop();
     }
-    while words
-        .last()
-        .is_some_and(|last| STYLE_WORDS.contains(&last.to_ascii_lowercase().as_str()))
+    while words.last().is_some_and(|last| is_style_word(last))
+        && installed(&words.join(" "), installed_names).is_none()
     {
         words.pop();
     }
@@ -167,7 +158,6 @@ fn parse_pango(description: &str) -> Option<DesktopFont> {
 /// A Qt font string, as KDE writes `font` and `fixed` in `kdeglobals`:
 /// `"SF Pro Display,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"`: family, point
 /// size, then pixel size, each `-1` when unset.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_qt(value: &str) -> Option<DesktopFont> {
     let mut fields = value.split(',').map(str::trim);
     let family = fields.next().filter(|family| !family.is_empty())?;
@@ -185,7 +175,6 @@ fn parse_qt(value: &str) -> Option<DesktopFont> {
 }
 
 /// `key` from the `[General]` group of a `kdeglobals` file.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn kde_general_font(kdeglobals: &str, key: &str) -> Option<DesktopFont> {
     let mut in_general = false;
     for line in kdeglobals.lines() {
@@ -204,7 +193,6 @@ fn kde_general_font(kdeglobals: &str, key: &str) -> Option<DesktopFont> {
 
 /// The installed family that `family` names, compared without case, in the
 /// spelling the text system knows it by.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn installed<'a>(family: &str, installed: &'a [String]) -> Option<&'a str> {
     installed
         .iter()
@@ -215,7 +203,6 @@ fn installed<'a>(family: &str, installed: &'a [String]) -> Option<&'a str> {
 /// The font a role starts with: `kde`, the one `kdeglobals` names, when its
 /// family is among `installed_names`; else the family `generic` finds, at
 /// `kde`'s size if it gave one. With neither, `kde` as it is.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn starting_font(
     kde: Option<DesktopFont>,
     installed_names: &[String],
@@ -258,7 +245,7 @@ mod linux {
                 set(role, &desktop, cx);
             }
         }
-        let read = cx.background_spawn(portal_fonts());
+        let read = cx.background_spawn(portal_fonts(cx.text_system().all_font_names()));
         cx.spawn(async move |cx| {
             let fonts = read.await;
             cx.update(|cx| {
@@ -312,8 +299,9 @@ mod linux {
         installed(&resolved, &text_system.all_font_names()).map(str::to_owned)
     }
 
-    /// The fonts the settings portal names, for the roles it answers.
-    async fn portal_fonts() -> Vec<(Role, DesktopFont)> {
+    /// The fonts the settings portal names, for the roles it answers, read
+    /// with `installed_names` as the system's families.
+    async fn portal_fonts(installed_names: Vec<String>) -> Vec<(Role, DesktopFont)> {
         let Ok(settings) = ashpd::desktop::settings::Settings::new().await else {
             return Vec::new();
         };
@@ -322,7 +310,7 @@ mod linux {
             if let Ok(description) = settings
                 .read::<String>(PORTAL_NAMESPACE, role.portal_key())
                 .await
-                && let Some(desktop) = parse_pango(&description)
+                && let Some(desktop) = parse_pango(&description, &installed_names)
             {
                 fonts.push((role, desktop));
             }
