@@ -133,6 +133,9 @@ impl Preferences {
                 }),
             );
         }
+        subscriptions.push(cx.on_release(|this, cx| {
+            this.recorder.end(cx);
+        }));
         let focus = cx.focus_handle();
         subscriptions.push(cx.on_blur(&focus, window, |this, _, cx| {
             this.recorder.stop(cx);

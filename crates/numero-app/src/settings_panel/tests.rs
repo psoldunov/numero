@@ -152,10 +152,9 @@ fn a_shortcut_the_desktop_refuses_is_neither_saved_nor_shown(cx: &mut TestAppCon
         calculator.read_with(cx, |calculator, _| calculator.settings.hotkey.clone()),
         None
     );
-    preferences.read_with(cx, |preferences, _| {
+    cx.update(|_, cx| {
         assert!(
-            preferences
-                .refusal()
+            super::recorder::refusal(cx)
                 .is_some_and(|text| text.ends_with("another app holds the keys"))
         );
     });
