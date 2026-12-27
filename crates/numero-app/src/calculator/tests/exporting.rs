@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::{open, type_document, with_view};
+use crate::calculator::exporting::{FILE_LIMIT, read_text_file};
 use crate::calculator::Sources;
 
 /// Runs "Save as…" for a calculator holding `text`, answering its dialog
@@ -50,4 +51,16 @@ fn a_file_that_cannot_be_written_is_said_in_the_app(cx: &mut TestAppContext) {
     let notice = save_as("1 + 1", dir.path().join("missing/trip.numi"), cx);
 
     assert!(notice.contains("Couldn't save"), "{notice}");
+}
+
+#[test]
+fn import_drops_a_leading_byte_order_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("trip.txt");
+    std::fs::write(&file, "\u{feff}# Trip 2024\r\na\u{feff}b").unwrap();
+
+    assert_eq!(
+        read_text_file(&file, FILE_LIMIT).unwrap(),
+        "# Trip 2024\na\u{feff}b"
+    );
 }

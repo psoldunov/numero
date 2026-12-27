@@ -129,7 +129,8 @@ impl Calculator {
 }
 
 /// The text of the file at `path`, to open as a calculation, its Windows
-/// line ends made Unix ones. Only a regular file of at most `limit` bytes is
+/// line ends made Unix ones and a byte order mark at its start dropped, which
+/// would hide a `#` header. Only a regular file of at most `limit` bytes is
 /// taken, and no more than one byte past that is read, however the file
 /// grows meanwhile.
 ///
@@ -158,7 +159,10 @@ pub(crate) fn read_text_file(path: &Path, limit: u64) -> Result<String, String> 
         return Err(format!("{name} is too large"));
     }
     match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => Ok(text.replace("\r\n", "\n")),
+        Ok(text) if !text.contains('\0') => Ok(text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(&text)
+            .replace("\r\n", "\n")),
         _ => Err(format!("{name} isn't a text file")),
     }
 }
