@@ -15,12 +15,6 @@ use super::look::Look;
 use crate::settings::{GROUPINGS, MAX_PRECISION, Settings, is_size};
 use crate::system_locale;
 
-/// `value` as a settings field shows it: no trailing `.0`.
-pub(super) fn number(value: f64) -> String {
-    let text = format!("{value}");
-    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
-}
-
 /// A typed precision, if it is a whole number Numi allows (0 to 10).
 pub(crate) fn parse_precision(text: &str) -> Option<usize> {
     text.trim()
@@ -86,10 +80,7 @@ impl Preferences {
     ) {
         self.update(
             |settings| {
-                settings.precision = settings
-                    .precision
-                    .saturating_add_signed(by)
-                    .min(MAX_PRECISION);
+                settings.precision = settings.precision.saturating_add_signed(by);
             },
             cx,
         );
@@ -132,7 +123,7 @@ impl Preferences {
             InputEvent::Blur => {
                 let settings = self.settings(cx);
                 let applied = if ppi { settings.ppi } else { settings.em_px };
-                show(field, number(applied), window, cx);
+                show(field, applied.to_string(), window, cx);
                 cx.notify();
             }
             InputEvent::Focus => cx.notify(),
@@ -293,11 +284,11 @@ fn offering(offered: Vec<Option<char>>, found: char) -> Vec<Option<char>> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, EntityInputHandler as _, TestAppContext};
+    use gpui::TestAppContext;
     use gpui_component::input::InputEvent;
 
     use super::*;
-    use crate::calculator::{Calculator, Sources};
+    use crate::settings_panel::tests::{preferences, type_into};
 
     #[test]
     fn precision_takes_whole_numbers_up_to_ten() {
@@ -313,8 +304,6 @@ mod tests {
         assert_eq!(parse_size("96"), Some(96.));
         assert_eq!(parse_size("0"), None);
         assert_eq!(parse_size("abc"), None);
-        assert_eq!(number(16.), "16");
-        assert_eq!(number(1.5), "1.5");
     }
 
     #[test]
@@ -345,26 +334,19 @@ mod tests {
 
     #[gpui::test]
     fn a_size_the_settings_refuse_is_neither_taken_nor_left_showing(cx: &mut TestAppContext) {
-        cx.update(gpui_component::init);
-        let (calculator, cx) =
-            cx.add_window_view(|window, cx| Calculator::new(Sources::default(), window, cx));
-        let weak = calculator.downgrade();
-        let preferences = cx.update(|window, cx| cx.new(|cx| Preferences::new(weak, window, cx)));
-        cx.run_until_parked();
+        let dir = tempfile::tempdir().unwrap();
+        let (calculator, preferences, cx) = preferences(dir.path(), cx);
         let field = preferences.read_with(cx, |preferences, _| preferences.ppi.clone());
 
-        cx.update(|window, cx| {
-            field.update(cx, |field, cx| {
-                field.select_all(window, cx);
-                field.replace_text_in_range(None, "10000", window, cx);
-            });
-        });
-        cx.run_until_parked();
+        type_into(&field, "10000", cx);
         assert_eq!(parse_size("10000"), None);
         field.update(cx, |_, cx| cx.emit(InputEvent::Blur));
         cx.run_until_parked();
 
         let kept = calculator.read_with(cx, |calculator, _| calculator.settings.ppi);
-        assert_eq!(field.read_with(cx, |field, _| field.value()), number(kept));
+        assert_eq!(
+            field.read_with(cx, |field, _| field.value()),
+            kept.to_string()
+        );
     }
 }

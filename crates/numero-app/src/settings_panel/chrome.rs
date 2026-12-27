@@ -7,8 +7,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Bounds, Context, Decorations, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, px, size,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, WindowBounds,
+    WindowOptions, div, px, size,
 };
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
 
@@ -32,44 +32,8 @@ pub(super) fn window_options(cx: &App) -> WindowOptions {
         ))),
         window_min_size: Some(size(px(420.), px(360.))),
         app_id: Some(crate::app::APP_ID.to_owned()),
-        titlebar: Some(titlebar_options()),
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_owns_titlebar_drag: true,
-        window_decorations: decorations(),
-        ..WindowOptions::default()
+        ..crate::app::platform_window_options(TITLE, BAR_HEIGHT)
     }
-}
-
-/// A transparent AppKit title bar, the traffic lights centred in the
-/// app's bar.
-#[cfg(target_os = "macos")]
-fn titlebar_options() -> TitlebarOptions {
-    TitlebarOptions {
-        title: Some(TITLE.into()),
-        appears_transparent: true,
-        traffic_light_position: Some(gpui::point(px(12.), px((BAR_HEIGHT - 14.) / 2.))),
-    }
-}
-
-/// The window's title, with the platform's defaults for the rest.
-#[cfg(not(target_os = "macos"))]
-fn titlebar_options() -> TitlebarOptions {
-    TitlebarOptions {
-        title: Some(TITLE.into()),
-        ..TitlebarOptions::default()
-    }
-}
-
-/// `None`: AppKit keeps its own decorations.
-#[cfg(target_os = "macos")]
-const fn decorations() -> Option<gpui::WindowDecorations> {
-    None
-}
-
-/// Client decorations: the app draws the frame and title bar.
-#[cfg(not(target_os = "macos"))]
-const fn decorations() -> Option<gpui::WindowDecorations> {
-    Some(gpui::WindowDecorations::Client)
 }
 
 /// The tabs in the middle; a press elsewhere moves the window, and on

@@ -19,7 +19,7 @@ use crate::calculator::{
 };
 use crate::settings::SettingsFile;
 use crate::system::{self, Launch};
-use crate::{frame, menus, system_locale};
+use crate::{frame, menus, system_locale, title_bar};
 
 actions!(numero, [Quit, ZoomIn, ZoomOut, ResetZoom]);
 
@@ -136,7 +136,7 @@ pub(crate) fn open_window(
         ..window_options()
     };
     let opened = gpui::open_window(options, cx, |window, cx| {
-        frame::connect(window, cx);
+        crate::blur::connect(window, cx);
         cx.new(|cx| {
             let calculator = Calculator::new(sources, window, cx);
             cx.observe_window_bounds(window, |_, window, cx| system::frame_changed(window, cx))
@@ -160,19 +160,21 @@ fn window_options() -> WindowOptions {
     WindowOptions {
         window_min_size: Some(system::MIN_WINDOW_SIZE),
         app_id: Some(APP_ID.to_owned()),
-        ..platform_window_options()
+        ..platform_window_options(TITLE, title_bar::HEIGHT)
     }
 }
 
 /// The window draws its own title bar and rounded frame, so it looks the
 /// same on every desktop, GNOME included, which draws none. The surface is
 /// transparent: the frame paints the translucent background, and asks the
-/// compositor to blur behind it where it can (`KWin` on Wayland).
+/// compositor to blur behind it where it can (`KWin` on Wayland). Returns
+/// the options every window of the app shares, with `title` as its title;
+/// `_bar_height` is the app's title bar's, which only macOS places things by.
 #[cfg(not(target_os = "macos"))]
-fn platform_window_options() -> WindowOptions {
+pub(crate) fn platform_window_options(title: &'static str, _bar_height: f32) -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some(TITLE.into()),
+            title: Some(title.into()),
             ..TitlebarOptions::default()
         }),
         window_decorations: Some(gpui::WindowDecorations::Client),
@@ -185,14 +187,16 @@ fn platform_window_options() -> WindowOptions {
 /// AppKit draws the frame, its corners and shadow, and the traffic lights,
 /// which sit in the app's own title bar (concierge's ADR 0063). The window
 /// is transparent and the window server blurs behind it. The title bar
-/// moves the window and answers a double click itself, as on Linux.
+/// moves the window and answers a double click itself, as on Linux. Returns
+/// the options every window of the app shares, with `title` as its title and
+/// the traffic lights centred in a title bar `bar_height` high.
 #[cfg(target_os = "macos")]
-fn platform_window_options() -> WindowOptions {
+pub(crate) fn platform_window_options(title: &'static str, bar_height: f32) -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some(TITLE.into()),
+            title: Some(title.into()),
             appears_transparent: true,
-            traffic_light_position: Some(crate::title_bar::TRAFFIC_LIGHTS),
+            traffic_light_position: Some(title_bar::traffic_lights(bar_height)),
         }),
         window_background: WindowBackgroundAppearance::Transparent,
         app_owns_titlebar_drag: true,

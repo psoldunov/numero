@@ -58,12 +58,7 @@ pub(crate) fn outcome(keystroke: &Keystroke) -> Outcome {
     if key.is_empty() || matches!(key, "shift" | "control" | "alt" | "platform" | "function") {
         return Outcome::Wait;
     }
-    let pressed = Keystroke {
-        modifiers: *held,
-        key: key.to_owned(),
-        key_char: None,
-    };
-    let chord = pressed.unparse(HOST_OS);
+    let chord = keystroke.unparse(HOST_OS);
     if Hotkey::parse(&chord).is_ok() {
         Outcome::Take(chord)
     } else {
@@ -79,34 +74,18 @@ pub(crate) fn describe(hotkey: &str) -> String {
     };
     let held = keystroke.modifiers;
     let key = key_name(&keystroke.key);
-    if cfg!(target_os = "macos") {
-        let marks = [
-            (held.control, "⌃"),
-            (held.alt, "⌥"),
-            (held.shift, "⇧"),
-            (held.platform, "⌘"),
-        ];
-        let prefix: String = marks
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, mark)| *mark)
-            .collect();
-        format!("{prefix}{key}")
+    let (names, separator) = if cfg!(target_os = "macos") {
+        (["⌃", "⌥", "⇧", "⌘"], "")
     } else {
-        let names = [
-            (held.control, "Ctrl"),
-            (held.alt, "Alt"),
-            (held.shift, "Shift"),
-            (held.platform, "Super"),
-        ];
-        let mut parts: Vec<String> = names
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, name)| (*name).to_owned())
-            .collect();
-        parts.push(key);
-        parts.join("+")
-    }
+        (["Ctrl", "Alt", "Shift", "Super"], "+")
+    };
+    [held.control, held.alt, held.shift, held.platform]
+        .into_iter()
+        .zip(names)
+        .filter_map(|(on, name)| on.then_some(name))
+        .chain([key.as_str()])
+        .collect::<Vec<_>>()
+        .join(separator)
 }
 
 /// The shortcut `hotkey` as Preferences shows it in the app `cx`: the keys
@@ -424,32 +403,8 @@ mod tests {
     use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::calculator::{Calculator, Sources};
     use crate::settings::SettingsFile;
-
-    /// A calculator whose settings are kept in `dir` and the Preferences for
-    /// it, both in the test app `cx`. Returns them and the window's context.
-    fn opened<'a>(
-        dir: &std::path::Path,
-        cx: &'a mut TestAppContext,
-    ) -> (
-        Entity<Calculator>,
-        Entity<Preferences>,
-        &'a mut VisualTestContext,
-    ) {
-        cx.update(gpui_component::init);
-        let sources = Sources {
-            library: None,
-            settings: Some(SettingsFile::in_dir(dir)),
-            extensions: None,
-        };
-        let (calculator, cx) =
-            cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
-        let weak = calculator.downgrade();
-        let preferences = cx.update(|window, cx| cx.new(|cx| Preferences::new(weak, window, cx)));
-        cx.run_until_parked();
-        (calculator, preferences, cx)
-    }
+    use crate::settings_panel::tests::preferences as opened;
 
     /// Commits `ctrl-alt-space` in `preferences` with a desktop that hasn't
     /// answered yet. Returns where to send its answer.
@@ -533,8 +488,8 @@ mod tests {
         let (calculator, preferences, cx) = opened(dir.path(), cx);
         let answer = ask(&preferences, cx);
         drop(preferences);
-        let weak = calculator.downgrade();
-        let reopened = cx.update(|window, cx| cx.new(|cx| Preferences::new(weak, window, cx)));
+        let reopened =
+            cx.update(|window, cx| cx.new(|cx| Preferences::new(&calculator, window, cx)));
 
         let _sent = answer.try_send(Err("no".to_owned()));
         cx.run_until_parked();
@@ -613,8 +568,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (calculator, _preferences, cx) = opened(dir.path(), cx);
         cx.update(|_, cx| cx.set_global(Held::default()));
-        let weak = calculator.downgrade();
-        let (preferences, cx) = cx.add_window_view(|window, cx| Preferences::new(weak, window, cx));
+        let (preferences, cx) =
+            cx.add_window_view(|window, cx| Preferences::new(&calculator, window, cx));
         preferences.update(cx, |preferences, _| {
             preferences.recorder.suspend = note_held
         });

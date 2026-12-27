@@ -5,7 +5,6 @@
 //! is empty and the old one isn't, a button offers to move them there, and
 //! stays until all of them have moved.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, IntoElement, ParentElement as _, PathPromptOptions, Styled as _, px};
 use gpui_component::{Disableable as _, h_flex, v_flex};
 
@@ -75,7 +74,7 @@ impl Preferences {
                     .child(path_field(shown, look))
                     .child(buttons)
                     .children(offer)
-                    .when_some(status, |panel, status| panel.child(status)),
+                    .children(status),
             ),
             look,
         )

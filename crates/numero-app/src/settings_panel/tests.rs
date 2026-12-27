@@ -11,7 +11,7 @@ use crate::library::LibraryPaths;
 use crate::settings::{FontSize, SettingsFile};
 
 /// A calculator kept in `dir` and the Preferences for it.
-fn preferences<'a>(
+pub(super) fn preferences<'a>(
     dir: &std::path::Path,
     cx: &'a mut TestAppContext,
 ) -> (
@@ -26,15 +26,15 @@ fn preferences<'a>(
         extensions: None,
     };
     let (calculator, cx) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
-    let weak = calculator.downgrade();
-    let preferences = cx.update(|window, cx| cx.new(|cx| Preferences::new(weak, window, cx)));
+    let preferences =
+        cx.update(|window, cx| cx.new(|cx| Preferences::new(&calculator, window, cx)));
     cx.run_until_parked();
     (calculator, preferences, cx)
 }
 
 /// Replaces all of `field`'s text with `text`, as typing would, and runs
 /// `cx` until parked.
-fn type_into(
+pub(super) fn type_into(
     field: &Entity<gpui_component::input::InputState>,
     text: &str,
     cx: &mut VisualTestContext,
