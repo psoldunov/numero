@@ -220,6 +220,8 @@ impl Calculator {
     /// Keeps the calculations in `folder` from now on (the default one for
     /// `None`), and opens the one open last there. Nothing is moved; when
     /// the new folder is empty and the old one isn't, Preferences offers to.
+    /// An offer already made stands while the folders chosen since stay
+    /// empty.
     ///
     /// # Errors
     ///
@@ -251,9 +253,16 @@ impl Calculator {
         let old = self.library.take();
         self.apply_settings(next, cx);
         let library = paths.open(self.settings.calculations_dir.as_deref());
-        self.move_offer = old
-            .filter(|old| !old.is_empty() && library.is_empty() && old.folder() != library.folder())
+        let left = old
+            .filter(|old| !old.is_empty())
             .map(|old| old.folder().to_owned());
+        self.move_offer = left
+            .or_else(|| {
+                self.move_offer
+                    .take()
+                    .filter(|from| !Library::open(from, &paths.state_dir).is_empty())
+            })
+            .filter(|from| library.is_empty() && from.as_path() != library.folder());
         self.switch_library(library, cx);
         Ok(())
     }

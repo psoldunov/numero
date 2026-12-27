@@ -148,6 +148,29 @@ fn another_folder_starts_empty_and_offers_to_move_the_calculations(cx: &mut Test
     assert!(text(&view, cx).starts_with("# Sample"));
 }
 
+/// Has the calculator of `view` keep calculations in `folder`, in the window
+/// of `cx`, and returns the folder it then offers to move them from.
+fn choose(view: &Entity<Calculator>, folder: &Path, cx: &mut VisualTestContext) -> Option<PathBuf> {
+    with_view(view, cx, |calculator, _, cx| {
+        calculator
+            .set_calculations_dir(Some(folder.to_owned()), cx)
+            .unwrap();
+    });
+    view.read_with(cx, |calculator, _| calculator.move_offer.clone())
+}
+
+#[gpui::test]
+fn the_offer_to_move_stays_while_another_empty_folder_is_chosen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = Some(dir.path().join("calculations"));
+    let (view, cx) = open(cx, kept_in(dir.path()));
+
+    assert_eq!(choose(&view, &dir.path().join("first"), cx), kept);
+    assert_eq!(choose(&view, &dir.path().join("first"), cx), kept, "again");
+    assert_eq!(choose(&view, &dir.path().join("second"), cx), kept);
+    assert_eq!(choose(&view, &dir.path().join("calculations"), cx), None);
+}
+
 /// Starts a second calculation holding `text` and saves it, so it is the
 /// open one. Returns the first calculation's id and the second's.
 fn two_calculations(
