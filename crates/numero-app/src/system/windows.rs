@@ -196,15 +196,16 @@ pub(super) fn closed(cx: &mut App, id: WindowId) {
 /// the size asked for as the bounds, and its inner bounds are smaller
 /// still. The place is the outer corner on X11, where alone it is known.
 ///
-/// X11 also reports a maximized window's own rectangle as the one it goes
-/// back to, so the size and place there are those of the frame file.
+/// X11 also reports a maximized or fullscreen window's screen-sized
+/// rectangle as the one it goes back to, so the size and place there are
+/// those of the frame file.
 ///
 /// # Remarks
 ///
 /// X11 may report a window's new size before it says the window is
-/// maximized, so the frame still waiting to be written can be screen-sized.
-/// Only a frame that lasted [`SAVE_FRAME_AFTER`] reaches the file, whatever
-/// its size.
+/// maximized or fullscreen, so the frame still waiting to be written can be
+/// screen-sized. Only a frame that lasted [`SAVE_FRAME_AFTER`] reaches the
+/// file, whatever its size.
 pub(super) fn frame_of(window: &Window, cx: &App) -> SavedFrame {
     let (bounds, maximized) = unpack(window.window_bounds());
     let size = if window_level::is_x11(window) {
@@ -221,17 +222,35 @@ pub(super) fn frame_of(window: &Window, cx: &App) -> SavedFrame {
         display: window.display(cx).map(|display| u64::from(display.id())),
         maximized,
     };
-    if !(maximized && window_level::is_x11(window)) {
-        return live;
-    }
-    // shortcut: a resize less than `SAVE_FRAME_AFTER` before maximizing is lost, keep the last confirmed frame in `Desktop` if noticed
+    // shortcut: a resize less than `SAVE_FRAME_AFTER` before maximizing or fullscreen is lost, keep the last confirmed frame in `Desktop` if noticed
     let file = cx
         .try_global::<Desktop>()
         .and_then(|desktop| desktop.frame_file.as_ref());
-    going_back_to(live, file)
+    kept_frame(
+        live,
+        window_level::is_x11(window),
+        window.is_fullscreen(),
+        file,
+    )
 }
 
-/// The maximized frame `live` with the size and place the window goes back
+/// The frame to keep for a window that reports `live` and `fullscreen`, on
+/// X11 or not as `x11` says: an X11 window that is maximized or fullscreen
+/// goes back to the frame kept in `file`. Returns `live` for any other.
+fn kept_frame(
+    live: SavedFrame,
+    x11: bool,
+    fullscreen: bool,
+    file: Option<&FrameFile>,
+) -> SavedFrame {
+    if x11 && (live.maximized || fullscreen) {
+        going_back_to(live, file)
+    } else {
+        live
+    }
+}
+
+/// The frame `live` with the size and place the window goes back
 /// to: those kept in `file`. Returns `live` as it is when `file` is `None`
 /// or holds no frame.
 fn going_back_to(live: SavedFrame, file: Option<&FrameFile>) -> SavedFrame {
@@ -280,6 +299,28 @@ mod tests {
             Some(frame(700.))
         );
         assert_eq!(last_frame(None, Some(&file)), Some(frame(500.)));
+    }
+
+    #[test]
+    fn an_x11_fullscreen_window_keeps_the_size_and_place_it_goes_back_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FrameFile::in_dir(dir.path());
+        let normal = SavedFrame {
+            x: Some(40.),
+            y: Some(80.),
+            ..frame(600.)
+        };
+        file.save(&normal).unwrap();
+        let screen = SavedFrame {
+            height: 1080.,
+            x: Some(0.),
+            y: Some(0.),
+            ..frame(1920.)
+        };
+
+        assert_eq!(kept_frame(screen, true, true, Some(&file)), normal);
+        assert_eq!(kept_frame(screen, true, false, Some(&file)), screen);
+        assert_eq!(kept_frame(screen, false, true, Some(&file)), screen);
     }
 
     #[test]
