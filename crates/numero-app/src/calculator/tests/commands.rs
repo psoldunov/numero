@@ -132,6 +132,14 @@ fn copying_a_paused_calculation_claims_no_results(cx: &mut TestAppContext) {
     let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
     assert_eq!(hint, Some("Results paused: nothing copied".into()));
 
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator.copy_with_results(cx)
+    });
+
+    assert_eq!(clipboard(cx).as_deref(), Some(long.as_str()));
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, Some("Copied without results".into()));
+
     with_view(&view, cx, |calculator, _, cx| calculator.copy_all(cx));
 
     assert_eq!(clipboard(cx), Some(long));

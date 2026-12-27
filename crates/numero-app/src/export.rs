@@ -95,13 +95,17 @@ pub(crate) fn results_only(results: &[LineResult]) -> String {
         .join("\n")
 }
 
+/// Whether "Save as…" writes the calculation to `path` as typed, without
+/// results: a `.numi` file.
+pub(crate) fn is_raw(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("numi"))
+}
+
 /// What "Save as…" writes to `path`: the calculation `text` as it is for a
 /// `.numi` file, and with its `results` for anything else.
 pub(crate) fn for_path(path: &Path, text: &str, results: &[LineResult]) -> String {
-    let raw = path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("numi"));
-    if raw {
+    if is_raw(path) {
         text.to_owned()
     } else {
         with_results(text, results)

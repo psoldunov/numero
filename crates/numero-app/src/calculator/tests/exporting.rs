@@ -53,6 +53,28 @@ fn a_file_that_cannot_be_written_is_said_in_the_app(cx: &mut TestAppContext) {
     assert!(notice.contains("Couldn't save"), "{notice}");
 }
 
+#[gpui::test]
+fn a_file_saved_while_results_are_paused_is_said_to_hold_none(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "1\n".repeat(10_000);
+
+    let notice = save_as(&long, dir.path().join("long.txt"), cx);
+
+    assert_eq!(notice, "Saved without results");
+}
+
+#[gpui::test]
+fn a_numi_file_saved_while_results_are_paused_misses_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "1\n".repeat(10_000);
+    let target = dir.path().join("long.numi");
+
+    let notice = save_as(&long, target.clone(), cx);
+
+    assert_eq!(notice, "");
+    assert_eq!(std::fs::read_to_string(target).unwrap(), long);
+}
+
 #[test]
 fn import_drops_a_leading_byte_order_mark() {
     let dir = tempfile::tempdir().unwrap();

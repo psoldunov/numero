@@ -6,7 +6,7 @@ use std::fs::{self, File, Permissions};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use gpui::{App, ClipboardItem, Context, PathPromptOptions};
+use gpui::{ClipboardItem, Context, PathPromptOptions};
 
 use super::Calculator;
 use super::main_window::with_shown_calculator;
@@ -18,10 +18,14 @@ pub(crate) const FILE_LIMIT: u64 = numero_library::MAX_FILE_BYTES;
 
 impl Calculator {
     /// Copies the whole calculation, each line's result beside it, to the
-    /// clipboard through `cx`.
-    pub(crate) fn copy_with_results(&self, cx: &mut App) {
+    /// clipboard through `cx`. While results are paused there are none,
+    /// which the footer says.
+    pub(crate) fn copy_with_results(&mut self, cx: &mut Context<'_, Self>) {
         let text = export::with_results(&self.text(cx), &self.results);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if self.results_paused() {
+            self.show_notice("Copied without results", cx);
+        }
     }
 
     /// Copies the results alone, one per line, to the clipboard through
@@ -38,10 +42,12 @@ impl Calculator {
 
     /// Asks where to save, then writes the calculation there: as typed for
     /// a `.numi` file, with its results for anything else. The footer says
-    /// when the file couldn't be written.
+    /// when the file couldn't be written, or was written without results
+    /// because they are paused.
     pub(crate) fn save_as(&self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
         let results = self.results.clone();
+        let paused = self.results_paused();
         let directory = dirs::document_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
@@ -62,7 +68,14 @@ impl Calculator {
                 .spawn(async move { replace_file(&path, &content).map(|()| path) })
                 .await;
             match written {
-                Ok(path) => tracing::info!(path = %path.display(), "saved the calculation"),
+                Ok(path) => {
+                    tracing::info!(path = %path.display(), "saved the calculation");
+                    if paused && !export::is_raw(&path) {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_notice("Saved without results", cx);
+                        });
+                    }
+                }
                 Err(error) => {
                     tracing::error!(%error, "couldn't save the calculation");
                     let _ = this.update(cx, |this, cx| {
