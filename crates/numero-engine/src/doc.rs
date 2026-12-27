@@ -121,24 +121,19 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
     let lines = document
         .split('\n')
         .enumerate()
-        .map(|(index, original)| {
-            let line = if index == 0 {
-                original.strip_prefix('\u{feff}').unwrap_or(original)
+        .map(|(index, line)| {
+            let start = if index == 0 && line.starts_with('\u{feff}') {
+                '\u{feff}'.len_utf8()
             } else {
-                original
+                0
             };
-            let offset = original.len() - line.len();
             let env_before_line = state.env;
-            let (mut result, effect) =
-                evaluate_line(line.strip_suffix('\r').unwrap_or(line), inputs, &mut state);
-            result.spans = result
-                .spans
-                .into_iter()
-                .map(|span| Span {
-                    range: span.range.start + offset..span.range.end + offset,
-                    ..span
-                })
-                .collect();
+            let (result, effect) = evaluate_line(
+                line.strip_suffix('\r').unwrap_or(line),
+                start,
+                inputs,
+                &mut state,
+            );
             state.prev = None;
             if !matches!(effect, Effect::Value(_)) {
                 state.block.clear();
@@ -246,15 +241,20 @@ fn result(kind: LineKind, spans: Vec<Span>, effect: Effect) -> (LineResult, Effe
 }
 
 /// Evaluate the line using the inputs and document state, applying any
-/// assignment and returning the line result and its document effect.
+/// assignment from byte `start` and returning the line result and its document effect.
 /// A bare `prev` with nothing above leaves the grand total alone (§5 [oracle]).
 /// An out-of-range literal alone among free text is a note.
-fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineResult, Effect) {
-    let trimmed = line.trim();
+fn evaluate_line(
+    line: &str,
+    start: usize,
+    inputs: &Inputs<'_>,
+    state: &mut State,
+) -> (LineResult, Effect) {
+    let trimmed = line[start..].trim();
     if trimmed.is_empty() {
         return result(LineKind::Empty, Vec::new(), Effect::Skip);
     }
-    let lead = line.len() - line.trim_start().len();
+    let lead = line.len() - line[start..].trim_start().len();
     if trimmed.starts_with('#') {
         let span = Span {
             range: lead..line.trim_end().len(),
@@ -267,7 +267,7 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
         decimal: inputs.config.decimal_separator,
         grouping: inputs.config.grouping_separator,
     };
-    let mut tokens = lex(line, 0, inputs.vocab, style, &state.names);
+    let mut tokens = lex(line, start, inputs.vocab, style, &state.names);
     if let Some(end) = label_end(line, &tokens) {
         spans.push(Span {
             range: lead..end,
