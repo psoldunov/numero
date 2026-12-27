@@ -7,7 +7,7 @@
 //! and maximizes. A right press opens the desktop's window menu.
 //!
 //! On macOS the controls are the system's traffic lights, which AppKit
-//! draws inside this bar at [`TRAFFIC_LIGHTS`] (concierge's ADR 0063). The
+//! draws inside this bar at [`traffic_lights`] (concierge's ADR 0063). The
 //! bar leaves them room and draws no controls of its own, and a double
 //! click does what the system setting says.
 
