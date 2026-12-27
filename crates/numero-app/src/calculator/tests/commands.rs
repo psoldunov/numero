@@ -334,6 +334,25 @@ fn a_dragged_result_pane_keeps_its_width(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_press_that_drags_nothing_keeps_the_stored_width(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator.start_divider_drag(px(400.), px(600.), cx);
+        calculator.end_divider_drag(cx);
+    });
+
+    assert_eq!(
+        SettingsFile::in_dir(dir.path()).load().result_pane_width,
+        120.
+    );
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.results_width(px(370.)), px(370.) / 3.);
+    });
+}
+
+#[gpui::test]
 fn a_very_long_calculation_pauses_its_results_and_says_so(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, Sources::default());
     let long = "1\n".repeat(10_000);
