@@ -49,13 +49,9 @@ icon:
 
 # Linux only: copy the tree to the Mac and run `just check` there over SSH.
 [linux]
-mac-check:
-    rsync -a --delete --filter=':- .gitignore' --exclude=.git ./ {{ mac_host }}:{{ mac_dir }}/
-    ssh {{ mac_host }} "bash -lc 'cd {{ mac_dir }} && /nix/var/nix/profiles/default/bin/nix develop -c just check'"
+mac-check: (_mac-run mac_dir "check")
 
 # --- Packaging ---------------------------------------------------------------
-
-mac_pkg_dir := "/tmp/numero-pkg-" + mac_checkout
 
 # Linux only: build the release binaries and install them for this user
 # (~/.local/bin, $XDG_DATA_HOME); no Nix needed at runtime.
@@ -78,6 +74,9 @@ bundle:
 
 # Linux only: copy the tree to the Mac and run `just bundle` there over SSH.
 [linux]
-mac-bundle:
-    rsync -a --delete --filter=':- .gitignore' --exclude=.git ./ {{ mac_host }}:{{ mac_pkg_dir }}/
-    ssh {{ mac_host }} "bash -lc 'cd {{ mac_pkg_dir }} && /nix/var/nix/profiles/default/bin/nix develop -c just bundle'"
+mac-bundle: (_mac-run ("/tmp/numero-pkg-" + mac_checkout) "bundle")
+
+[private]
+_mac-run directory recipe:
+    rsync -a --delete --filter=':- .gitignore' --exclude=.git ./ {{ mac_host }}:{{ directory }}/
+    ssh {{ mac_host }} "bash -lc 'cd {{ directory }} && /nix/var/nix/profiles/default/bin/nix develop -c just {{ recipe }}'"

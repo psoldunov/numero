@@ -53,10 +53,7 @@ pub(super) fn save_cache_to(path: &Path, rates: &Rates) -> Result<(), Error> {
     };
     let json = serde_json::to_vec(&file).map_err(|e| Error::Io(e.into()))?;
 
-    let dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let dir = path.parent().unwrap_or(path);
     std::fs::create_dir_all(dir)?;
     let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
     if let Err(error) = temporary.write_all(&json) {
