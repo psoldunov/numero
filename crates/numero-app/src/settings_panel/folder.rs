@@ -140,6 +140,7 @@ impl Preferences {
             .calculator
             .update(cx, |calculator, cx| calculator.move_calculations_here(cx));
         self.folder_status = match moved {
+            Ok(Ok(1)) => Some("Moved 1 calculation.".to_owned()),
             Ok(Ok(count)) => Some(format!("Moved {count} calculations.")),
             Ok(Err(error)) => Some(error),
             Err(_) => None,
@@ -153,6 +154,28 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::super::tests::preferences;
+    use crate::library::LibraryPaths;
+
+    #[gpui::test]
+    fn moving_one_calculation_is_said_in_the_singular(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        LibraryPaths::in_dir(dir.path())
+            .open(None)
+            .create("Rent")
+            .unwrap();
+        let (_calculator, preferences, cx) = preferences(dir.path(), cx);
+        preferences.update(cx, |preferences, cx| {
+            preferences.set_folder(Some(dir.path().join("synced")), cx);
+        });
+        cx.run_until_parked();
+
+        preferences.update(cx, |preferences, cx| preferences.move_calculations(cx));
+
+        assert_eq!(
+            preferences.read_with(cx, |preferences, _| preferences.folder_status.clone()),
+            Some("Moved 1 calculation.".to_owned())
+        );
+    }
 
     #[gpui::test]
     fn a_folder_dialog_that_cant_be_shown_is_said_in_preferences(cx: &mut TestAppContext) {
