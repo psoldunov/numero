@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::io;
 
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
 use crate::id::{CalculationId, EXTENSION, MAX_NAME_BYTES, fold};
 use crate::title;
 
@@ -27,7 +29,10 @@ pub(crate) fn stem_for(text: &str) -> String {
         .filter_map(|c| {
             if c.is_whitespace() {
                 Some(' ')
-            } else if c.is_alphanumeric() || KEPT_PUNCTUATION.contains(c) {
+            } else if c.is_alphanumeric()
+                || c.general_category_group() == GeneralCategoryGroup::Mark
+                || KEPT_PUNCTUATION.contains(c)
+            {
                 Some(c)
             } else {
                 None
@@ -76,7 +81,7 @@ impl Taken {
 
     /// Marks the name of `id` as occupied.
     pub(crate) fn insert(&mut self, id: &CalculationId) {
-        self.0.insert(id.folded());
+        self.0.insert(fold(id.as_str()));
     }
 
     /// Returns whether `name` is already occupied, ignoring case.
@@ -101,7 +106,7 @@ pub(crate) fn install<T>(
     for attempt in 1..=MAX_ATTEMPTS {
         let suffix = suffix(attempt);
         let budget = MAX_NAME_BYTES.saturating_sub(suffix.len() + EXTENSION.len());
-        let kept = truncate(stem, budget).trim_end();
+        let kept = stem[..stem.floor_char_boundary(budget)].trim_end();
         let kept = if kept.is_empty() { UNTITLED } else { kept };
         let name = format!("{kept}{suffix}{EXTENSION}");
         if taken.contains(&name) {
@@ -122,16 +127,4 @@ pub(crate) fn install<T>(
         io::ErrorKind::AlreadyExists,
         format!("no free name for {stem:?}"),
     ))
-}
-
-/// The longest start of `text` at most `max_bytes` long.
-pub(crate) fn truncate(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let end = (0..=max_bytes)
-        .rev()
-        .find(|&end| text.is_char_boundary(end))
-        .unwrap_or(0);
-    &text[..end]
 }

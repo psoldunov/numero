@@ -15,7 +15,10 @@ use crate::settings::{MAX_ZOOM, MIN_ZOOM, SettingsFile};
 /// Sources kept under `dir`, as the app keeps them under the user's, whose
 /// library holds the welcome sample in a file when it held nothing.
 pub(super) fn kept_in(dir: &Path) -> Sources {
-    library_in(dir).open_last(SAMPLE).unwrap();
+    let mut library = library_in(dir);
+    if library.is_empty() {
+        library.create(SAMPLE).unwrap();
+    }
     first_run_in(dir)
 }
 
@@ -119,7 +122,7 @@ fn an_edit_is_saved_once_typing_pauses_and_reopens_next_time(cx: &mut TestAppCon
     cx.executor().advance_clock(Duration::from_millis(600));
     cx.run_until_parked();
     assert_eq!(library.load(&id).unwrap(), "1 + 1");
-    let (reopened, _) = library_in(dir.path()).open_last(SAMPLE).unwrap();
+    let (reopened, _) = library_in(dir.path()).open_last().unwrap();
     assert_eq!(reopened, id);
 }
 

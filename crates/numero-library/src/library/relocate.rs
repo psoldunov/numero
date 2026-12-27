@@ -27,6 +27,7 @@ impl Library {
         if state::key(target) == self.key {
             return Ok(self);
         }
+        files::calculations(&self.folder)?;
         self.rescan();
         let mut destination = Library::open(target, &self.state_dir);
         let (moved, failure) = self.move_files(target, &destination);
@@ -51,10 +52,7 @@ impl Library {
         destination.persist();
         self.leave(&moved);
 
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(destination),
-        }
+        failure.map_or(Ok(destination), Err)
     }
 
     /// Transfers the save baseline and last report for `old` in `source` to
@@ -94,6 +92,9 @@ impl Library {
             }) {
                 Ok((new, ())) => moved.push((id.clone(), new)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if let Err(error) = files::calculations(&self.folder) {
+                        return (moved, Some(error));
+                    }
                     tracing::warn!(%id, "a calculation vanished before it could move");
                 }
                 Err(error) => {
@@ -110,13 +111,10 @@ impl Library {
     fn leave(&mut self, moved: &[(CalculationId, CalculationId)]) {
         let moved: HashSet<_> = moved.iter().map(|(old, _)| old).collect();
         self.order.retain(|id| !moved.contains(id));
-        if self
+        self.last_open = self
             .last_open
-            .as_ref()
-            .is_some_and(|last| !self.order.contains(last))
-        {
-            self.last_open = None;
-        }
+            .take()
+            .filter(|last| self.order.contains(last));
         if self.order.is_empty() && self.state_readable {
             state::forget(&self.state_dir, &self.key);
         } else {

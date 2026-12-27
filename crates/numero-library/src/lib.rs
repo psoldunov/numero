@@ -19,7 +19,6 @@
 mod files;
 mod id;
 mod library;
-mod migrate;
 mod naming;
 mod state;
 mod watch;
