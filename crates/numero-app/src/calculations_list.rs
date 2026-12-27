@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 
+use gpui::assets::IconName as Glyph;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, App, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement,
@@ -18,7 +19,6 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_f
 use crate::calculator::Calculator;
 use crate::library::Entry;
 use crate::widgets::corner_button;
-use gpui::assets::IconName as Glyph;
 
 /// Numi's list panel is 230 px wide (`docs/numi-spec-ui.md` §5.1).
 const WIDTH: f32 = 230.;

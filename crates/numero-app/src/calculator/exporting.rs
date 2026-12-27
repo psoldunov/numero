@@ -2,6 +2,7 @@
 //! alone, or saved to a file the user picks; File → Import, which reads a
 //! text file into a new calculation; and the extensions folder.
 
+use std::fmt::Display;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -18,10 +19,14 @@ pub(crate) const FILE_LIMIT: u64 = numero_library::MAX_FILE_BYTES;
 
 impl Calculator {
     /// Copies the whole calculation, each line's result beside it, to the
-    /// clipboard through `cx`.
-    pub(crate) fn copy_with_results(&self, cx: &mut App) {
+    /// clipboard through `cx`. While results are paused there are none,
+    /// which the footer says.
+    pub(crate) fn copy_with_results(&mut self, cx: &mut Context<'_, Self>) {
         let text = export::with_results(&self.text(cx), &self.results);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if self.results_paused() {
+            self.show_notice("Copied without results", cx);
+        }
     }
 
     /// Copies the results alone, one per line, to the clipboard through
@@ -38,21 +43,23 @@ impl Calculator {
 
     /// Asks where to save, then writes the calculation there: as typed for
     /// a `.numi` file, with its results for anything else. The footer says
-    /// when the file couldn't be written.
+    /// when the dialog couldn't be shown or the file couldn't be written, or
+    /// was written without results because they are paused.
     pub(crate) fn save_as(&self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
         let results = self.results.clone();
+        let paused = self.results_paused();
         let directory = dirs::document_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let name = export::file_name(crate::library::title(&text).as_deref());
         let picked = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn(async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => {
-                    tracing::error!(%error, "couldn't ask where to save");
+            let path = match dialog_answer(picked.await) {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(failure) => {
+                    cx.update(|cx| report(failure, cx));
                     return;
                 }
             };
@@ -62,12 +69,17 @@ impl Calculator {
                 .spawn(async move { replace_file(&path, &content).map(|()| path) })
                 .await;
             match written {
-                Ok(path) => tracing::info!(path = %path.display(), "saved the calculation"),
+                Ok(path) => {
+                    tracing::info!(path = %path.display(), "saved the calculation");
+                    if paused && !export::is_raw(&path) {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_notice("Saved without results", cx);
+                        });
+                    }
+                }
                 Err(error) => {
                     tracing::error!(%error, "couldn't save the calculation");
-                    let _ = this.update(cx, |this, cx| {
-                        this.show_notice(format!("Couldn't save the file: {error}"), cx);
-                    });
+                    cx.update(|cx| report(format!("Couldn't save the file: {error}"), cx));
                 }
             }
         })
@@ -75,8 +87,9 @@ impl Calculator {
     }
 
     /// Asks for a text file and opens it as a new calculation, opening the
-    /// calculator's window again if it was closed while the file was read.
-    /// Numi reads `.txt` and `.numi`; any UTF-8 text file is taken.
+    /// calculator's window again if it was closed while the file was read,
+    /// which it also does to say why there is none. Numi reads `.txt` and
+    /// `.numi`; any UTF-8 text file is taken.
     pub(crate) fn import_file(&mut self, cx: &mut Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -84,15 +97,14 @@ impl Calculator {
             multiple: false,
             prompt: Some("Import".into()),
         });
-        cx.spawn(async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+        cx.spawn(async move |_, cx| {
+            let path = match dialog_answer(picked.await) {
+                Ok(paths) => match paths.and_then(|paths| paths.into_iter().next()) {
                     Some(path) => path,
                     None => return,
                 },
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => {
-                    tracing::error!(%error, "couldn't ask which file to import");
+                Err(failure) => {
+                    cx.update(|cx| report(failure, cx));
                     return;
                 }
             };
@@ -106,7 +118,7 @@ impl Calculator {
                 }),
                 Err(error) => {
                     tracing::error!(%error, "couldn't import the file");
-                    let _ = this.update(cx, |this, cx| this.show_notice(error, cx));
+                    report(error, cx);
                 }
             });
         })
@@ -128,8 +140,35 @@ impl Calculator {
     }
 }
 
+/// Says `failure` in the footer of the calculator, opening its window again
+/// if it was closed since the command: a hidden window on Linux has none.
+fn report(failure: String, cx: &mut App) {
+    with_shown_calculator(cx, move |calculator, _, cx| {
+        calculator.show_notice(failure, cx);
+    });
+}
+
+/// What a file dialog's `answer` means: the pick, or `None` for a cancel.
+///
+/// # Errors
+///
+/// What to say when the system couldn't show the dialog.
+pub(crate) fn dialog_answer<T, C, E: Display>(
+    answer: Result<Result<Option<T>, E>, C>,
+) -> Result<Option<T>, String> {
+    match answer {
+        Ok(Ok(picked)) => Ok(picked),
+        Err(_) => Ok(None),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "couldn't open the file dialog");
+            Err(format!("Couldn't open the file dialog: {error}"))
+        }
+    }
+}
+
 /// The text of the file at `path`, to open as a calculation, its Windows
-/// line ends made Unix ones. Only a regular file of at most `limit` bytes is
+/// line ends made Unix ones and a byte order mark at its start dropped, which
+/// would hide a `#` header. Only a regular file of at most `limit` bytes is
 /// taken, and no more than one byte past that is read, however the file
 /// grows meanwhile.
 ///
@@ -158,7 +197,10 @@ pub(crate) fn read_text_file(path: &Path, limit: u64) -> Result<String, String> 
         return Err(format!("{name} is too large"));
     }
     match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => Ok(text.replace("\r\n", "\n")),
+        Ok(text) if !text.contains('\0') => Ok(text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(&text)
+            .replace("\r\n", "\n")),
         _ => Err(format!("{name} isn't a text file")),
     }
 }

@@ -449,10 +449,10 @@ fn large_engine_rejections_are_bounded_in_both_log_views() {
 fn consecutive_documents_have_separate_extension_budgets() {
     let (engine, _, _) = loaded(&[(
         "timing.js",
-        "numi.addFunction({id:'waitabit'}, () => { const end = Date.now() + 40; while (Date.now() < end) {} return 7; });",
+        "numi.addFunction({id:'waitabit'}, () => { const end = Date.now() + 25; while (Date.now() < end) {} return 7; });",
     )]);
     let document = "waitabit(1)\n".repeat(5);
-    for _ in 0..2 {
+    for _ in 0..3 {
         numero_extensions::reset_evaluation_budget();
         let evaluation =
             engine.evaluate_document(document.trim_end(), &numero_engine::EvalContext::system());

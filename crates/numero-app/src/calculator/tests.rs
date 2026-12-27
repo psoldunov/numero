@@ -43,6 +43,15 @@ pub(super) fn open(
     sources: Sources,
 ) -> (Entity<Calculator>, &mut VisualTestContext) {
     cx.update(gpui_component::init);
+    open_window(cx, sources)
+}
+
+/// Does what [`open`] does in a test that has opened a calculator already,
+/// with its components set up.
+pub(super) fn open_window(
+    cx: &mut TestAppContext,
+    sources: Sources,
+) -> (Entity<Calculator>, &mut VisualTestContext) {
     let opened = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
     let (_, window) = &opened;
     window.run_until_parked();
@@ -65,6 +74,24 @@ pub(super) fn type_document(view: &Entity<Calculator>, text: &str, cx: &mut Visu
 /// Draws the window of `cx` once.
 pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// Scrolls the editor of `view` down to `line` and draws twice, as it takes
+/// the results column to follow.
+fn scroll_to(view: &Entity<Calculator>, line: f32, cx: &mut VisualTestContext) {
+    let (editor, line_height) = view.read_with(cx, |calculator, cx| {
+        (calculator.editor.clone(), calculator.line_height(cx))
+    });
+    editor.update(cx, |editor, cx| {
+        editor.set_scroll_offset(point(px(0.), -line_height * line), cx);
+    });
+    draw(cx);
+    draw(cx);
+}
+
+/// Returns the clipboard's text, read through `cx`, if it holds any.
+pub(super) fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
 }
 
 /// Returns the text of the calculation open in `view`, read through `cx`.
@@ -248,8 +275,7 @@ fn a_click_copies_the_result_and_says_so_for_a_moment(cx: &mut TestAppContext) {
 
     view.update(cx, |calculator, cx| calculator.copy_result(0, cx));
 
-    let copied = cx.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(copied.as_deref(), Some(display.as_str()));
+    assert_eq!(clipboard(cx).as_deref(), Some(display.as_str()));
     let notice = |view: &Entity<Calculator>, cx: &mut VisualTestContext| {
         view.read_with(cx, |calculator, _| calculator.notice.clone())
     };
@@ -267,10 +293,7 @@ fn copy_with_results_puts_each_result_beside_its_line(cx: &mut TestAppContext) {
 
     view.update(cx, |calculator, cx| calculator.copy_with_results(cx));
 
-    let copied = cx
-        .read_from_clipboard()
-        .and_then(|item| item.text())
-        .unwrap();
+    let copied = clipboard(cx).unwrap();
     let mut lines = copied.lines();
     assert_eq!(lines.next(), Some("# Two"));
     assert!(lines.next().unwrap().starts_with("1 + 1    "));
@@ -313,11 +336,7 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
     let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
     let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
 
-    editor.update(cx, |editor, cx| {
-        editor.set_scroll_offset(point(px(0.), -line_height * 20.), cx);
-    });
-    draw(cx);
-    draw(cx);
+    scroll_to(&view, 20., cx);
     assert_eq!(
         editor.read_with(cx, |editor, _| editor.scroll_offset().y),
         -line_height * 20.
@@ -338,29 +357,19 @@ fn a_result_stays_level_with_its_line_when_the_editor_scrolls(cx: &mut TestAppCo
         view.read_with(cx, |calculator, _| calculator.notice.clone()),
         Some("Result copied".into())
     );
-    let copied = cx.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(copied.as_deref(), Some("25"));
+    assert_eq!(clipboard(cx).as_deref(), Some("25"));
 }
 
 #[gpui::test]
 fn only_the_results_in_view_are_built(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, Sources::default());
     type_document(&view, &["1"; 500].join("\n"), cx);
-    let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
-    let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
-    let scroll_to = |line: f32, cx: &mut VisualTestContext| {
-        editor.update(cx, |editor, cx| {
-            editor.set_scroll_offset(point(px(0.), -line_height * line), cx);
-        });
-        draw(cx);
-        draw(cx);
-    };
 
-    scroll_to(0., cx);
+    scroll_to(&view, 0., cx);
     assert!(cx.debug_bounds("result-0").is_some());
     assert!(cx.debug_bounds("result-400").is_none());
 
-    scroll_to(400., cx);
+    scroll_to(&view, 400., cx);
     assert!(cx.debug_bounds("result-400").is_some());
     assert!(cx.debug_bounds("result-0").is_none());
 }
@@ -369,19 +378,10 @@ fn only_the_results_in_view_are_built(cx: &mut TestAppContext) {
 fn a_result_scrolled_out_of_view_drops_its_hint(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, Sources::default());
     type_document(&view, &format!("1{}", "\n".repeat(500)), cx);
-    let editor = view.read_with(cx, |calculator, _| calculator.editor.clone());
-    let line_height = view.read_with(cx, |calculator, cx| calculator.line_height(cx));
-    let scroll_to = |line: f32, cx: &mut VisualTestContext| {
-        editor.update(cx, |editor, cx| {
-            editor.set_scroll_offset(point(px(0.), -line_height * line), cx);
-        });
-        draw(cx);
-        draw(cx);
-        cx.run_until_parked();
-    };
     let hint =
         |cx: &mut VisualTestContext| view.read_with(cx, |calculator, _| calculator.footer_hint());
-    scroll_to(0., cx);
+    scroll_to(&view, 0., cx);
+    cx.run_until_parked();
     let result = cx
         .debug_bounds("result-0")
         .expect("the first result is drawn");
@@ -389,7 +389,8 @@ fn a_result_scrolled_out_of_view_drops_its_hint(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(hint(cx), Some("Click to copy".into()));
 
-    scroll_to(300., cx);
+    scroll_to(&view, 300., cx);
+    cx.run_until_parked();
 
     assert_eq!(hint(cx), None);
 }

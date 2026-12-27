@@ -63,12 +63,16 @@ impl Calculator {
         cx.notify();
     }
 
-    /// Ends the drag and keeps the width.
+    /// Ends the drag and keeps the width, if the drag changed it: the width
+    /// it starts from is the one on screen, which the window may have
+    /// clamped.
     pub(crate) fn end_divider_drag(&mut self, cx: &mut Context<'_, Self>) {
         let Some(drag) = self.divider_drag.take() else {
             return;
         };
-        self.update_settings(|settings| settings.result_pane_width = drag.width, cx);
+        if drag.width != drag.start_width {
+            self.update_settings(|settings| settings.result_pane_width = drag.width, cx);
+        }
         cx.notify();
     }
 }

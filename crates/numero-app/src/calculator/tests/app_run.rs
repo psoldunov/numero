@@ -5,7 +5,7 @@ use std::path::Path;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::{first_run_in, kept_in, library_in, text, type_document};
+use super::{first_run_in, kept_in, library_in, open, open_window, text, type_document};
 use crate::calculator::{Calculator, Sources, keep_language};
 use crate::library::SAMPLE;
 
@@ -85,9 +85,7 @@ fn extensions_load_once_per_run_and_off_the_ui_thread(cx: &mut TestAppContext) {
 
     write_levy(dir.path(), 9);
     library_in(dir.path()).create("levy + 2").unwrap();
-    let sources = with_extensions(dir.path());
-    let (view, window) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
-    window.run_until_parked();
+    let (view, window) = open_window(cx, with_extensions(dir.path()));
 
     assert_eq!(
         first_result(&view, window),
@@ -102,10 +100,7 @@ fn extensions_load_once_per_run_and_off_the_ui_thread(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_reopened_calculator_sees_what_changed_while_it_was_closed(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    cx.update(gpui_component::init);
-    let sources = kept_in(dir.path());
-    let (view, window) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
-    window.run_until_parked();
+    let (view, window) = open(cx, kept_in(dir.path()));
     let id = view.read_with(window, |calculator, _| calculator.current.clone().unwrap());
     close(view, window);
 
@@ -114,9 +109,7 @@ fn a_reopened_calculator_sees_what_changed_while_it_was_closed(cx: &mut TestAppC
         "# Sample\nelsewhere",
     )
     .unwrap();
-    let sources = kept_in(dir.path());
-    let (view, window) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
-    window.run_until_parked();
+    let (view, window) = open_window(cx, kept_in(dir.path()));
 
     assert_eq!(text(&view, window), "# Sample\nelsewhere");
 }
@@ -148,16 +141,11 @@ fn preferences_follow_a_reopened_calculator(cx: &mut TestAppContext) {
 #[gpui::test]
 fn only_the_first_window_of_the_first_launch_shows_the_sample(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    cx.update(gpui_component::init);
-    let sources = first_run_in(dir.path());
-    let (view, window) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
-    window.run_until_parked();
+    let (view, window) = open(cx, first_run_in(dir.path()));
     assert_eq!(text(&view, window), SAMPLE);
     close(view, window);
 
-    let sources = first_run_in(dir.path());
-    let (view, window) = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
-    window.run_until_parked();
+    let (view, window) = open_window(cx, first_run_in(dir.path()));
 
     assert_eq!(text(&view, window), "");
 }
