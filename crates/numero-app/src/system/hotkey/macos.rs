@@ -24,14 +24,6 @@ pub(in crate::system) struct Binding {
     hotkey: HotKey,
 }
 
-impl std::fmt::Debug for Binding {
-    /// Writes only the type's name. Takes the formatter and returns what
-    /// writing to it gave.
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Binding")
-    }
-}
-
 impl Binding {
     /// Registers `hotkey` in place of `previous` and sends [`Event::Toggle`]
     /// to `events` on every press. Returns what is bound afterwards, the new
