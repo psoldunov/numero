@@ -133,3 +133,13 @@ fn a_new_name_never_replaces_a_file_the_list_missed() {
     );
     assert_eq!(setup.read(created.as_str()), "Café");
 }
+
+#[test]
+fn new_names_keep_combining_marks() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    for title in ["Cafe\u{301}", "ค่าน้ำ", "हिन्दी"] {
+        let created = library.create(title).unwrap();
+        assert_eq!(created.as_str(), format!("{title}.txt"));
+    }
+}

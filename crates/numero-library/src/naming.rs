@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::io;
 
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
 use crate::id::{CalculationId, EXTENSION, MAX_NAME_BYTES, fold};
 use crate::title;
 
@@ -27,7 +29,10 @@ pub(crate) fn stem_for(text: &str) -> String {
         .filter_map(|c| {
             if c.is_whitespace() {
                 Some(' ')
-            } else if c.is_alphanumeric() || KEPT_PUNCTUATION.contains(c) {
+            } else if c.is_alphanumeric()
+                || c.general_category_group() == GeneralCategoryGroup::Mark
+                || KEPT_PUNCTUATION.contains(c)
+            {
                 Some(c)
             } else {
                 None
