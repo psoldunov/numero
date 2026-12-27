@@ -11,12 +11,30 @@ use std::ops::Range;
 
 use gpui::{
     ClickEvent, Context, Div, InteractiveElement as _, ParentElement as _, Pixels, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
+    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, div, px,
 };
 use gpui_component::ActiveTheme as _;
 
 use crate::calculator::Calculator;
 use crate::document::ResultRow;
+use crate::theme::Palette;
+
+/// Returns `style` as the green pill under the pointer, a result's and the
+/// grand total's, in `palette`'s colours.
+pub(crate) fn hovered_pill(style: StyleRefinement, palette: Palette) -> StyleRefinement {
+    style
+        .bg(palette.result_hover)
+        .text_color(palette.result_hover_text)
+}
+
+/// Returns `style` as that pill while it is pressed, in `palette`'s colours.
+/// The text colour is set again: GPUI drops the hover style once the pointer
+/// leaves a pill still held down.
+pub(crate) fn pressed_pill(style: StyleRefinement, palette: Palette) -> StyleRefinement {
+    style
+        .bg(palette.result_pressed)
+        .text_color(palette.result_hover_text)
+}
 
 /// The column for `calculator`'s current results, as tall as the document,
 /// of which only the results of the lines in `visible` are built. A hover
@@ -101,19 +119,24 @@ fn cell(
         .rounded(px(5.))
         .cursor_pointer()
         .text_color(palette.result)
-        .hover(move |style| {
-            style
-                .bg(palette.result_hover)
-                .text_color(palette.result_hover_text)
-        })
-        .active(move |style| {
-            style
-                .bg(palette.result_pressed)
-                .text_color(palette.result_hover_text)
-        })
+        .hover(move |style| hovered_pill(style, palette))
+        .active(move |style| pressed_pill(style, palette))
         .on_hover(
             cx.listener(move |this, hovered: &bool, _, cx| this.hover_result(line, *hovered, cx)),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_result(line, cx)))
         .child(div().truncate().child(label))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pressed_pill_keeps_the_hovered_text_colour() {
+        for palette in [Palette::light(), Palette::night()] {
+            let style = pressed_pill(StyleRefinement::default(), palette);
+            assert_eq!(style.text.color, Some(palette.result_hover_text));
+        }
+    }
 }
