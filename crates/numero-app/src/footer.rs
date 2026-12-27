@@ -73,7 +73,11 @@ impl Calculator {
                     .bg(palette.result_hover)
                     .text_color(palette.result_hover_text)
             })
-            .active(move |style| style.bg(palette.result_pressed))
+            .active(move |style| {
+                style
+                    .bg(palette.result_pressed)
+                    .text_color(palette.result_hover_text)
+            })
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_total(*hovered, cx)))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_total(cx)))
             .child(div().text_xs().opacity(0.7).child("Total"))
