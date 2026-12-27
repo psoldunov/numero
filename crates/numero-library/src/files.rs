@@ -324,40 +324,47 @@ fn link_then_remove(
         .filter(|metadata| metadata.dev() == source.dev() && metadata.ino() == source.ino())
         .as_ref()
         .and_then(stamp);
-    if let Err(error) = remove_source(from, &source) {
+    if let Err(error) = remove_source(from, |actual| {
+        actual.dev() == source.dev() && actual.ino() == source.ino()
+    }) {
         rollback_install(to, installed);
         return Err(error);
     }
     Ok(())
 }
 
-/// Takes `from` into private staging, removes it only if its identity, text
-/// attributes and permissions match `expected`, and restores a mismatch.
-/// Returns an error on a changed source or failed staging or removal.
-fn remove_source(from: &Path, expected: &Metadata) -> io::Result<()> {
-    let folder = from
-        .parent()
-        .ok_or_else(|| io::Error::other("missing source folder"))?;
-    let staging = tempfile::tempdir_in(folder)?;
-    let held = staging.path().join("source");
-    fs::rename(from, &held)?;
-    let staging = staging.keep();
-    let matches = fs::symlink_metadata(&held).is_ok_and(|actual| {
-        actual.dev() == expected.dev()
-            && actual.ino() == expected.ino()
-            && actual.len() == expected.len()
-            && actual.modified().ok() == expected.modified().ok()
-            && actual.mode() == expected.mode()
-            && actual.uid() == expected.uid()
-            && actual.gid() == expected.gid()
-    });
-    let result = if matches {
-        fs::remove_file(&held)
+/// Removes `from` when its staged metadata passes `check`.
+/// Returns an error if staging fails, removal fails, or a mismatch is restored.
+fn remove_source(from: &Path, check: impl FnOnce(&Metadata) -> bool) -> io::Result<()> {
+    if remove_matching(from, check)? {
+        Ok(())
     } else {
         Err(io::Error::other("source calculation changed during move"))
+    }
+}
+
+/// Stages `target` privately, checks its metadata with `check`, and returns
+/// whether it was removed. Restores a mismatch or failed removal; failed
+/// restoration keeps the file in staging and logs its recovery path.
+///
+/// # Errors
+/// Returns an error if staging, removal or restoration fails.
+fn remove_matching(target: &Path, check: impl FnOnce(&Metadata) -> bool) -> io::Result<bool> {
+    let folder = target
+        .parent()
+        .ok_or_else(|| io::Error::other("missing calculation folder"))?;
+    let staging = tempfile::tempdir_in(folder)?;
+    let held = staging.path().join("calculation");
+    fs::rename(target, &held)?;
+    let staging = staging.keep();
+    let matches = fs::symlink_metadata(&held).is_ok_and(|metadata| check(&metadata));
+    let result = if matches {
+        fs::remove_file(&held).map(|()| true)
+    } else {
+        Ok(false)
     };
-    if result.is_err()
-        && let Err(error) = rename_exclusive(&held, from)
+    if !matches!(result, Ok(true))
+        && let Err(error) = rename_exclusive(&held, target)
     {
         tracing::warn!(%error, path = %held.display(), "kept the intervening calculation for recovery");
         return Err(error);
@@ -435,7 +442,13 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Copies `from` to an unoccupied `to` and removes the source, preserving file permissions.
+/// Returns the destination mode for source `mode` and whether its group was kept.
+fn copied_mode(mode: u32, group_kept: bool) -> u32 {
+    if group_kept { mode } else { mode & !0o070 }
+}
+
+/// Copies `from` to an unoccupied `to` and removes the source, preserving file
+/// permissions except group access when the source group cannot be kept.
 ///
 /// # Errors
 /// Returns an error if the copy, install, or source removal fails. If source
@@ -456,25 +469,30 @@ fn copy_then_remove_with(from: &Path, to: &Path, installed_hook: impl FnOnce()) 
     let copied = (|| {
         io::copy(&mut source, &mut temporary)?;
         let file = temporary.as_file();
-        if file.metadata()?.gid() != original.gid() {
-            fchown(file, None, Some(Gid::from_raw(original.gid())))?;
-        }
-        file.set_permissions(original.permissions())?;
+        let group_kept = file.metadata()?.gid() == original.gid()
+            || fchown(file, None, Some(Gid::from_raw(original.gid()))).is_ok();
+        let mode = copied_mode(original.mode(), group_kept);
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
         temporary.as_file().sync_all()
     })();
     if let Err(error) = copied {
         close(temporary);
         return Err(error);
     }
-    let installed = install_new(temporary, to)?
-        .metadata()
-        .ok()
-        .as_ref()
-        .and_then(stamp);
+    let file = install_new(temporary, to)?;
+    let installed = file.metadata().ok().as_ref().and_then(stamp);
     installed_hook();
     let unchanged = fs::symlink_metadata(from).ok().as_ref().and_then(stamp) == stamp(&original);
     let removed = if unchanged {
-        remove_source(from, &original)
+        remove_source(from, |actual| {
+            actual.dev() == original.dev()
+                && actual.ino() == original.ino()
+                && actual.len() == original.len()
+                && actual.modified().ok() == original.modified().ok()
+                && actual.mode() == original.mode()
+                && actual.uid() == original.uid()
+                && actual.gid() == original.gid()
+        })
     } else {
         Err(io::Error::other("source calculation changed during move"))
     };
@@ -487,7 +505,8 @@ fn copy_then_remove_with(from: &Path, to: &Path, installed_hook: impl FnOnce()) 
 
 /// Rolls back an installation at the target when its stamp matches the
 /// installed file. If the file changes during rollback, restores or preserves
-/// the intervening version and logs the recovery path on failure.
+/// the intervening version and logs the recovery path on failure. The staged
+/// check ignores ctime, which the staging rename itself changes.
 fn rollback_install(target: &Path, installed: Option<Stamp>) {
     let Some(installed) = installed else {
         return;
@@ -495,43 +514,16 @@ fn rollback_install(target: &Path, installed: Option<Stamp>) {
     if Some(installed) != fs::symlink_metadata(target).ok().as_ref().and_then(stamp) {
         return;
     }
-    if let Err(error) = rollback_matching(target, installed) {
-        tracing::warn!(%error, path = %target.display(), "couldn't roll back an installed calculation");
-    }
-}
-
-/// Takes the file at `target` into private staging and checks that its inode,
-/// size and mtime match `installed`. The rename itself can change ctime.
-/// Restores the staged file if it differs.
-///
-/// # Errors
-/// Returns an error if staging or restoring the file fails.
-fn rollback_matching(target: &Path, installed: Stamp) -> io::Result<()> {
-    let folder = target
-        .parent()
-        .ok_or_else(|| io::Error::other("missing destination folder"))?;
-    let staging = tempfile::tempdir_in(folder)?;
-    let held = staging.path().join("rollback");
-    fs::rename(target, &held)?;
-    let staging = staging.keep();
-    let matches_installation = fs::symlink_metadata(&held)
-        .ok()
-        .as_ref()
-        .and_then(stamp)
-        .is_some_and(|held| {
+    if let Err(error) = remove_matching(target, |metadata| {
+        stamp(metadata).is_some_and(|held| {
             held.device == installed.device
                 && held.inode == installed.inode
                 && held.len == installed.len
                 && held.modified == installed.modified
-        });
-    if matches_installation {
-        remove_staged_file(&held);
-    } else if let Err(error) = rename_exclusive(&held, target) {
-        tracing::warn!(%error, path = %held.display(), "kept the intervening calculation for recovery");
-        return Err(error);
+        })
+    }) {
+        tracing::warn!(%error, path = %target.display(), "couldn't roll back an installed calculation");
     }
-    remove_staging_directory(&staging);
-    Ok(())
 }
 
 #[cfg(test)]

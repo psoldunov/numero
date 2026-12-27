@@ -3,6 +3,43 @@ use std::os::unix::fs::PermissionsExt;
 use super::*;
 
 #[test]
+fn staged_removal_restores_a_mismatch_and_reports_it_was_not_removed() {
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("target.txt");
+    fs::write(&target, "theirs").unwrap();
+    assert!(!remove_matching(&target, |_| false).unwrap());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
+    assert_eq!(names(folder.path()), ["target.txt"]);
+}
+
+#[test]
+fn copied_mode_keeps_permissions_when_the_group_is_kept() {
+    assert_eq!(copied_mode(0o6754, true), 0o6754);
+}
+
+#[test]
+fn copied_mode_removes_only_group_access_when_the_group_is_refused() {
+    assert_eq!(copied_mode(0o6754, false), 0o6704);
+    assert_eq!(copied_mode(0o640, false), 0o600);
+}
+
+#[test]
+fn linking_moves_an_in_place_edit_with_its_inode() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("source.txt");
+    let target = folder.path().join("target.txt");
+    fs::write(&source, "original").unwrap();
+    link_then_remove(&source, &target, |from, to| {
+        fs::hard_link(from, to)?;
+        fs::write(from, "edited in place")
+    })
+    .unwrap();
+    assert!(!source.exists());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "edited in place");
+    assert_eq!(names(folder.path()), ["target.txt"]);
+}
+
+#[test]
 fn copying_keeps_the_sources_group() {
     let folder = tempfile::tempdir().unwrap();
     let source = folder.path().join("source.txt");
