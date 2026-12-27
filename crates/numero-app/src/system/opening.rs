@@ -110,7 +110,11 @@ fn query_fields(query: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-/// `%XX` escapes turned back into the bytes they stand for.
+/// `%XX` escapes in `text` turned back into the bytes they stand for.
+///
+/// # Errors
+///
+/// When a `%` isn't followed by two hex digits.
 fn percent_decode(text: &str) -> Result<Vec<u8>, String> {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -119,6 +123,7 @@ fn percent_decode(text: &str) -> Result<Vec<u8>, String> {
         if byte == b'%' {
             let escape = bytes
                 .get(index + 1..index + 3)
+                .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
                 .and_then(|hex| std::str::from_utf8(hex).ok())
                 .and_then(|hex| u8::from_str_radix(hex, 16).ok())
                 .ok_or_else(|| format!("{text:?} has a broken % escape"))?;
@@ -277,6 +282,16 @@ mod tests {
         );
         assert_eq!(path_from_file_url("file://server/share/a.txt"), None);
         assert_eq!(path_from_file_url("numero://show"), None);
+    }
+
+    #[test]
+    fn a_percent_escape_is_two_hex_digits() {
+        assert_eq!(path_from_file_url("file:///tmp/100%+5.txt"), None);
+        assert_eq!(path_from_file_url("file:///tmp/100%5"), None);
+        assert_eq!(
+            path_from_file_url("file:///tmp/100%2B5.txt"),
+            Some(PathBuf::from("/tmp/100+5.txt"))
+        );
     }
 
     #[test]
