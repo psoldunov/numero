@@ -43,11 +43,7 @@ impl Calculator {
         if cfg!(test) {
             return;
         }
-        let Some(folder) = self
-            .library
-            .as_ref()
-            .map(|library| library.folder().to_owned())
-        else {
+        let Some(folder) = self.calculations_folder() else {
             return;
         };
         let (sender, receiver) = async_channel::bounded::<()>(1);
@@ -189,8 +185,8 @@ impl Calculator {
                 self.schedule_save(cx);
             } else {
                 self.current = None;
-                self.open_last(window, cx);
                 self.show_notice("Deleted in the calculations folder", cx);
+                self.open_last(window, cx);
             }
         }
     }
@@ -220,6 +216,8 @@ impl Calculator {
     /// Keeps the calculations in `folder` from now on (the default one for
     /// `None`), and opens the one open last there. Nothing is moved; when
     /// the new folder is empty and the old one isn't, Preferences offers to.
+    /// An offer already made stands while the folders chosen since stay
+    /// empty.
     ///
     /// # Errors
     ///
@@ -251,16 +249,23 @@ impl Calculator {
         let old = self.library.take();
         self.apply_settings(next, cx);
         let library = paths.open(self.settings.calculations_dir.as_deref());
-        self.move_offer = old
-            .filter(|old| !old.is_empty() && library.is_empty() && old.folder() != library.folder())
+        let left = old
+            .filter(|old| !old.is_empty())
             .map(|old| old.folder().to_owned());
+        self.move_offer = left
+            .or_else(|| {
+                self.move_offer
+                    .take()
+                    .filter(|from| !Library::open(from, &paths.state_dir).is_empty())
+            })
+            .filter(|from| library.is_empty() && from.as_path() != library.folder());
         self.switch_library(library, cx);
         Ok(())
     }
 
     /// Moves the calculations from the folder used before into the one in
     /// use now, as Preferences offers when the new one is empty. Returns
-    /// how many moved.
+    /// how many moved: those the folder in use has gained.
     ///
     /// # Errors
     ///
@@ -268,6 +273,21 @@ impl Calculator {
     /// every calculation moved; the offer then stays, to try again.
     pub(crate) fn move_calculations_here(
         &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<usize, String> {
+        self.move_calculations_with(Library::move_into, cx)
+    }
+
+    /// Does what [`Calculator::move_calculations_here`] does, moving with
+    /// `move_into`: a test stands in for it to change the old folder under
+    /// the move.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Calculator::move_calculations_here`].
+    pub(super) fn move_calculations_with(
+        &mut self,
+        move_into: impl FnOnce(Library, &Path) -> io::Result<Library>,
         cx: &mut Context<'_, Self>,
     ) -> Result<usize, String> {
         let (Some(old), Some(paths)) = (self.move_offer.clone(), self.library_paths.clone()) else {
@@ -279,14 +299,14 @@ impl Calculator {
         let Some(target) = self.calculations_folder() else {
             return Ok(0);
         };
-        let source = Library::open(&old, &paths.state_dir);
-        let count = source.ids().len();
+        let held = Library::open(&target, &paths.state_dir).ids().len();
         self._watcher = None;
-        match source.move_into(&target) {
+        match move_into(Library::open(&old, &paths.state_dir), &target) {
             Ok(library) => {
+                let moved = library.ids().len().saturating_sub(held);
                 self.move_offer = None;
                 self.switch_library(library, cx);
-                Ok(count)
+                Ok(moved)
             }
             Err(error) => {
                 tracing::error!(%error, from = %old.display(), to = %target.display(), "couldn't move the calculations");
@@ -309,24 +329,37 @@ impl Calculator {
         self.in_window(cx, Self::open_last);
     }
 
-    /// Opens in `window` the calculation open last in the library. An empty
-    /// library shows an empty calculation, written once the user types, so a
-    /// new synced folder gets no file it didn't ask for. The footer says
-    /// when none can be opened.
+    /// Opens in `window` what [`last_calculation`] finds in the library, and
+    /// says in the footer when it could read none.
     pub(super) fn open_last(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(library) = self.library.as_mut() else {
             return;
         };
-        if library.is_empty() {
-            self.show(None, "", window, cx);
-            return;
+        let (id, text, failure) = last_calculation(library, "");
+        self.show(id, &text, window, cx);
+        if let Some(failure) = failure {
+            self.show_notice(failure, cx);
         }
-        match library.open_last("") {
-            Ok((id, text)) => self.show(Some(id), &text, window, cx),
-            Err(error) => {
-                tracing::error!(%error, "couldn't open a calculation");
-                self.show_notice("Couldn't open a calculation", cx);
-            }
+    }
+}
+
+/// Returns the calculation open last in `library`, its text, and what the
+/// footer should say. An empty library gives `blank` with no file, written
+/// once the user types, so a new synced folder gets no file it didn't ask
+/// for. One whose calculations can't be read gives no file either, and an
+/// empty text, so that typing brings back nothing shown before.
+pub(super) fn last_calculation(
+    library: &mut Library,
+    blank: &str,
+) -> (Option<CalculationId>, String, Option<&'static str>) {
+    if library.is_empty() {
+        return (None, blank.to_owned(), None);
+    }
+    match library.open_last() {
+        Ok((id, text)) => (Some(id), text, None),
+        Err(error) => {
+            tracing::error!(%error, "couldn't open a calculation");
+            (None, String::new(), Some("Couldn't open a calculation"))
         }
     }
 }

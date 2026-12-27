@@ -61,12 +61,6 @@ pub(crate) fn register_frame(cx: &mut App) {
     Root::register_plugin(cx, Frame::new);
 }
 
-/// Joins the compositor's background effects, so [`see_through`] knows
-/// before the first frame. Call it while building the window's view.
-pub(crate) fn connect(window: &Window, cx: &mut App) {
-    blur::connect(window, cx);
-}
-
 /// The colour an opaque window is filled with, asked each frame so it
 /// follows the theme.
 type Ground = fn(&App) -> Hsla;

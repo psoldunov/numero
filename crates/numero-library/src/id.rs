@@ -30,15 +30,9 @@ impl CalculationId {
         &self.0[..self.0.len() - EXTENSION.len()]
     }
 
-    /// Returns the lowercase name used to avoid case collisions.
-    pub(crate) fn folded(&self) -> String {
-        fold(&self.0)
-    }
-
     /// Whether `name` is a calculation's file name.
     pub(crate) fn is_valid(name: &str) -> bool {
-        !name.is_empty()
-            && name.len() <= MAX_NAME_BYTES
+        name.len() <= MAX_NAME_BYTES
             && !name.starts_with('.')
             && !name.contains(['/', '\\', '\0'])
             && name.len() > EXTENSION.len()

@@ -83,6 +83,9 @@ pub(crate) fn follow_active_space(window: &Window) {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use macos::native_window;
+
 #[cfg(target_os = "linux")]
 mod x11 {
     use x11rb::connection::Connection as _;
@@ -131,38 +134,31 @@ mod x11 {
     ///
     /// # Errors
     ///
-    /// A message when the X server can't be reached or refuses a request.
-    fn ask(window: u32, on: bool) -> Result<(), String> {
-        let fail = |error: &dyn std::fmt::Display| error.to_string();
-        let (connection, screen) = x11rb::connect(None).map_err(|error| fail(&error))?;
+    /// When the X server can't be reached, has no such screen or refuses a
+    /// request.
+    fn ask(window: u32, on: bool) -> Result<(), Box<dyn std::error::Error>> {
+        let (connection, screen) = x11rb::connect(None)?;
         let root = connection
             .setup()
             .roots
             .get(screen)
             .ok_or("no such X11 screen")?
             .root;
-        let atom = |name: &[u8]| -> Result<u32, String> {
-            Ok(connection
-                .intern_atom(false, name)
-                .map_err(|error| fail(&error))?
-                .reply()
-                .map_err(|error| fail(&error))?
-                .atom)
+        let atom = |name: &[u8]| -> Result<u32, Box<dyn std::error::Error>> {
+            Ok(connection.intern_atom(false, name)?.reply()?.atom)
         };
         let state = atom(b"_NET_WM_STATE")?;
         let above = atom(b"_NET_WM_STATE_ABOVE")?;
         let action = if on { ADD } else { REMOVE };
         let event =
             ClientMessageEvent::new(32, window, state, [action, above, 0, SOURCE_APPLICATION, 0]);
-        connection
-            .send_event(
-                false,
-                root,
-                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-                event,
-            )
-            .map_err(|error| fail(&error))?;
-        connection.flush().map_err(|error| fail(&error))?;
+        connection.send_event(
+            false,
+            root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            event,
+        )?;
+        connection.flush()?;
         tracing::info!(on, "asked the window manager to keep the window on top");
         Ok(())
     }
@@ -173,10 +169,12 @@ mod macos {
     use std::ffi::c_void;
     use std::ptr::NonNull;
 
+    use gpui::Window;
     use objc2::rc::Retained;
     use objc2_app_kit::{
         NSNormalWindowLevel, NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior,
     };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     /// Status-window level, as Numi's `CGWindowLevelForKey(9)`, or normal.
     pub(super) fn keep_on_top(view: NonNull<c_void>, on: bool) {
@@ -196,6 +194,15 @@ mod macos {
             let behavior =
                 window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace;
             window.setCollectionBehavior(behavior);
+        }
+    }
+
+    /// The `NSWindow` behind `window`. Returns `None` when it isn't an AppKit
+    /// one, or its view is in no window.
+    pub(crate) fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::AppKit(handle) => self::window(handle.ns_view),
+            _ => None,
         }
     }
 

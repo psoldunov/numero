@@ -8,24 +8,6 @@ use std::process::Command;
 use common::{Setup, id, ids};
 use numero_library::{Changes, Entry, Library, scan, title};
 
-const WELCOME: &str = "# Sample\n8 / (45 - 20%)";
-
-/// Checks that the first launch creates and persists the welcome calculation.
-#[test]
-fn the_first_run_opens_a_new_calculation_with_the_welcome() {
-    let setup = Setup::new();
-    let mut library = setup.open();
-    assert!(library.is_empty());
-
-    let (created, text) = library.open_last(WELCOME).unwrap();
-
-    assert_eq!(created.as_str(), "Sample.txt");
-    assert_eq!(text, WELCOME);
-    let reopened = setup.open().open_last(WELCOME).unwrap();
-    assert_eq!(reopened, (created, WELCOME.to_owned()));
-}
-
-/// Checks that reopening the library restores the last selected calculation.
 #[test]
 fn the_calculation_open_last_reopens_at_start() {
     let setup = Setup::new();
@@ -34,7 +16,7 @@ fn the_calculation_open_last_reopens_at_start() {
     library.create("two\n2 + 2").unwrap();
     library.set_last_open(&first);
 
-    let (opened, text) = setup.open().open_last(WELCOME).unwrap();
+    let (opened, text) = setup.open().open_last().unwrap();
 
     assert_eq!((opened, text.as_str()), (first, "one\n1 + 1"));
 }
@@ -57,15 +39,15 @@ fn opening_a_missing_known_folder_keeps_its_order_and_selection() {
     assert!(!folder.exists());
     assert_eq!(reopened.ids(), [second.clone(), first.clone()]);
     assert_eq!(
-        reopened.open_last(WELCOME).unwrap_err().kind(),
+        reopened.open_last().unwrap_err().kind(),
         ErrorKind::NotFound
     );
     fs::rename(&unavailable, &folder).unwrap();
     assert!(reopened.rescan().added.is_empty());
-    assert_eq!(reopened.open_last(WELCOME).unwrap().0, first);
+    assert_eq!(reopened.open_last().unwrap().0, first);
     let mut restored = setup.open();
     assert_eq!(restored.ids(), [second, first.clone()]);
-    assert_eq!(restored.open_last(WELCOME).unwrap().0, first);
+    assert_eq!(restored.open_last().unwrap().0, first);
 }
 
 #[test]
@@ -145,14 +127,14 @@ fn unreadable_calculations_do_not_create_a_new_selection() {
 
     let mut reopened = setup.open();
     assert_eq!(
-        reopened.open_last(WELCOME).unwrap_err().kind(),
+        reopened.open_last().unwrap_err().kind(),
         ErrorKind::InvalidData
     );
     assert_eq!(setup.listing(), ["Other.txt", "Selected.txt"]);
 
     setup.write_external(other.as_str(), "Other");
     setup.write_external(selected.as_str(), "Selected");
-    assert_eq!(setup.open().open_last(WELCOME).unwrap().0, selected);
+    assert_eq!(setup.open().open_last().unwrap().0, selected);
 }
 
 #[test]
@@ -211,10 +193,9 @@ fn temporarily_unavailable_metadata_target_keeps_its_symlink() {
 
     assert_eq!(fs::read_link(&metadata).unwrap(), offline);
     fs::rename(&saved, &offline).unwrap();
-    assert_eq!(setup.open().open_last(WELCOME).unwrap().0, id("Second.txt"));
+    assert_eq!(setup.open().open_last().unwrap().0, id("Second.txt"));
 }
 
-/// Checks that updating the saved selection leaves a stale temporary link and its target intact.
 #[test]
 fn persisting_library_metadata_leaves_unowned_temporary_paths_alone() {
     let setup = Setup::new();
@@ -231,7 +212,7 @@ fn persisting_library_metadata_leaves_unowned_temporary_paths_alone() {
     assert_eq!(fs::read_link(stale).unwrap(), calculation);
     let mut reopened = setup.open();
     assert_eq!(reopened.ids(), [food, rent.clone()]);
-    assert_eq!(reopened.open_last(WELCOME).unwrap(), (rent, "Rent".into()));
+    assert_eq!(reopened.open_last().unwrap(), (rent, "Rent".into()));
 }
 
 #[test]
@@ -245,27 +226,12 @@ fn a_case_only_rename_reopens_under_the_listed_name() {
 
     let mut reopened = setup.open();
     assert_eq!(
-        reopened.open_last(WELCOME).unwrap(),
+        reopened.open_last().unwrap(),
         (id("rent.txt"), "Rent\n1200".into())
     );
     assert_eq!(reopened.ids(), [id("rent.txt")]);
 }
 
-/// Checks that startup selects the newest calculation when no selection was saved.
-#[test]
-fn without_a_last_open_the_newest_opens() {
-    let setup = Setup::new();
-    let mut library = setup.open();
-    let first = library.create("one").unwrap();
-    library.create("two").unwrap();
-    library.delete(&id("two.txt")).unwrap();
-
-    let (opened, _) = setup.open().open_last(WELCOME).unwrap();
-
-    assert_eq!(opened, first);
-}
-
-/// Checks that a new calculation is first in the list and shows its first line as the title.
 #[test]
 fn new_calculations_come_first_and_list_their_first_line() {
     let setup = Setup::new();
@@ -282,7 +248,6 @@ fn new_calculations_come_first_and_list_their_first_line() {
     assert_eq!(title("\n \n  x  \ny"), Some("x".to_owned()));
 }
 
-/// Checks that deletion removes the file and its list entry and clears the saved selection.
 #[test]
 fn delete_removes_the_file_and_its_place() {
     let setup = Setup::new();
@@ -296,10 +261,9 @@ fn delete_removes_the_file_and_its_place() {
 
     assert_eq!(ids(&library), vec!["kept.txt"]);
     assert_eq!(setup.listing(), vec!["kept.txt"]);
-    assert_eq!(setup.open().open_last(WELCOME).unwrap().0, id("kept.txt"));
+    assert_eq!(setup.open().open_last().unwrap().0, id("kept.txt"));
 }
 
-/// Checks that search matches without regard to case and returns every entry for an empty query.
 #[test]
 fn search_ignores_case_and_an_empty_query_matches_all() {
     let setup = Setup::new();
@@ -341,7 +305,6 @@ fn search_folds_both_forms_of_greek_sigma() {
     }
 }
 
-/// Checks that the list includes only visible calculation files.
 #[test]
 fn hidden_files_other_files_and_folders_are_ignored() {
     let setup = Setup::new();
@@ -356,7 +319,6 @@ fn hidden_files_other_files_and_folders_are_ignored() {
     assert_eq!(ids(&library), vec!["Real.txt"]);
 }
 
-/// Checks that newly discovered files are sorted above existing entries and missing entries are dropped.
 #[test]
 fn unknown_files_go_on_top_newest_first_and_missing_ones_are_dropped() {
     let setup = Setup::new();
@@ -374,7 +336,6 @@ fn unknown_files_go_on_top_newest_first_and_missing_ones_are_dropped() {
     assert_eq!(ids(&library), vec!["newer.txt", "older.txt", "known.txt"]);
 }
 
-/// Checks that each folder has its own saved order and selection in local state.
 #[test]
 fn the_metadata_lives_outside_the_folder_keyed_by_folder() {
     let setup = Setup::new();
@@ -400,7 +361,6 @@ fn the_metadata_lives_outside_the_folder_keyed_by_folder() {
     assert_eq!(ids(&Library::open(&other, &setup.state())), vec!["z.txt"]);
 }
 
-/// Checks that a path in edited metadata cannot select a file outside the calculation folder.
 #[test]
 fn a_hand_edited_metadata_file_cannot_name_files_outside_the_folder() {
     let setup = Setup::new();
@@ -419,7 +379,7 @@ fn a_hand_edited_metadata_file_cannot_name_files_outside_the_folder() {
     let mut library = setup.open();
 
     assert_eq!(ids(&library), vec!["safe.txt"]);
-    assert_eq!(library.open_last(WELCOME).unwrap().0, id("safe.txt"));
+    assert_eq!(library.open_last().unwrap().0, id("safe.txt"));
 }
 
 #[allow(clippy::unwrap_used)]
@@ -436,7 +396,6 @@ fn set_modified(setup: &Setup, name: &str, seconds: u64) {
     file.set_modified(time).unwrap();
 }
 
-/// Checks that a scan made apart tells what differs and is applied as taken.
 #[test]
 fn a_scan_made_apart_differs_until_it_is_applied_as_taken() {
     let setup = Setup::new();
@@ -464,4 +423,18 @@ fn a_scan_made_apart_differs_until_it_is_applied_as_taken() {
     assert_eq!(library.apply(newer).added.len(), 1);
     assert!(!library.differs(&scan(&setup.folder()).unwrap()));
     assert!(scan(&setup.folder().join("missing")).is_err());
+}
+
+#[test]
+fn opening_a_folder_keeps_unrelated_files() {
+    let setup = Setup::new();
+    let index = r#"{"order":["ab"]}"#;
+    setup.write_external("index.json", index);
+    setup.write_external("ab.numi", "Rent");
+    setup.write_external("Rent.txt", "Current");
+    let library = setup.open();
+    assert_eq!(library.ids(), [id("Rent.txt")]);
+    assert_eq!(setup.read("index.json"), index);
+    assert_eq!(setup.read("ab.numi"), "Rent");
+    assert_eq!(setup.listing(), ["Rent.txt", "ab.numi", "index.json"]);
 }

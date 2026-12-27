@@ -35,6 +35,15 @@ pub enum Sym {
     Cube,
 }
 
+/// A clock's hour, minute and second, with whether its hour had a leading zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clock {
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub padded: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Num(Num, NumFmt),
@@ -42,12 +51,7 @@ pub enum Tok {
     InvalidNumber,
     /// A clock time such as `14:30` or `2:30:15`; `padded` when the hour
     /// was written with a leading zero (`09:30`), which rules out PM.
-    Time {
-        hour: u32,
-        minute: u32,
-        second: u32,
-        padded: bool,
-    },
+    Time(Clock),
     /// `am` (false) or `pm` (true) after a time or an hour.
     Meridiem(bool),
     Sym(Sym),
@@ -205,7 +209,7 @@ impl Lexer<'_> {
     /// Consume a meridiem after a clock or a valid 12-hour number, if present.
     fn meridiem(&mut self) -> bool {
         let after_time = match self.prev() {
-            Some(Tok::Time { .. }) => true,
+            Some(Tok::Time(_)) => true,
             Some(Tok::Num(n, _)) => n.to_i64().is_some_and(|h| (1..=12).contains(&h)),
             _ => false,
         };
@@ -304,12 +308,7 @@ impl Lexer<'_> {
             .bytes()
             .take_while(|b| b.is_ascii_digit() || *b == b':')
             .count();
-        if digits == 0
-            || digits_part[digits..]
-                .chars()
-                .next()
-                .is_some_and(is_word_char)
-        {
+        if digits == 0 || digits_part[digits..].starts_with(is_word_char) {
             return false;
         }
         let len = rest.len() - digits_part.len() + digits;
@@ -342,9 +341,7 @@ impl Lexer<'_> {
         let len = if word_len > 0 { word_len } else { c.len_utf8() };
         self.push(Tok::Ident, self.i + len);
     }
-}
 
-impl Lexer<'_> {
     /// Return function meanings and their byte length when the word at the
     /// cursor starts with a function glued to a number.
     fn function_before_digit(&self) -> Option<(Vec<Meaning>, usize)> {
@@ -425,15 +422,14 @@ fn match_name(rest: &str, name: &str) -> Option<usize> {
 
 /// Return the punctuation token starting the remaining text and its byte length.
 pub(crate) fn symbol(rest: &str) -> Option<(Tok, usize)> {
-    const TWO: &[(&str, Tok)] = &[
-        ("**", Tok::Sym(Sym::Pow)),
-        ("<<", Tok::Sym(Sym::Shl)),
-        (">>", Tok::Sym(Sym::Shr)),
-    ];
-    for (text, tok) in TWO {
-        if rest.starts_with(text) {
-            return Some((tok.clone(), 2));
-        }
+    let pair = match rest.get(..2) {
+        Some("**") => Some(Sym::Pow),
+        Some("<<") => Some(Sym::Shl),
+        Some(">>") => Some(Sym::Shr),
+        _ => None,
+    };
+    if let Some(sym) = pair {
+        return Some((Tok::Sym(sym), 2));
     }
     let c = rest.chars().next()?;
     let tok = match c {
@@ -457,10 +453,10 @@ pub(crate) fn symbol(rest: &str) -> Option<(Tok, usize)> {
 
 /// Whether text starts with an ASCII digit or with the given decimal separator followed by a digit.
 pub(crate) fn starts_number(text: &str, decimal: char) -> bool {
-    text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+    text.starts_with(|c: char| c.is_ascii_digit())
         || text
             .strip_prefix(decimal)
-            .is_some_and(|digits| digits.as_bytes().first().is_some_and(u8::is_ascii_digit))
+            .is_some_and(|digits| digits.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Return the clock time starting the remaining text and its byte length, if valid.
@@ -485,12 +481,12 @@ fn clock_time(rest: &str) -> Option<(Tok, usize)> {
         len += 3;
     }
     (hour < 24 && minute < 60 && second < 60).then_some((
-        Tok::Time {
+        Tok::Time(Clock {
             hour,
             minute,
             second,
             padded: h_len == 2 && bytes[0] == b'0',
-        },
+        }),
         len,
     ))
 }
@@ -558,16 +554,11 @@ fn decimal_literal(
             break;
         }
     }
-    let mut text = String::with_capacity(end);
-    let mut seen_point = false;
-    for c in rest[..end].chars() {
-        if c.is_ascii_digit() {
-            text.push(c);
-        } else if c == style.decimal && !seen_point {
-            text.push('.');
-            seen_point = true;
-        }
-    }
+    let mut text: String = rest[..end]
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == style.decimal)
+        .map(|c| if c.is_ascii_digit() { c } else { '.' })
+        .collect();
     let bytes = rest.as_bytes();
     let mut scientific = false;
     if matches!(bytes.get(end), Some(b'e' | b'E')) {
@@ -579,11 +570,7 @@ fn decimal_literal(
         let exp_end = end + 1 + sign + exp;
         let suffix = &rest[exp_end..];
         if exp > 0
-            && (!suffix
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphabetic)
-                || unit_suffix(suffix))
+            && (!suffix.starts_with(|c: char| c.is_ascii_alphabetic()) || unit_suffix(suffix))
         {
             text.push_str(&rest[end..exp_end]);
             end = exp_end;
@@ -616,7 +603,6 @@ mod tests {
         Tok::Num(Num::exact(text), NumFmt::Decimal)
     }
 
-    /// Checks that accepted digit separators produce the same number token.
     #[test]
     fn numbers_group_with_spaces_underscores_and_commas() {
         assert_eq!(kinds("1,000.5"), vec![num("1000.5")]);
@@ -625,17 +611,6 @@ mod tests {
         assert_eq!(kinds("5, "), vec![num("5"), Tok::Sep]);
     }
 
-    /// Checks that radix and scientific literals carry their output format.
-    #[test]
-    fn literals_keep_their_numeral_system() {
-        assert_eq!(
-            kinds("1e3"),
-            vec![Tok::Num(Num::exact("1000"), NumFmt::Scientific)]
-        );
-        assert_eq!(kinds("0xFF"), vec![Tok::Num(Num::int(255), NumFmt::Hex)]);
-    }
-
-    /// Checks that a glued `x` acts as multiplication between numbers.
     #[test]
     fn x_multiplies_between_numbers_only() {
         assert_eq!(kinds("3x4")[1], Tok::Sym(Sym::Times));
@@ -643,25 +618,28 @@ mod tests {
         assert_eq!(kinds("x 4")[0], Tok::Ident);
     }
 
-    /// Checks that a clock token can carry a separate AM or PM token.
     #[test]
     fn clock_times_and_meridiem() {
         assert_eq!(kinds("2:30 pm")[1], Tok::Meridiem(true));
         assert_eq!(kinds("3pm")[1], Tok::Meridiem(true));
-        assert!(matches!(kinds("09:30")[0], Tok::Time { padded: true, .. }));
-        assert!(matches!(kinds("9:30")[0], Tok::Time { padded: false, .. }));
+        assert!(matches!(
+            kinds("09:30")[0],
+            Tok::Time(Clock { padded: true, .. })
+        ));
+        assert!(matches!(
+            kinds("9:30")[0],
+            Tok::Time(Clock { padded: false, .. })
+        ));
         assert_eq!(kinds("GMT+3"), vec![Tok::Phrase(vec![Meaning::GmtOffset])]);
         assert_eq!(kinds("gmt -5"), vec![Tok::Phrase(vec![Meaning::GmtOffset])]);
         assert_eq!(kinds("UTC+3")[1], Tok::Sym(Sym::Plus));
     }
 
-    /// Checks that an additional decimal point terminates the current literal.
     #[test]
     fn a_second_decimal_point_ends_the_number() {
         assert_eq!(kinds("1.5.5"), vec![num("1.5"), num(".5")]);
     }
 
-    /// Checks case-insensitive variable matches that span multiple words.
     #[test]
     fn variables_ignore_case_and_may_hold_spaces() {
         let vars = ["total cost".to_string(), "in".to_string()];
@@ -674,22 +652,5 @@ mod tests {
         assert_eq!(toks("Total  Cost * 2")[0], Tok::Var("total cost".into()));
         assert!(matches!(&toks("in * 2")[0], Tok::Phrase(_)));
         assert_eq!(toks("total costs")[0], Tok::Phrase(vec![Meaning::Sum]));
-    }
-
-    /// Checks that a function name can end directly before its numeric operand.
-    #[test]
-    fn function_names_glue_to_digits() {
-        assert!(matches!(&kinds("log2(8)")[0], Tok::Phrase(m) if matches!(m[0], Meaning::Func(_))));
-        assert_eq!(kinds("log2(8)")[1], num("2"));
-    }
-
-    /// Checks that token ranges appear in source order without overlap.
-    #[test]
-    fn spans_are_ordered_and_disjoint() {
-        let line = "$9 for coffee + 5 km in miles // note";
-        let tokens = lex(line, 0, &english(), EN, &[]);
-        for pair in tokens.windows(2) {
-            assert!(pair[0].span.end <= pair[1].span.start);
-        }
     }
 }

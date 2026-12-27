@@ -9,6 +9,7 @@
 
 use rust_decimal::Decimal;
 
+use crate::big::Big;
 use crate::dates;
 use crate::eval::{Scope, quantity, unit_ref};
 use crate::ext;
@@ -65,14 +66,18 @@ pub fn call(func: Func, args: &[Value], scope: &Scope<'_>) -> Eval<Value> {
     match func {
         Func::Sqrt => root_of(first, 2, f64::sqrt),
         Func::Cbrt => root_of(first, 3, f64::cbrt),
-        Func::Root => nth_root(args),
+        Func::Root => nth_root(first, args[1]),
         Func::Abs => keep_unit(first, |n| n.abs()),
-        Func::Log => log(args),
+        Func::Log => log(first, args[1]),
         Func::Ln => plain(first, f64::ln),
         Func::Fact => factorial(first),
         Func::Round => round(args),
-        Func::Ceil => keep_unit(first, |n| n.map_integer(|d: Decimal| d.ceil(), f64::ceil)),
-        Func::Floor => keep_unit(first, |n| n.map_integer(|d: Decimal| d.floor(), f64::floor)),
+        Func::Ceil => keep_unit(first, |n| {
+            n.map_integer(|d: Decimal| d.ceil(), f64::ceil, Big::ceil)
+        }),
+        Func::Floor => keep_unit(first, |n| {
+            n.map_integer(|d: Decimal| d.floor(), f64::floor, Big::floor)
+        }),
         Func::Sin => trig(first, f64::sin, scope),
         Func::Cos => trig(first, f64::cos, scope),
         Func::Tan => trig(first, f64::tan, scope),
@@ -124,11 +129,8 @@ fn root_of(value: Value, degree: u8, f: fn(f64) -> f64) -> Eval<Value> {
 ///
 /// # Errors
 /// Returns a line error for missing arguments or an unrepresentable root.
-fn nth_root(args: &[Value]) -> Eval<Value> {
-    let [degree, x] = args else {
-        return fail();
-    };
-    let (n, x) = (plain_arg(*degree)?, plain_arg(*x)?);
+fn nth_root(degree: Value, x: Value) -> Eval<Value> {
+    let (n, x) = (plain_arg(degree)?, plain_arg(x)?);
     let odd = n.fract() == 0.0 && (n as i64) % 2 != 0;
     let r = if x < 0.0 && odd {
         -(-x).powf(1.0 / n)
@@ -142,11 +144,8 @@ fn nth_root(args: &[Value]) -> Eval<Value> {
 ///
 /// # Errors
 /// Returns a line error when the arguments or result are invalid.
-fn log(args: &[Value]) -> Eval<Value> {
-    let [base, x] = args else {
-        return fail_empty();
-    };
-    let result = plain_arg(*x)?.log2() / plain_arg(*base)?.log2();
+fn log(base: Value, x: Value) -> Eval<Value> {
+    let result = plain_arg(x)?.log2() / plain_arg(base)?.log2();
     Ok(Value::plain(clean(result)?))
 }
 
@@ -163,10 +162,7 @@ fn factorial(value: Value) -> Eval<Value> {
     if x.fract() == 0.0 && x >= 0.0 {
         let n = x as i64;
         let exact = (2..=n).fold(Num::ONE, |acc, k| acc.mul(Num::int(k)));
-        let nearest = exact
-            .to_big_lossy()
-            .and_then(|b| b.digits().parse::<f64>().ok())
-            .unwrap_or(f64::NAN);
+        let nearest = exact.to_big_lossy().map_or(f64::NAN, Big::to_f64);
         return Ok(Value::plain(clean(nearest)?));
     }
     Ok(Value::plain(clean(gamma(x + 1.0))?))
@@ -206,7 +202,7 @@ fn gamma(x: f64) -> f64 {
 /// Returns a line error if an argument is a date.
 fn round(args: &[Value]) -> Eval<Value> {
     let digits = match args.get(1) {
-        Some(d) => u32::try_from(plain_arg(*d)? as i64).unwrap_or(0),
+        Some(d) => plain_arg(*d)?.max(0.0) as u32,
         None => 0,
     };
     keep_unit(args[0], |n| n.round_dp(digits))
@@ -214,7 +210,6 @@ fn round(args: &[Value]) -> Eval<Value> {
 
 /// Evaluate the given trigonometric function on the argument in radians,
 /// using the scope to convert units and treating unitless input as degrees.
-/// Snap floating-point residue near zero to zero (as for sin(180°)).
 ///
 /// # Errors
 /// Returns a line error for invalid inputs or an unrepresentable result.
@@ -234,8 +229,7 @@ fn trig(value: Value, f: fn(f64) -> f64, scope: &Scope<'_>) -> Eval<Value> {
         .vocab
         .convert(q.n, from, radian, scope.env)
         .unwrap_or(q.n);
-    let result = f(radians.to_f64());
-    let result = if result.abs() < 1e-15 { 0.0 } else { result };
+    let result = f(radians.to_foundation_f64());
     Ok(Value::plain(clean(result)?))
 }
 

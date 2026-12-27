@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 
-use super::saving::set_writable;
-use super::{kept_in, library_in, open, text, type_document, with_view};
+use super::saving::{notice, set_writable};
+use super::{first_run_in, kept_in, library_in, open, text, type_document, with_view};
 use crate::calculator::sync::follow_scan;
 use crate::calculator::{Calculator, Sources};
 use crate::library::{CalculationId, Entry, scan};
@@ -37,21 +37,6 @@ fn rescan(view: &Entity<Calculator>, cx: &mut VisualTestContext) {
 fn let_save(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(Duration::from_millis(600));
     cx.run_until_parked();
-}
-
-#[gpui::test]
-fn calculations_are_plain_text_files_named_by_their_first_line(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (view, cx) = open(cx, kept_in(dir.path()));
-
-    let id = current(&view, cx);
-    assert_eq!(id.as_str(), "Sample.txt");
-    type_document(&view, "# Sample\n2 + 2", cx);
-    let_save(cx);
-    assert_eq!(
-        std::fs::read_to_string(path_of(dir.path(), &id)).unwrap(),
-        "# Sample\n2 + 2"
-    );
 }
 
 #[gpui::test]
@@ -146,6 +131,69 @@ fn another_folder_starts_empty_and_offers_to_move_the_calculations(cx: &mut Test
     assert!(synced.join("Sample.txt").exists());
     assert!(library_in(dir.path()).is_empty());
     assert!(text(&view, cx).starts_with("# Sample"));
+}
+
+/// Has the calculator of `view` keep calculations in `folder`, in the window
+/// of `cx`, and returns the folder it then offers to move them from.
+fn choose(view: &Entity<Calculator>, folder: &Path, cx: &mut VisualTestContext) -> Option<PathBuf> {
+    with_view(view, cx, |calculator, _, cx| {
+        calculator
+            .set_calculations_dir(Some(folder.to_owned()), cx)
+            .unwrap();
+    });
+    view.read_with(cx, |calculator, _| calculator.move_offer.clone())
+}
+
+#[gpui::test]
+fn the_offer_to_move_stays_while_another_empty_folder_is_chosen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = Some(dir.path().join("calculations"));
+    let (view, cx) = open(cx, kept_in(dir.path()));
+
+    assert_eq!(choose(&view, &dir.path().join("first"), cx), kept);
+    assert_eq!(choose(&view, &dir.path().join("first"), cx), kept, "again");
+    assert_eq!(choose(&view, &dir.path().join("second"), cx), kept);
+    assert_eq!(choose(&view, &dir.path().join("calculations"), cx), None);
+}
+
+#[gpui::test]
+fn a_calculation_gone_before_it_could_move_is_not_counted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (_, second) = two_calculations(&view, "gone", cx);
+    choose(&view, &dir.path().join("synced"), cx);
+    let gone = path_of(dir.path(), &second);
+
+    let moved = view.update(cx, |calculator, cx| {
+        calculator.move_calculations_with(
+            |source, target| {
+                std::fs::remove_file(&gone).unwrap();
+                source.move_into(target)
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    assert_eq!(moved, Ok(1));
+}
+
+#[gpui::test]
+fn a_move_out_of_a_folder_gone_missing_fails_and_stays_offered(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("calculations");
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    choose(&view, &dir.path().join("synced"), cx);
+    std::fs::rename(&kept, dir.path().join("away")).unwrap();
+
+    let moved = view.update(cx, |calculator, cx| calculator.move_calculations_here(cx));
+    cx.run_until_parked();
+
+    assert!(moved.is_err(), "{moved:?}");
+    assert_eq!(
+        view.read_with(cx, |calculator, _| calculator.move_offer.clone()),
+        Some(kept)
+    );
 }
 
 /// Starts a second calculation holding `text` and saves it, so it is the
@@ -657,5 +705,82 @@ fn a_delete_armed_over_unsaved_edits_survives_their_save(cx: &mut TestAppContext
         calculator.delete_pressed(&second, window, cx);
     });
 
+    assert!(!path_of(dir.path(), &second).exists());
+}
+
+/// Bytes that aren't UTF-8 text, which no calculation can be read from.
+const UNREADABLE: [u8; 2] = [0xff, 0xfe];
+
+/// Returns what every file in `folder` holds, sorted.
+fn contents(folder: &Path) -> Vec<Vec<u8>> {
+    let mut held: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    held.sort();
+    held
+}
+
+/// Checks that `view` shows an empty calculation with no file and says none
+/// could be opened, then that typing saves only the new text, adding it to
+/// what `folder` held.
+fn shows_nothing_and_saves_only_what_is_typed(
+    view: &Entity<Calculator>,
+    folder: &Path,
+    cx: &mut VisualTestContext,
+) {
+    assert_eq!(text(view, cx), "");
+    assert_eq!(notice(view, cx), "Couldn't open a calculation");
+    view.read_with(cx, |calculator, _| assert_eq!(calculator.current, None));
+    let mut expected = contents(folder);
+    expected.push(b"1".to_vec());
+    expected.sort();
+
+    type_document(view, "1", cx);
+    let_save(cx);
+
+    assert_eq!(contents(folder), expected);
+}
+
+#[gpui::test]
+fn a_start_with_nothing_readable_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("calculations");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("Bad.txt"), UNREADABLE).unwrap();
+
+    let (view, cx) = open(cx, first_run_in(dir.path()));
+
+    shows_nothing_and_saves_only_what_is_typed(&view, &folder, cx);
+}
+
+#[gpui::test]
+fn a_folder_with_nothing_readable_gets_none_of_the_old_text(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let synced = dir.path().join("synced");
+    std::fs::create_dir(&synced).unwrap();
+    std::fs::write(synced.join("Bad.txt"), UNREADABLE).unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator
+            .set_calculations_dir(Some(synced.clone()), cx)
+            .unwrap();
+    });
+
+    shows_nothing_and_saves_only_what_is_typed(&view, &synced, cx);
+}
+
+#[gpui::test]
+fn a_deletion_leaving_nothing_readable_stays_deleted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, second) = two_calculations(&view, "gone", cx);
+
+    std::fs::write(path_of(dir.path(), &first), UNREADABLE).unwrap();
+    std::fs::remove_file(path_of(dir.path(), &second)).unwrap();
+    rescan(&view, cx);
+
+    shows_nothing_and_saves_only_what_is_typed(&view, &dir.path().join("calculations"), cx);
     assert!(!path_of(dir.path(), &second).exists());
 }

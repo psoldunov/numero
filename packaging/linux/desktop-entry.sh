@@ -11,10 +11,7 @@
 #
 # The destination's file name is the app id, dev.soldunov.numero: the
 # GlobalShortcuts portal and the compositor find the entry by it. The asset
-# keeps its short name; the installs rename it. Here the entry gains:
-#   - `%U` on Exec, so `numero://` links reach the app;
-#   - MimeType, which makes Numero the handler for its scheme;
-#   - StartupWMClass, the Wayland app_id and X11 class the window carries.
+# keeps its short name; the installs rename it and patch Exec with `%U`.
 set -euo pipefail
 
 source=${1:?usage: desktop-entry.sh <source> <destination> [program]}
@@ -31,19 +28,13 @@ program=${program//\$/\\\$}
 program=${program//%/%%}
 program=${program//\\/\\\\}
 
-app_id=dev.soldunov.numero
-mime='x-scheme-handler/numero;'
-
 mkdir -p "$(dirname "$destination")"
 {
     while IFS= read -r line; do
         case $line in
         Exec=*) printf 'Exec="%s" %%U\n' "$program" ;;
-        MimeType=* | StartupWMClass=*) ;;
         *) printf '%s\n' "$line" ;;
         esac
     done <"$source"
-    printf 'StartupWMClass=%s\n' "$app_id"
-    printf 'MimeType=%s\n' "$mime"
 } >"$destination"
 chmod 644 "$destination"

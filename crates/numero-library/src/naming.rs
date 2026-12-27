@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::io;
 
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
 use crate::id::{CalculationId, EXTENSION, MAX_NAME_BYTES, fold};
 use crate::title;
 
@@ -18,24 +20,29 @@ const MAX_ATTEMPTS: u32 = 10_000;
 /// The name, without `.txt`, a new calculation holding `text` gets: its
 /// first line, less a Markdown heading's `#`s and anything a file name on
 /// some system can't hold, or `Untitled`. Leading dots hide files and
-/// Windows drops trailing dots, so both are trimmed.
+/// Windows drops trailing dots, so both are trimmed. Marks survive only after
+/// retained characters; leading marks are trimmed with leading dots and spaces.
 pub(crate) fn stem_for(text: &str) -> String {
     let line = title(text).unwrap_or_default();
     let line = line.trim_start_matches(|c: char| c == '#' || c.is_whitespace());
     let kept: String = line
         .chars()
-        .filter_map(|c| {
-            if c.is_whitespace() {
-                Some(' ')
-            } else if c.is_alphanumeric() || KEPT_PUNCTUATION.contains(c) {
-                Some(c)
+        .scan(false, |previous_kept, c| {
+            let keep = if c.general_category_group() == GeneralCategoryGroup::Mark {
+                *previous_kept
             } else {
-                None
-            }
+                c.is_alphanumeric() || c.is_whitespace() || KEPT_PUNCTUATION.contains(c)
+            };
+            *previous_kept = keep;
+            Some(keep.then_some(if c.is_whitespace() { ' ' } else { c }))
         })
+        .flatten()
         .collect();
     let collapsed = kept.split_whitespace().collect::<Vec<_>>().join(" ");
     let capped: String = collapsed.chars().take(MAX_STEM_CHARS).collect();
+    let capped = capped.trim_start_matches(|c: char| {
+        c == '.' || c.is_whitespace() || c.general_category_group() == GeneralCategoryGroup::Mark
+    });
     let tidy = capped.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if tidy.is_empty() {
         UNTITLED.to_owned()
@@ -76,7 +83,7 @@ impl Taken {
 
     /// Marks the name of `id` as occupied.
     pub(crate) fn insert(&mut self, id: &CalculationId) {
-        self.0.insert(id.folded());
+        self.0.insert(fold(id.as_str()));
     }
 
     /// Returns whether `name` is already occupied, ignoring case.
@@ -101,7 +108,7 @@ pub(crate) fn install<T>(
     for attempt in 1..=MAX_ATTEMPTS {
         let suffix = suffix(attempt);
         let budget = MAX_NAME_BYTES.saturating_sub(suffix.len() + EXTENSION.len());
-        let kept = truncate(stem, budget).trim_end();
+        let kept = stem[..stem.floor_char_boundary(budget)].trim_end();
         let kept = if kept.is_empty() { UNTITLED } else { kept };
         let name = format!("{kept}{suffix}{EXTENSION}");
         if taken.contains(&name) {
@@ -122,16 +129,4 @@ pub(crate) fn install<T>(
         io::ErrorKind::AlreadyExists,
         format!("no free name for {stem:?}"),
     ))
-}
-
-/// The longest start of `text` at most `max_bytes` long.
-pub(crate) fn truncate(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let end = (0..=max_bytes)
-        .rev()
-        .find(|&end| text.is_char_boundary(end))
-        .unwrap_or(0);
-    &text[..end]
 }

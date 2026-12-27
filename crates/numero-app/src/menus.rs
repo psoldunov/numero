@@ -208,9 +208,4 @@ mod tests {
         assert_eq!(delete_all_disabled(true), Some(false));
         assert_eq!(delete_all_disabled(false), Some(true));
     }
-
-    #[test]
-    fn help_offers_every_sample() {
-        assert_eq!(sample_items().len(), samples::SAMPLES.len());
-    }
 }

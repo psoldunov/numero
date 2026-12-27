@@ -158,11 +158,10 @@ fn normalise(text: &str) -> String {
     text.replace('\u{202f}', " ")
 }
 
-/// Checks the recorded result lines and totals against current engine output.
 #[test]
 fn numero_matches_numi_on_the_oracle_corpora() {
     let (docs, clocks) = load();
-    let allowed: HashMap<&str, &str> = ALLOWED.iter().copied().collect();
+    let mut allowed: HashMap<&str, &str> = ALLOWED.iter().copied().collect();
     let plain = Engine::new(Config::default());
     let mut with_rates = Engine::new(Config::default());
     with_rates.set_rates(common::rates());
@@ -209,7 +208,7 @@ fn numero_matches_numi_on_the_oracle_corpora() {
             } else {
                 format!("{:?}", row.input)
             };
-            match (same, allowed.contains_key(key.as_str())) {
+            match (same, allowed.remove(key.as_str()).is_some()) {
                 (true, true) => matched_allowed.push(key),
                 (false, false) => unexpected.push(format!(
                     "{key} [{}] {shown}: Numi {numi:?}, Numero {got:?}",
@@ -219,19 +218,8 @@ fn numero_matches_numi_on_the_oracle_corpora() {
             }
         }
     }
-    let known: Vec<String> = docs
-        .iter()
-        .flat_map(|d| {
-            d.rows
-                .iter()
-                .map(move |r| format!("{}:{}:{}", d.source, d.doc, r.line))
-        })
-        .collect();
-    let stale: Vec<&str> = ALLOWED
-        .iter()
-        .map(|(key, _)| *key)
-        .filter(|key| !known.iter().any(|k| k == key))
-        .collect();
+    let mut stale: Vec<&str> = allowed.into_keys().collect();
+    stale.sort_unstable();
     assert!(
         unexpected.is_empty() && matched_allowed.is_empty() && stale.is_empty(),
         "{compared} results compared.\n\
@@ -247,7 +235,6 @@ fn numero_matches_numi_on_the_oracle_corpora() {
     );
 }
 
-/// Checks that rate comparisons ignore numbers while keeping surrounding text.
 #[test]
 fn shapes_hide_numbers_only() {
     assert_eq!(shape("€ 7.48"), "€ 9");

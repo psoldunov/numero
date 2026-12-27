@@ -1,54 +1,17 @@
-//! The icons the window draws: gpui-kit's default bundle, plus the four
-//! Lucide icons it leaves out (ISC licence, `assets/icons/LICENSE-LUCIDE`).
+//! The icons the window draws: gpui-kit's default bundle, plus the Lucide
+//! trash icon it leaves out (ISC licence, `assets/icons/LICENSE-LUCIDE`).
 //! As concierge's `ui/assets.rs`.
 
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
-use gpui_component::IconNamed;
 
 /// The icons beyond gpui-kit's default bundle, by the path an `Icon` asks
 /// for.
-const EXTRA: [(&str, &[u8]); 4] = [
-    ("icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
-    (
-        "icons/settings.svg",
-        include_bytes!("../assets/icons/settings.svg"),
-    ),
-    (
-        "icons/arrow-right.svg",
-        include_bytes!("../assets/icons/arrow-right.svg"),
-    ),
-    (
-        "icons/trash.svg",
-        include_bytes!("../assets/icons/trash.svg"),
-    ),
-];
-
-/// The extra icons, for `Icon::new`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Glyph {
-    /// All calculations.
-    Menu,
-    Settings,
-    /// Export.
-    ArrowRight,
-    /// Delete a calculation.
-    Trash,
-}
-
-impl IconNamed for Glyph {
-    /// The asset path of the glyph `self`, as `Icon` asks for it.
-    fn path(self) -> SharedString {
-        match self {
-            Self::Menu => "icons/menu.svg",
-            Self::Settings => "icons/settings.svg",
-            Self::ArrowRight => "icons/arrow-right.svg",
-            Self::Trash => "icons/trash.svg",
-        }
-        .into()
-    }
-}
+const EXTRA: [(&str, &[u8]); 1] = [(
+    "icons/trash.svg",
+    include_bytes!("../assets/icons/trash.svg"),
+)];
 
 /// gpui-kit's default assets, with the extra icons in front.
 pub(crate) struct Assets;
@@ -86,15 +49,17 @@ impl AssetSource for Assets {
 
 #[cfg(test)]
 mod tests {
+    use gpui::assets::IconName;
+
     use super::*;
 
     #[test]
     fn every_glyph_loads_and_the_default_bundle_still_does() {
         for glyph in [
-            Glyph::Menu,
-            Glyph::Settings,
-            Glyph::ArrowRight,
-            Glyph::Trash,
+            IconName::Menu,
+            IconName::Settings,
+            IconName::ArrowRight,
+            IconName::Trash,
         ] {
             let path = glyph.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

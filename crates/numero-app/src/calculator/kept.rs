@@ -88,7 +88,7 @@ pub(super) fn load_extensions(dir: Option<&Path>, cx: &mut App) {
     let dir = dir.to_owned();
     let locale = kept.locale;
     let load = cx.background_executor().spawn(async move {
-        let mut engine = new_engine(Config::default(), locale);
+        let mut engine = new_engine(locale);
         let log = numero_extensions::load(&dir, &mut engine).lines;
         Extensions { engine, log }
     });
@@ -108,10 +108,7 @@ pub(super) fn engine(config: Config, cx: &App) -> (Engine, Vec<String>) {
     let kept = cx.try_global::<Kept>();
     let (mut engine, log) = match kept.and_then(|kept| kept.extensions.as_ref()) {
         Some(loaded) => (loaded.engine.clone(), loaded.log.clone()),
-        None => (
-            new_engine(config.clone(), kept.and_then(|kept| kept.locale)),
-            Vec::new(),
-        ),
+        None => (new_engine(kept.and_then(|kept| kept.locale)), Vec::new()),
     };
     engine.set_config(config);
     if let Some(rates) = kept.and_then(|kept| kept.rates.clone()) {
@@ -128,10 +125,11 @@ pub(crate) fn keep_language(tag: Option<&str>, cx: &mut App) {
     cx.default_global::<Kept>().locale = tag.and_then(locale_for_language);
 }
 
-/// Returns an engine set to `config` that speaks `locale` besides English.
-/// A vocabulary that can't be set is logged, and English alone stands.
-fn new_engine(config: Config, locale: Option<&str>) -> Engine {
-    let mut engine = Engine::new(config);
+/// Returns an engine with the default settings that speaks `locale` besides
+/// English. A vocabulary that can't be set is logged, and English alone
+/// stands.
+fn new_engine(locale: Option<&str>) -> Engine {
+    let mut engine = Engine::new(Config::default());
     if let Some(locale) = locale
         && let Err(error) = engine.set_locale(locale)
     {

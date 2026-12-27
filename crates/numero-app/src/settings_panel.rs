@@ -69,8 +69,8 @@ pub(crate) fn open(cx: &mut App) {
     };
     crate::frame::fill_opaque::<Preferences>(Look::ground, cx);
     let opened = gpui::open_window(chrome::window_options(cx), cx, |window, cx| {
-        crate::frame::connect(window, cx);
-        cx.new(|cx| Preferences::new(calculator.downgrade(), window, cx))
+        crate::blur::connect(window, cx);
+        cx.new(|cx| Preferences::new(&calculator, window, cx))
     });
     match opened {
         Ok((window, _)) => {
@@ -107,38 +107,37 @@ impl Preferences {
     /// calculator, closing the window when the calculator is released. Returns
     /// the view.
     pub(crate) fn new(
-        calculator: WeakEntity<Calculator>,
+        calculator: &Entity<Calculator>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let settings = calculator
-            .read_with(cx, |calculator, _| calculator.settings.clone())
-            .unwrap_or_default();
+        let settings = calculator.read(cx).settings.clone();
         let field = |value: String, window: &mut Window, cx: &mut Context<'_, Self>| {
             cx.new(|cx| InputState::new(window, cx).default_value(value))
         };
         let precision = field(settings.precision.to_string(), window, cx);
-        let ppi = field(formatting::number(settings.ppi), window, cx);
-        let em = field(formatting::number(settings.em_px), window, cx);
+        let ppi = field(settings.ppi.to_string(), window, cx);
+        let em = field(settings.em_px.to_string(), window, cx);
         let mut subscriptions = vec![
             cx.subscribe_in(&precision, window, Self::on_precision_event),
             cx.subscribe_in(&ppi, window, Self::on_size_event),
             cx.subscribe_in(&em, window, Self::on_size_event),
         ];
-        if let Some(calculator) = calculator.upgrade() {
-            subscriptions.push(cx.observe(&calculator, |_, _, cx| cx.notify()));
-            subscriptions.push(
-                cx.observe_release_in(&calculator, window, |_, _, window, _| {
-                    window.remove_window();
-                }),
-            );
-        }
+        subscriptions.push(cx.observe(calculator, |_, _, cx| cx.notify()));
+        subscriptions.push(
+            cx.observe_release_in(calculator, window, |_, _, window, _| {
+                window.remove_window();
+            }),
+        );
+        subscriptions.push(cx.on_release(|this, cx| {
+            this.recorder.end(cx);
+        }));
         let focus = cx.focus_handle();
         subscriptions.push(cx.on_blur(&focus, window, |this, _, cx| {
             this.recorder.stop(cx);
         }));
         Self {
-            calculator,
+            calculator: calculator.downgrade(),
             tab: Tab::General,
             precision,
             ppi,

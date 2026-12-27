@@ -2,17 +2,12 @@
 
 use gpui::{Entity, TestAppContext, VisualTestContext, px};
 
-use super::{draw, kept_in, library_in, open, text, type_document, with_view};
+use super::{clipboard, draw, kept_in, library_in, open, text, type_document, with_view};
 use crate::calculator::exporting::{FILE_LIMIT, read_text_file};
 use crate::calculator::{Calculator, LIVE_BYTES, Sources};
 use crate::menus::samples::SAMPLES;
 use crate::menus::{CopyAll, DeleteAll, NewCalculation, OpenSample, SurroundWithParentheses};
 use crate::settings::SettingsFile;
-
-/// Returns the clipboard's text, read through `cx`, if it holds any.
-fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
-    cx.read_from_clipboard().and_then(|item| item.text())
-}
 
 /// Puts the caret at the start of `line`.
 fn caret_to_line(view: &Entity<Calculator>, line: u32, cx: &mut VisualTestContext) {
@@ -70,13 +65,13 @@ fn copy_result_copies_the_caret_lines_result(cx: &mut TestAppContext) {
 fn surround_wraps_the_caret_lines_expression(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, Sources::default());
     with_menus(cx);
-    type_document(&view, "x = 4 + 5\nx * 2", cx);
-    caret_to_line(&view, 0, cx);
+    type_document(&view, "// 🧾\nx = 4 + 5\nx * 2", cx);
+    caret_to_line(&view, 1, cx);
 
     cx.dispatch_action(SurroundWithParentheses);
     cx.run_until_parked();
 
-    assert_eq!(text(&view, cx), "x = (4 + 5)\nx * 2");
+    assert_eq!(text(&view, cx), "// 🧾\nx = (4 + 5)\nx * 2");
 }
 
 #[gpui::test]
@@ -131,6 +126,14 @@ fn copying_a_paused_calculation_claims_no_results(cx: &mut TestAppContext) {
     assert_eq!(clipboard(cx).as_deref(), Some("kept"));
     let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
     assert_eq!(hint, Some("Results paused: nothing copied".into()));
+
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator.copy_with_results(cx)
+    });
+
+    assert_eq!(clipboard(cx).as_deref(), Some(long.as_str()));
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, Some("Copied without results".into()));
 
     with_view(&view, cx, |calculator, _, cx| calculator.copy_all(cx));
 
@@ -295,6 +298,23 @@ fn the_total_shows_only_when_the_calculation_has_one(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_totals_hint_goes_with_the_total(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, Sources::default());
+    type_document(&view, "2\n3", cx);
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator.hover_total(true, cx)
+    });
+
+    type_document(&view, "# Notes", cx);
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, None, "nothing is left to click");
+
+    type_document(&view, "2\n3", cx);
+    let hint = view.read_with(cx, |calculator, _| calculator.footer_hint());
+    assert_eq!(hint, None, "nor under the pointer once a total is back");
+}
+
+#[gpui::test]
 fn a_dragged_result_pane_keeps_its_width(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));
@@ -314,6 +334,25 @@ fn a_dragged_result_pane_keeps_its_width(cx: &mut TestAppContext) {
         SettingsFile::in_dir(dir.path()).load().result_pane_width,
         250.
     );
+}
+
+#[gpui::test]
+fn a_press_that_drags_nothing_keeps_the_stored_width(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator.start_divider_drag(px(400.), px(600.), cx);
+        calculator.end_divider_drag(cx);
+    });
+
+    assert_eq!(
+        SettingsFile::in_dir(dir.path()).load().result_pane_width,
+        120.
+    );
+    view.read_with(cx, |calculator, _| {
+        assert_eq!(calculator.results_width(px(370.)), px(370.) / 3.);
+    });
 }
 
 #[gpui::test]

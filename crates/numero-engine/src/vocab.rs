@@ -351,8 +351,6 @@ impl Vocab {
             self.insert_all(&all(tables, key), *meaning);
         }
         let extras: &[(&str, Meaning)] = &[
-            ("fn.sqrt.variants", M::Func(Func::Sqrt)),
-            ("fn.cbrt.variants", M::Func(Func::Cbrt)),
             ("fn.root.variants", M::Func(Func::Root)),
             ("fn.abs.variants", M::Func(Func::Abs)),
             ("fn.log.variants", M::Func(Func::Log)),
@@ -377,14 +375,7 @@ impl Vocab {
             ("xor.variants", M::Xor),
         ];
         for (key, meaning) in extras {
-            let variants: Vec<&str> = extra
-                .get(key)
-                .copied()
-                .map(split_variants)
-                .into_iter()
-                .flatten()
-                .collect();
-            self.insert_all(&variants, *meaning);
+            self.insert_all(&all(std::slice::from_ref(extra), key), *meaning);
         }
         for (month, (long, short)) in (1u8..).zip(MONTHS) {
             self.insert_all(&[long, short, &long[..3]], M::Month(month));
@@ -468,43 +459,46 @@ impl Vocab {
         symbols
     }
 
-    /// Register plain prefixed units from the supplied locale and English tables.
-    /// Keep the case of symbols and fold the prefix names and unit words.
-    fn add_prefixed_units(&mut self, tables: &[Table<'_>]) {
-        let mut generated: Vec<(String, bool, Meaning)> = Vec::new();
-        for (index, def) in self.units.iter().enumerate() {
-            let variants = all(tables, &format!("{}.variants", def.id));
-            let symbols: Vec<&str> = variants
-                .iter()
-                .copied()
-                .filter(|v| v.chars().count() == 1)
-                .collect();
-            let words: Vec<&str> = variants
-                .iter()
-                .copied()
-                .filter(|v| v.chars().count() > 2 && v.chars().all(char::is_alphabetic))
-                .collect();
-            for (p, prefix) in PREFIXES
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| Self::prefix_allowed(def, p))
-            {
-                let unit = UnitRef {
-                    prefix: u8::try_from(p).ok(),
-                    ..UnitRef::plain(index)
-                };
-                for ps in Self::prefix_symbols(tables, prefix.id) {
-                    for symbol in &symbols {
-                        generated.push((format!("{ps}{symbol}"), true, Meaning::Unit(unit)));
+    /// Returns prefixed phrases for the indexed unit and supplied vocabulary tables,
+    /// preserving symbol case and accepting short localized words.
+    fn prefixed_phrases(&self, index: usize, tables: &[Table<'_>]) -> Vec<(String, bool, UnitRef)> {
+        let def = &self.units[index];
+        let variants = all(tables, &format!("{}.variants", def.id));
+        let mut out = Vec::new();
+        for (p, prefix) in PREFIXES
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| Self::prefix_allowed(def, p))
+        {
+            let unit = UnitRef {
+                prefix: u8::try_from(p).ok(),
+                ..UnitRef::plain(index)
+            };
+            for variant in &variants {
+                if variant.chars().count() == 1 {
+                    for symbol in Self::prefix_symbols(tables, prefix.id) {
+                        out.push((format!("{symbol}{variant}"), true, unit));
                     }
                 }
-                for name in all(tables, &format!("{}.prefix", prefix.id)) {
-                    for word in &words {
-                        generated.push((format!("{name}{word}"), false, Meaning::Unit(unit)));
+                if variant.chars().all(char::is_alphabetic)
+                    && (!variant.is_ascii() || variant.chars().count() > 2)
+                {
+                    for name in all(tables, &format!("{}.prefix", prefix.id)) {
+                        out.push((format!("{name}{variant}"), false, unit));
                     }
                 }
             }
         }
+        out
+    }
+
+    /// Register plain prefixed units from the supplied locale and English tables.
+    /// Keep the case of symbols and fold the prefix names and unit words.
+    fn add_prefixed_units(&mut self, tables: &[Table<'_>]) {
+        let generated: Vec<_> = (0..self.units.len())
+            .flat_map(|index| self.prefixed_phrases(index, tables))
+            .map(|(phrase, sensitive, unit)| (phrase, sensitive, Meaning::Unit(unit)))
+            .collect();
         for (phrase, sensitive, meaning) in generated {
             if !RESERVED.contains(&phrase.as_str()) && !self.trie.contains(&phrase) {
                 self.trie.insert(&phrase, sensitive, meaning);
@@ -517,12 +511,12 @@ impl Vocab {
     fn add_power_templates(&mut self, tables: &[Table<'_>]) {
         let area: Vec<String> = all(tables, "area.templates")
             .into_iter()
-            .map(|template| template.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(str::to_string)
             .chain(["%@2".to_string()])
             .collect();
         let volume: Vec<String> = all(tables, "volume.templates")
             .into_iter()
-            .map(|template| template.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(str::to_string)
             .chain(["%@3".to_string()])
             .collect();
         for (phrase, sensitive, unit) in self.length_phrases(tables) {
@@ -563,29 +557,7 @@ impl Vocab {
                     UnitRef::plain(index),
                 ));
             }
-            for (p, prefix) in PREFIXES
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| Self::prefix_allowed(def, p))
-            {
-                let unit = UnitRef {
-                    prefix: u8::try_from(p).ok(),
-                    ..UnitRef::plain(index)
-                };
-                let symbols = Self::prefix_symbols(tables, prefix.id);
-                let names = all(tables, &format!("{}.prefix", prefix.id));
-                for variant in &variants {
-                    if variant.chars().count() == 1 {
-                        for symbol in &symbols {
-                            out.push((format!("{symbol}{variant}"), true, unit));
-                        }
-                    } else if variant.chars().all(char::is_alphabetic) {
-                        for name in &names {
-                            out.push((format!("{name}{variant}"), false, unit));
-                        }
-                    }
-                }
-            }
+            out.extend(self.prefixed_phrases(index, tables));
         }
         out
     }

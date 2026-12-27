@@ -23,7 +23,7 @@ pub(super) fn set_writable(path: &Path, writable: bool) {
 }
 
 /// What the footer of `view` says, or nothing.
-fn notice(view: &gpui::Entity<Calculator>, cx: &mut VisualTestContext) -> String {
+pub(super) fn notice(view: &gpui::Entity<Calculator>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |calculator, _| {
         calculator
             .notice

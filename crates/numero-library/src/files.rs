@@ -12,7 +12,7 @@ use tempfile::{NamedTempFile, TempDir};
 use crate::id::CalculationId;
 use crate::naming::{self, Taken};
 
-/// Maximum size of a calculation or legacy index.
+/// Maximum size of a calculation.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The file identity and attributes used to skip rereading a calculation.
@@ -324,19 +324,62 @@ fn link_then_remove(
         .filter(|metadata| metadata.dev() == source.dev() && metadata.ino() == source.ino())
         .as_ref()
         .and_then(stamp);
-    if let Err(error) = fs::remove_file(from) {
+    if let Err(error) = remove_source(from, |actual| {
+        actual.dev() == source.dev() && actual.ino() == source.ino()
+    }) {
         rollback_install(to, installed);
         return Err(error);
     }
     Ok(())
 }
 
+/// Removes `from` when its staged metadata passes `check`.
+///
+/// # Errors
+/// Returns an error if staging fails, removal fails, or a mismatch is restored.
+fn remove_source(from: &Path, check: impl FnOnce(&Metadata) -> bool) -> io::Result<()> {
+    if remove_matching(from, check)? {
+        Ok(())
+    } else {
+        Err(io::Error::other("source calculation changed during move"))
+    }
+}
+
+/// Stages `target` privately, checks its metadata with `check`, and returns
+/// whether it was removed. Restores a mismatch or failed removal; failed
+/// restoration keeps the file in staging and logs its recovery path.
+///
+/// # Errors
+/// Returns an error if staging, removal or restoration fails.
+fn remove_matching(target: &Path, check: impl FnOnce(&Metadata) -> bool) -> io::Result<bool> {
+    let folder = target
+        .parent()
+        .ok_or_else(|| io::Error::other("missing calculation folder"))?;
+    let staging = tempfile::tempdir_in(folder)?;
+    let held = staging.path().join("calculation");
+    fs::rename(target, &held)?;
+    let staging = staging.keep();
+    let matches = fs::symlink_metadata(&held).is_ok_and(|metadata| check(&metadata));
+    let result = if matches {
+        fs::remove_file(&held).map(|()| true)
+    } else {
+        Ok(false)
+    };
+    if !matches!(result, Ok(true))
+        && let Err(error) = rename_exclusive(&held, target)
+    {
+        tracing::warn!(%error, path = %held.display(), "kept the intervening calculation for recovery");
+        return Err(error);
+    }
+    remove_staging_directory(&staging);
+    result
+}
+
 /// Installs `temporary` at an unoccupied `target` and returns its open file.
 ///
 /// # Errors
 /// Returns an error if the target is occupied or installation fails.
-fn install_new(temporary: NamedTempFile, target: &Path) -> io::Result<File> {
-    let mut temporary = temporary;
+fn install_new(mut temporary: NamedTempFile, target: &Path) -> io::Result<File> {
     if let Err(error) = rename_exclusive(temporary.path(), target) {
         close(temporary);
         return Err(error);
@@ -401,34 +444,64 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Copies `from` to an unoccupied `to` and removes the source, preserving file permissions.
+/// Returns the destination mode for source `mode` and whether its group was kept.
+fn copied_mode(mode: u32, group_kept: bool) -> u32 {
+    if group_kept { mode } else { mode & !0o070 }
+}
+
+/// Copies `from` to an unoccupied `to` and removes the source, preserving file
+/// permissions except group access when the source group cannot be kept.
 ///
 /// # Errors
 /// Returns an error if the copy, install, or source removal fails. If source
 /// removal fails, rolls back the installed copy where possible.
 fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+    copy_then_remove_with(from, to, || {})
+}
+
+/// Copies `from` to `to`, calls `installed_hook` after installation, and removes
+/// the source.
+///
+/// # Errors
+/// Returns an error when copying, installation or removal fails.
+fn copy_then_remove_with(from: &Path, to: &Path, installed_hook: impl FnOnce()) -> io::Result<()> {
     let folder = to
         .parent()
         .ok_or_else(|| io::Error::other("missing destination folder"))?;
     let mut temporary = NamedTempFile::new_in(folder)?;
+    let mut source = open_regular(from)?;
+    let original = source.metadata()?;
     let copied = (|| {
-        let mut source = open_regular(from)?;
         io::copy(&mut source, &mut temporary)?;
-        temporary
-            .as_file()
-            .set_permissions(source.metadata()?.permissions())?;
+        let file = temporary.as_file();
+        let group_kept = file.metadata()?.gid() == original.gid()
+            || fchown(file, None, Some(Gid::from_raw(original.gid()))).is_ok();
+        let mode = copied_mode(original.mode(), group_kept);
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
         temporary.as_file().sync_all()
     })();
     if let Err(error) = copied {
         close(temporary);
         return Err(error);
     }
-    let installed = install_new(temporary, to)?
-        .metadata()
-        .ok()
-        .as_ref()
-        .and_then(stamp);
-    if let Err(error) = fs::remove_file(from) {
+    let file = install_new(temporary, to)?;
+    let installed = file.metadata().ok().as_ref().and_then(stamp);
+    installed_hook();
+    let unchanged = fs::symlink_metadata(from).ok().as_ref().and_then(stamp) == stamp(&original);
+    let removed = if unchanged {
+        remove_source(from, |actual| {
+            actual.dev() == original.dev()
+                && actual.ino() == original.ino()
+                && actual.len() == original.len()
+                && actual.modified().ok() == original.modified().ok()
+                && actual.mode() == original.mode()
+                && actual.uid() == original.uid()
+                && actual.gid() == original.gid()
+        })
+    } else {
+        Err(io::Error::other("source calculation changed during move"))
+    };
+    if let Err(error) = removed {
         rollback_install(to, installed);
         return Err(error);
     }
@@ -437,248 +510,26 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Rolls back an installation at the target when its stamp matches the
 /// installed file. If the file changes during rollback, restores or preserves
-/// the intervening version and logs the recovery path on failure.
-pub(crate) fn rollback_install(target: &Path, installed: Option<Stamp>) {
+/// the intervening version and logs the recovery path on failure. The staged
+/// check ignores ctime, which the staging rename itself changes.
+fn rollback_install(target: &Path, installed: Option<Stamp>) {
     let Some(installed) = installed else {
         return;
     };
     if Some(installed) != fs::symlink_metadata(target).ok().as_ref().and_then(stamp) {
         return;
     }
-    if let Err(error) = rollback_matching(target, installed) {
-        tracing::warn!(%error, path = %target.display(), "couldn't roll back an installed calculation");
-    }
-}
-
-/// Takes the file at `target` into private staging and checks that its inode,
-/// size and mtime match `installed`. The rename itself can change ctime.
-/// Restores the staged file if it differs.
-///
-/// # Errors
-/// Returns an error if staging or restoring the file fails.
-fn rollback_matching(target: &Path, installed: Stamp) -> io::Result<()> {
-    let folder = target
-        .parent()
-        .ok_or_else(|| io::Error::other("missing destination folder"))?;
-    let staging = tempfile::tempdir_in(folder)?;
-    let held = staging.path().join("rollback");
-    fs::rename(target, &held)?;
-    let staging = staging.keep();
-    let matches_installation = fs::symlink_metadata(&held)
-        .ok()
-        .as_ref()
-        .and_then(stamp)
-        .is_some_and(|held| {
+    if let Err(error) = remove_matching(target, |metadata| {
+        stamp(metadata).is_some_and(|held| {
             held.device == installed.device
                 && held.inode == installed.inode
                 && held.len == installed.len
                 && held.modified == installed.modified
-        });
-    if matches_installation {
-        remove_staged_file(&held);
-    } else if let Err(error) = rename_exclusive(&held, target) {
-        tracing::warn!(%error, path = %held.display(), "kept the intervening calculation for recovery");
-        return Err(error);
+        })
+    }) {
+        tracing::warn!(%error, path = %target.display(), "couldn't roll back an installed calculation");
     }
-    remove_staging_directory(&staging);
-    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::*;
-
-    #[test]
-    fn oversized_calculation_cannot_replace_the_existing_file() {
-        let folder = tempfile::tempdir().unwrap();
-        let id = CalculationId::try_from("Rent.txt").unwrap();
-        let target = folder.path().join(id.as_str());
-        fs::write(&target, "old").unwrap();
-        let too_large = "x".repeat(8 * 1024 * 1024 + 1);
-
-        assert_eq!(
-            replace(folder.path(), &id, &too_large, "old")
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidInput
-        );
-        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
-        assert_eq!(names(folder.path()), ["Rent.txt"]);
-    }
-
-    #[test]
-    fn replace_without_exchange_overwrites_the_target() {
-        let folder = tempfile::tempdir().unwrap();
-        let id = CalculationId::try_from("Rent.txt").unwrap();
-        let target = folder.path().join(id.as_str());
-        fs::write(&target, "old").unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
-
-        for (before, after) in [("old", "first edit"), ("first edit", "second edit")] {
-            let (installed, recovery) =
-                replace_with_exchange(folder.path(), &id, after, before, |_, _| {
-                    Err(rustix::io::Errno::INVAL)
-                })
-                .unwrap();
-            assert!(recovery.is_none());
-            assert_eq!(fs::read_to_string(&target).unwrap(), after);
-            let metadata = fs::metadata(&target).unwrap();
-            assert_eq!(metadata.permissions().mode() & 0o777, 0o644);
-            assert_eq!(installed, stamp(&metadata));
-            assert_eq!(names(folder.path()), ["Rent.txt"]);
-        }
-    }
-
-    #[test]
-    fn exclusive_rename_without_rename_flags_links_only_an_unoccupied_target() {
-        let folder = tempfile::tempdir().unwrap();
-        let source = folder.path().join("source");
-        let target = folder.path().join("target");
-        fs::write(&source, "mine").unwrap();
-        fs::write(&target, "theirs").unwrap();
-        let rejected = Err(rustix::io::Errno::NOTSUP);
-
-        assert_eq!(
-            finish_exclusive_rename(&source, &target, rejected)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
-        assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
-
-        fs::remove_file(&target).unwrap();
-        let inode = fs::metadata(&source).unwrap().ino();
-        finish_exclusive_rename(&source, &target, rejected).unwrap();
-        assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
-        assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
-        assert!(!source.exists());
-    }
-
-    #[test]
-    fn exclusive_rename_without_flags_or_links_renames_only_an_unoccupied_target() {
-        use rustix::io::Errno;
-
-        let folder = tempfile::tempdir().unwrap();
-        let source = folder.path().join("source");
-        let target = folder.path().join("target");
-        for error in [Errno::PERM, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP] {
-            let link = |_: &Path, _: &Path| Err(io::Error::from(error));
-            fs::write(&source, "mine").unwrap();
-            std::os::unix::fs::symlink("missing", &target).unwrap();
-            assert_eq!(
-                link_then_remove(&source, &target, link).unwrap_err().kind(),
-                io::ErrorKind::AlreadyExists
-            );
-            assert_eq!(fs::read_link(&target).unwrap(), Path::new("missing"));
-            assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
-            fs::remove_file(&target).unwrap();
-
-            link_then_remove(&source, &target, link).unwrap();
-            assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
-            assert!(!source.exists());
-            fs::remove_file(&target).unwrap();
-        }
-    }
-
-    #[test]
-    fn unsupported_exchange_errors_are_distinguished_from_permission_errors() {
-        use rustix::io::Errno;
-
-        for error in [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP] {
-            assert_eq!(
-                flagged_rename_error(error).kind(),
-                io::ErrorKind::Unsupported
-            );
-        }
-        assert_eq!(
-            flagged_rename_error(Errno::ACCESS).kind(),
-            io::ErrorKind::PermissionDenied
-        );
-    }
-
-    #[test]
-    fn exchange_keeps_the_displaced_bytes_when_they_do_not_match() {
-        let folder = tempfile::tempdir().unwrap();
-        let id = CalculationId::try_from("Rent.txt").unwrap();
-        let target = folder.path().join(id.as_str());
-        for bytes in [b"newer text".as_slice(), &[0xff, 0x00]] {
-            fs::write(&target, bytes).unwrap();
-
-            let (_, recovery) =
-                replace(folder.path(), &id, "local edit", "stale baseline").unwrap();
-
-            assert_eq!(fs::read_to_string(&target).unwrap(), "local edit");
-            assert_eq!(fs::read(recovery.unwrap()).unwrap(), bytes);
-        }
-    }
-
-    #[test]
-    fn exchange_recreates_a_calculation_removed_after_the_baseline_read() {
-        let folder = tempfile::tempdir().unwrap();
-        let id = CalculationId::try_from("Rent.txt").unwrap();
-
-        let (_, recovery) = replace(folder.path(), &id, "local edit", "stale baseline").unwrap();
-
-        assert!(recovery.is_none());
-        assert_eq!(
-            fs::read_to_string(folder.path().join(id.as_str())).unwrap(),
-            "local edit"
-        );
-    }
-
-    #[test]
-    fn move_keeps_an_existing_destination_and_the_source() {
-        let folder = tempfile::tempdir().unwrap();
-        let source = folder.path().join("source");
-        let target = folder.path().join("target");
-        fs::write(&source, "mine").unwrap();
-        fs::write(&target, "theirs").unwrap();
-
-        assert_eq!(
-            move_file(&source, &target).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
-        assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
-    }
-
-    #[test]
-    fn rollback_leaves_a_replacement_at_the_installation_path() {
-        let folder = tempfile::tempdir().unwrap();
-        let id = CalculationId::try_from("Rent.txt").unwrap();
-        let target = folder.path().join(id.as_str());
-        let installed = write_new(folder.path(), &id, "mine").unwrap();
-        let replacement = folder.path().join("replacement");
-        fs::write(&replacement, "theirs").unwrap();
-        fs::rename(replacement, &target).unwrap();
-
-        rollback_install(&target, installed);
-
-        assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
-    }
-
-    #[test]
-    fn copy_or_link_rolls_back_if_it_cannot_unlink_the_source() {
-        let folder = tempfile::tempdir().unwrap();
-        let parent = folder.path().join("source");
-        fs::create_dir(&parent).unwrap();
-        let source = parent.join("Rent.txt");
-        let target = folder.path().join("Rent.txt");
-        fs::write(&source, "mine").unwrap();
-        let original = fs::metadata(&parent).unwrap().permissions();
-        for move_file in [copy_then_remove, |from: &Path, to: &Path| {
-            link_then_remove(from, to, |from, to| fs::hard_link(from, to))
-        }] {
-            fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
-            let result = move_file(&source, &target);
-            fs::set_permissions(&parent, original.clone()).unwrap();
-
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-            assert_eq!(fs::read_to_string(&source).unwrap(), "mine");
-            assert!(!target.exists());
-        }
-    }
-}
+mod tests;

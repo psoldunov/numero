@@ -5,7 +5,6 @@ use std::fs;
 use common::{Setup, id, ids, listing};
 use numero_library::{Library, Saved};
 
-/// Moves the files, ordering, last-open selection and save baseline together.
 #[test]
 fn move_into_carries_files_order_and_last_open_over() {
     let setup = Setup::new();
@@ -22,13 +21,12 @@ fn move_into_carries_files_order_and_last_open_over() {
     assert_eq!(setup.listing(), Vec::<String>::new());
     assert_eq!(listing(&target), vec!["Food.txt", "Rent.txt"]);
     assert_eq!(ids(&moved), vec!["Food.txt", "Rent.txt"]);
-    assert_eq!(moved.open_last("").unwrap().0, rent);
+    assert_eq!(moved.open_last().unwrap().0, rent);
     let reopened = Library::open(&target, &setup.state());
     assert_eq!(ids(&reopened), vec!["Food.txt", "Rent.txt"]);
     assert_eq!(moved.save(&rent, "Rent\n2").unwrap(), Saved::Written);
 }
 
-/// Checks that name collisions are resolved with a suffix and moved files appear first.
 #[test]
 fn move_into_never_overwrites_and_lists_moved_files_first() {
     let setup = Setup::new();
@@ -55,7 +53,6 @@ fn move_into_never_overwrites_and_lists_moved_files_first() {
     );
 }
 
-/// Checks that a move into the current folder leaves the files and order intact.
 #[test]
 fn moving_into_the_same_folder_changes_nothing() {
     let setup = Setup::new();
@@ -68,7 +65,6 @@ fn moving_into_the_same_folder_changes_nothing() {
     assert_eq!(setup.listing(), vec!["Rent.txt"]);
 }
 
-/// Checks that moving a whitespace-only filename gives it the Untitled name.
 #[test]
 fn moving_a_whitespace_only_name_gives_it_a_title() {
     let setup = Setup::new();
@@ -84,7 +80,6 @@ fn moving_a_whitespace_only_name_gives_it_a_title() {
     );
 }
 
-/// Checks that a read-only destination leaves all calculations and their order at the source.
 #[test]
 fn move_into_stops_at_an_error_and_keeps_the_rest() {
     use std::os::unix::fs::PermissionsExt;
@@ -106,4 +101,23 @@ fn move_into_stops_at_an_error_and_keeps_the_rest() {
     );
     assert!(listing(&target).is_empty());
     assert_eq!(ids(&setup.open()), ["Food.txt", "Rent.txt"]);
+}
+
+#[test]
+fn moving_from_an_unavailable_folder_fails() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    library.create("Rent").unwrap();
+    let target = setup.folder().with_file_name("Target");
+    let offline = setup.folder().with_file_name("Offline");
+    fs::rename(setup.folder(), &offline).unwrap();
+    assert_eq!(
+        library.move_into(&target).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(listing(&target).is_empty());
+    assert_eq!(
+        fs::read_to_string(offline.join("Rent.txt")).unwrap(),
+        "Rent"
+    );
 }

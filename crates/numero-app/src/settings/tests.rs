@@ -38,7 +38,7 @@ fn the_result_pane_width_is_kept_under_numis_key() {
 
     file.save(&settings).unwrap();
 
-    let json = fs::read_to_string(dir.path().join(FILE)).unwrap();
+    let json = written_in(dir.path());
     assert!(json.contains("\"resultPaneWidth\": 150.0"), "{json}");
 }
 
@@ -48,8 +48,7 @@ fn missing_or_broken_settings_are_the_defaults() {
     let file = SettingsFile::in_dir(dir.path());
     assert_eq!(file.load(), Settings::default());
 
-    fs::create_dir_all(dir.path().join("numero")).unwrap();
-    fs::write(dir.path().join(FILE), "{ nope").unwrap();
+    write_in(dir.path(), "{ nope");
     assert_eq!(file.load(), Settings::default());
 }
 
@@ -57,9 +56,8 @@ fn missing_or_broken_settings_are_the_defaults() {
 fn a_file_that_doesnt_parse_is_copied_aside_before_a_save_can_replace_it() {
     let dir = tempfile::tempdir().unwrap();
     let file = SettingsFile::in_dir(dir.path());
-    fs::create_dir_all(dir.path().join("numero")).unwrap();
     let written = r#"{"calculations_dir": "/synced", "precision": -1}"#;
-    fs::write(dir.path().join(FILE), written).unwrap();
+    write_in(dir.path(), written);
 
     assert_eq!(file.load(), Settings::default());
     file.save(&Settings::default()).unwrap();
@@ -74,20 +72,19 @@ fn a_file_that_couldnt_be_copied_aside_is_not_replaced() {
     let file = SettingsFile::in_dir(dir.path());
     fs::create_dir_all(dir.path().join("numero/settings.json.bad")).unwrap();
     let written = r#"{"calculations_dir": "/synced", "precision": -1}"#;
-    fs::write(dir.path().join(FILE), written).unwrap();
+    write_in(dir.path(), written);
 
     assert_eq!(file.load(), Settings::default());
     assert!(file.save(&Settings::default()).is_err());
 
-    assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), written);
+    assert_eq!(written_in(dir.path()), written);
 }
 
 #[test]
 fn a_partial_file_keeps_the_rest_at_their_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let file = SettingsFile::in_dir(dir.path());
-    fs::create_dir_all(dir.path().join("numero")).unwrap();
-    fs::write(dir.path().join(FILE), r#"{"precision": 5}"#).unwrap();
+    write_in(dir.path(), r#"{"precision": 5}"#);
 
     let settings = file.load();
 

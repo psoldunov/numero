@@ -271,13 +271,7 @@ impl Trie {
 
 /// Whether the phrase ending at byte `end` of `line` has a right word boundary, given its last character.
 fn ends_on_boundary(line: &str, end: usize, last: char) -> bool {
-    if !is_word_char(last) {
-        return true;
-    }
-    line[end..]
-        .chars()
-        .next()
-        .is_none_or(|next| !is_word_char(next))
+    !is_word_char(last) || !line[end..].starts_with(is_word_char)
 }
 
 /// Whether phrase and text have identical words after ignoring whitespace differences.

@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 use gpui::{App, ClipboardItem, Context, EntityInputHandler as _, Focusable as _, Window};
+use gpui_component::input::RopeExt as _;
 
 use super::{Calculator, surround};
 use crate::export;
@@ -13,13 +14,7 @@ use crate::export;
 impl Calculator {
     /// The line the caret is on.
     pub(crate) fn caret_line(&self, cx: &App) -> usize {
-        let editor = self.editor.read(cx);
-        let caret = editor.cursor();
-        editor
-            .text()
-            .to_string()
-            .get(..caret)
-            .map_or(0, |before| before.matches('\n').count())
+        self.editor.read(cx).cursor_position().line as usize
     }
 
     /// Copies the result of the caret's line, if it has one.
@@ -49,8 +44,8 @@ impl Calculator {
         if !self.is_editing(window, cx) {
             return;
         }
-        let text = self.text(cx);
-        self.replace_range(&text, 0..text.len(), "", window, cx);
+        let end = self.text(cx).len();
+        self.replace_range(0..end, "", window, cx);
     }
 
     /// Whether the editor has the keyboard in `window` and that window is
@@ -88,41 +83,23 @@ impl Calculator {
             return;
         };
         let wrapped = surround::wrapped(&text, &range);
-        self.replace_range(&text, range, &wrapped, window, cx);
+        self.replace_range(range, &wrapped, window, cx);
     }
 
-    /// Replaces the bytes `range` of `text`, the editor's text, with
-    /// `replacement`.
+    /// Replaces the bytes `range` of the editor's text with `replacement`.
     fn replace_range(
         &mut self,
-        text: &str,
         range: Range<usize>,
         replacement: &str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let utf16 = utf16_offset(text, range.start)..utf16_offset(text, range.end);
         self.editor.update(cx, |editor, cx| {
+            let text = editor.text();
+            let utf16 =
+                text.offset_to_offset_utf16(range.start)..text.offset_to_offset_utf16(range.end);
             editor.replace_text_in_range(Some(utf16), replacement, window, cx);
             editor.focus(window, cx);
         });
-    }
-}
-
-/// Byte `offset` of `text` in UTF-16 code units, as the editor's input
-/// handler counts.
-fn utf16_offset(text: &str, offset: usize) -> usize {
-    text.get(..offset)
-        .map_or(0, |before| before.encode_utf16().count())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::utf16_offset;
-
-    #[test]
-    fn offsets_count_utf16_units() {
-        assert_eq!(utf16_offset("€5 + 1", 3), 1);
-        assert_eq!(utf16_offset("a", 1), 1);
     }
 }

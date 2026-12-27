@@ -39,7 +39,7 @@ use gpui_component::input::{
 };
 use numero_engine::{Engine, EvalContext, LineResult};
 
-pub(crate) use self::exporting::{FILE_LIMIT, read_text_file};
+pub(crate) use self::exporting::{FILE_LIMIT, dialog_answer, read_text_file};
 use self::kept::Kept;
 pub(crate) use self::kept::{keep_language, keep_launched_before, keep_rates_fresh};
 pub(crate) use self::preferences::Zoom;
@@ -189,7 +189,10 @@ impl Calculator {
             tracing::info!(folder = %library.folder().display(), "opening the calculations");
         }
         let welcome = kept::welcome(cx);
-        let (current, text) = open_last(library.as_mut(), welcome);
+        let (current, text, failure) = library.as_mut().map_or_else(
+            || (None, welcome.to_owned(), None),
+            |library| sync::last_calculation(library, welcome),
+        );
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(false)
@@ -273,6 +276,9 @@ impl Calculator {
         calculator.apply_appearance(window, cx);
         calculator.evaluate(cx);
         calculator.watch_library(cx);
+        if let Some(failure) = failure {
+            calculator.show_notice(failure, cx);
+        }
         calculator
     }
 
@@ -323,20 +329,21 @@ impl Calculator {
 
     /// Evaluates the whole calculation and shows the results and the total.
     /// One longer than [`LIVE_LINES`] lines or [`LIVE_BYTES`] bytes gets
-    /// neither: its results are paused.
+    /// neither: its results are paused. A total that goes takes the pointer
+    /// on it along: GPUI says nothing about leaving an element it no longer
+    /// draws.
     pub(crate) fn evaluate(&mut self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
         if text.len() <= LIVE_BYTES && text.matches('\n').count() < LIVE_LINES {
             numero_extensions::reset_evaluation_budget();
             let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
             self.results = evaluation.lines;
-            self.grand_total = evaluation
-                .grand_total
-                .filter(|total| !total.trim().is_empty());
+            self.grand_total = evaluation.grand_total;
         } else {
             self.results = Vec::new();
             self.grand_total = None;
         }
+        self.hovered_total &= self.grand_total.is_some();
         self.rows = document::result_rows(&self.results);
         self.highlight(&text, cx);
         cx.notify();
@@ -395,24 +402,6 @@ impl Calculator {
             .read(cx)
             .line_height()
             .unwrap_or(self.text_size() * 1.5)
-    }
-}
-
-/// Returns the calculation open last in `library` and its text, or
-/// `welcome` with no file when nothing is kept: an empty folder gets a file
-/// only once the user types.
-fn open_last(library: Option<&mut Library>, welcome: &str) -> (Option<CalculationId>, String) {
-    let kept = library.filter(|library| !library.is_empty());
-    let opened = kept.and_then(|library| match library.open_last("") {
-        Ok(opened) => Some(opened),
-        Err(error) => {
-            tracing::error!(%error, "couldn't open a calculation; edits won't be saved");
-            None
-        }
-    });
-    match opened {
-        Some((id, text)) => (Some(id), text),
-        None => (None, welcome.to_owned()),
     }
 }
 

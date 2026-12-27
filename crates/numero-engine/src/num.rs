@@ -114,6 +114,16 @@ impl Num {
         Big::new(value < 0.0, u128::from(mantissa), exponent).map(Num::from_big)
     }
 
+    /// Convert trig arguments through Foundation's `Decimal.doubleValue` algorithm
+    /// (see [`Big::to_foundation_f64`]), preserving an existing binary float unchanged.
+    pub fn to_foundation_f64(self) -> f64 {
+        match self {
+            Num::Dec(d) => Big::from_decimal(d).to_foundation_f64(),
+            Num::Big(b) => b.to_foundation_f64(),
+            Num::Float(f) => f,
+        }
+    }
+
     /// Convert this number to its nearest binary floating-point value.
     pub fn to_f64(self) -> f64 {
         match self {
@@ -270,21 +280,17 @@ impl Num {
         }
     }
 
-    /// Apply an integer rounding (`trunc`, `floor`, `ceil`). A `Big` takes
-    /// the same rounding, recognised by what `op` does to ±0.5.
-    pub fn map_integer(self, op: fn(Decimal) -> Decimal, float_op: fn(f64) -> f64) -> Self {
+    /// Apply the supplied decimal, float and wide-decimal integer rounding operations,
+    /// returning the rounded value in its original representation where possible.
+    pub fn map_integer(
+        self,
+        op: fn(Decimal) -> Decimal,
+        float_op: fn(f64) -> f64,
+        big_op: fn(Big) -> Big,
+    ) -> Self {
         match self {
             Num::Dec(d) => Num::Dec(op(d)),
-            Num::Big(b) => {
-                let half = Decimal::new(5, 1);
-                let rounded = match (op(-half) < Decimal::ZERO, op(half) > Decimal::ZERO) {
-                    (false, false) => b.trunc(),
-                    (true, false) => b.floor(),
-                    (false, true) => b.ceil(),
-                    (true, true) => b.round_dp(0),
-                };
-                Num::from_big(rounded)
-            }
+            Num::Big(b) => Num::from_big(big_op(b)),
             Num::Float(f) => Num::Float(float_op(f)),
         }
     }
@@ -405,6 +411,25 @@ fn big_powi(base: Big, exponent: i64) -> Option<Big> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn foundation_pi_round_trips_bit_for_bit() {
+        let pi = Num::from_double(std::f64::consts::PI).expect("finite pi");
+        assert_eq!(
+            pi.to_foundation_f64().to_bits(),
+            std::f64::consts::PI.to_bits()
+        );
+        let wide = Num::Big(pi.to_big_lossy().expect("decimal pi"));
+        assert_eq!(
+            wide.to_foundation_f64().to_bits(),
+            std::f64::consts::PI.to_bits()
+        );
+        assert_eq!(
+            pi.neg().to_foundation_f64().to_bits(),
+            (-std::f64::consts::PI).to_bits()
+        );
+        assert_eq!(Num::exact("1e20").to_foundation_f64(), 1e20);
+    }
+
     /// Checks that adding two finite decimals produces the exact decimal sum.
     #[test]
     fn decimal_sums_are_exact() {
@@ -412,7 +437,6 @@ mod tests {
         assert_eq!(sum, Num::exact("0.3"));
     }
 
-    /// Checks exact arithmetic beyond the small decimal coefficient limit.
     #[test]
     fn overflow_moves_to_38_digit_decimals() {
         let big = Num::exact("1e27").mul(Num::exact("1e27"));

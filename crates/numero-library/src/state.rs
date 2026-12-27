@@ -179,6 +179,7 @@ fn write(state_dir: &Path, file: &StateFile) -> io::Result<()> {
     fs::create_dir_all(state_dir)?;
     let mut temporary = tempfile::NamedTempFile::new_in(state_dir)?;
     temporary.write_all(&json)?;
+    temporary.as_file().sync_all()?;
     temporary
         .persist(path(state_dir))
         .map_err(|error| error.error)?;

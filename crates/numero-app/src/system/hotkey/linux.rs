@@ -42,17 +42,6 @@ pub(in crate::system) struct Binding {
     _task: Task<()>,
 }
 
-impl std::fmt::Debug for Binding {
-    /// Writes only the type's name to `formatter`.
-    ///
-    /// # Errors
-    ///
-    /// When the formatter fails.
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Binding")
-    }
-}
-
 impl Binding {
     /// Asks the desktop for `hotkey` and sends [`Event::Toggle`] to `events`
     /// on every press. `previous`, the shortcut bound before, stays bound

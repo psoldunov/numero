@@ -110,7 +110,11 @@ fn query_fields(query: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-/// `%XX` escapes turned back into the bytes they stand for.
+/// `%XX` escapes in `text` turned back into the bytes they stand for.
+///
+/// # Errors
+///
+/// When a `%` isn't followed by two hex digits.
 fn percent_decode(text: &str) -> Result<Vec<u8>, String> {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -119,6 +123,7 @@ fn percent_decode(text: &str) -> Result<Vec<u8>, String> {
         if byte == b'%' {
             let escape = bytes
                 .get(index + 1..index + 3)
+                .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
                 .and_then(|hex| std::str::from_utf8(hex).ok())
                 .and_then(|hex| u8::from_str_radix(hex, 16).ok())
                 .ok_or_else(|| format!("{text:?} has a broken % escape"))?;
@@ -147,21 +152,19 @@ pub(crate) fn path_from_file_url(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(path)))
 }
 
-/// What the platform handed over, a URL or a path, as an opening. Logs and
-/// drops what it can't open.
+/// The URL the platform or the command line handed over, `url`, as an
+/// opening. Returns `None`, and logs why, for one that is neither a file nor a
+/// `numero://` link.
 pub(crate) fn from_platform(url: &str) -> Option<Opening> {
-    let opening = if let Some(path) = path_from_file_url(url) {
-        Some(Opening::File(path))
-    } else {
-        parse_link(url).map(Opening::Link).ok()
-    };
-    if opening.is_none() {
-        tracing::warn!(
-            url,
-            "asked to open something that isn't a file or a numero:// link"
-        );
+    if let Some(path) = path_from_file_url(url) {
+        return Some(Opening::File(path));
     }
-    opening
+    parse_link(url)
+        .inspect_err(|error| {
+            tracing::warn!(url, %error, "asked to open something that isn't a file or a numero:// link");
+        })
+        .ok()
+        .map(Opening::Link)
 }
 
 /// What the command line asks to open: links, file URLs and paths, the
@@ -174,25 +177,12 @@ pub(crate) fn from_args(args: impl IntoIterator<Item = OsString>, cwd: &Path) ->
                 return None;
             }
             if let Some(text) = arg.to_str()
-                && text.contains("://")
+                && (text.contains("://")
+                    || text
+                        .get(..SCHEME.len() + 1)
+                        .is_some_and(|start| start.eq_ignore_ascii_case("numero:")))
             {
-                return match parse_link(text) {
-                    Ok(link) => Some(Opening::Link(link)),
-                    Err(_) => path_from_file_url(text).map(Opening::File).or_else(|| {
-                        tracing::warn!(text, "can't open this link");
-                        None
-                    }),
-                };
-            }
-            if let Some(text) = arg.to_str()
-                && text
-                    .get(..SCHEME.len() + 1)
-                    .is_some_and(|start| start.eq_ignore_ascii_case("numero:"))
-            {
-                return parse_link(text)
-                    .inspect_err(|error| tracing::warn!(%error, "can't open this link"))
-                    .ok()
-                    .map(Opening::Link);
+                return from_platform(text);
             }
             Some(Opening::File(cwd.join(OsStr::new(&arg))))
         })
@@ -277,6 +267,16 @@ mod tests {
         );
         assert_eq!(path_from_file_url("file://server/share/a.txt"), None);
         assert_eq!(path_from_file_url("numero://show"), None);
+    }
+
+    #[test]
+    fn a_percent_escape_is_two_hex_digits() {
+        assert_eq!(path_from_file_url("file:///tmp/100%+5.txt"), None);
+        assert_eq!(path_from_file_url("file:///tmp/100%5"), None);
+        assert_eq!(
+            path_from_file_url("file:///tmp/100%2B5.txt"),
+            Some(PathBuf::from("/tmp/100+5.txt"))
+        );
     }
 
     #[test]

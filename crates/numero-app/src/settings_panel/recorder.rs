@@ -1,10 +1,11 @@
 //! The global shortcut's recorder: a click starts it, the next key
 //! combination becomes the shortcut, Esc gives up and ✕ clears it. The
 //! shortcut is kept as a GPUI keystroke (`ctrl-alt-space`), which the
-//! system module registers with the desktop. A new one is saved and shown
-//! only once the desktop has taken it; a refusal is shown under the field.
-//! The app waits for that answer, one at a time, so closing Preferences
-//! doesn't lose it.
+//! system module registers with the desktop and, on macOS, lets go of while
+//! a recording listens. A new one is saved and shown only once the desktop
+//! has taken it; a refusal is shown under the field. The app waits for that
+//! answer, one at a time, and keeps a refusal, so closing Preferences
+//! doesn't lose either.
 //!
 //! The recorder takes keystrokes before GPUI matches them to bindings
 //! (`App::intercept_keystrokes`), so recording Ctrl+Q doesn't quit, as in
@@ -57,12 +58,7 @@ pub(crate) fn outcome(keystroke: &Keystroke) -> Outcome {
     if key.is_empty() || matches!(key, "shift" | "control" | "alt" | "platform" | "function") {
         return Outcome::Wait;
     }
-    let pressed = Keystroke {
-        modifiers: *held,
-        key: key.to_owned(),
-        key_char: None,
-    };
-    let chord = pressed.unparse(HOST_OS);
+    let chord = keystroke.unparse(HOST_OS);
     if Hotkey::parse(&chord).is_ok() {
         Outcome::Take(chord)
     } else {
@@ -78,34 +74,18 @@ pub(crate) fn describe(hotkey: &str) -> String {
     };
     let held = keystroke.modifiers;
     let key = key_name(&keystroke.key);
-    if cfg!(target_os = "macos") {
-        let marks = [
-            (held.control, "⌃"),
-            (held.alt, "⌥"),
-            (held.shift, "⇧"),
-            (held.platform, "⌘"),
-        ];
-        let prefix: String = marks
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, mark)| *mark)
-            .collect();
-        format!("{prefix}{key}")
+    let (names, separator) = if cfg!(target_os = "macos") {
+        (["⌃", "⌥", "⇧", "⌘"], "")
     } else {
-        let names = [
-            (held.control, "Ctrl"),
-            (held.alt, "Alt"),
-            (held.shift, "Shift"),
-            (held.platform, "Super"),
-        ];
-        let mut parts: Vec<String> = names
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, name)| (*name).to_owned())
-            .collect();
-        parts.push(key);
-        parts.join("+")
-    }
+        (["Ctrl", "Alt", "Shift", "Super"], "+")
+    };
+    [held.control, held.alt, held.shift, held.platform]
+        .into_iter()
+        .zip(names)
+        .filter_map(|(on, name)| on.then_some(name))
+        .chain([key.as_str()])
+        .collect::<Vec<_>>()
+        .join(separator)
 }
 
 /// The shortcut `hotkey` as Preferences shows it in the app `cx`: the keys
@@ -124,29 +104,44 @@ fn key_name(key: &str) -> String {
 }
 
 /// The recording under way, if any.
-#[derive(Default)]
 pub(super) struct Recorder {
     recording: Option<Recording>,
-    /// Whether these Preferences wait for the desktop's answer on a new
-    /// shortcut.
-    waiting: bool,
-    /// Why the desktop refused the last shortcut.
-    refusal: Option<String>,
+    /// Suspends the global shortcut (`true`) and takes it back (`false`).
+    suspend: fn(bool, &mut App),
 }
 
-/// The app's wait for the desktop's answer on a new shortcut, whether or
-/// not the Preferences that asked are still open. Dropping the task leaves
-/// that shortcut unsaved.
+impl Default for Recorder {
+    /// Returns a recorder that isn't recording and suspends the system's
+    /// shortcut.
+    fn default() -> Self {
+        Self {
+            recording: None,
+            suspend: crate::system::suspend_hotkey,
+        }
+    }
+}
+
+/// The desktop's side of the last new shortcut, kept by the app so it counts
+/// whether or not the Preferences that asked are still open: the wait for its
+/// answer, or why it refused. Dropping the task leaves that shortcut unsaved.
 // shortcut: a desktop that never answers blocks recording until ✕ or a restart; add a timeout if a portal does that
 #[derive(Default)]
-struct Asking(Option<Task<()>>);
+struct Asking {
+    wait: Option<Task<()>>,
+    refusal: Option<String>,
+}
 
 impl Global for Asking {}
 
 /// Whether the desktop still has a shortcut to answer for, in the app `cx`.
 fn is_asking(cx: &App) -> bool {
     cx.try_global::<Asking>()
-        .is_some_and(|asking| asking.0.is_some())
+        .is_some_and(|asking| asking.wait.is_some())
+}
+
+/// Why the desktop refused the last shortcut, if it did, in the app `cx`.
+pub(super) fn refusal(cx: &App) -> Option<&str> {
+    cx.try_global::<Asking>()?.refusal.as_deref()
 }
 
 /// Saves `hotkey` as the shortcut: through `calculator`, or the calculator
@@ -185,9 +180,19 @@ impl Recorder {
 
     /// Gives up, keeping the shortcut as it was.
     pub(super) fn stop(&mut self, cx: &mut Context<'_, Preferences>) {
-        if self.recording.take().is_some() {
+        if self.end(cx) {
             cx.notify();
         }
+    }
+
+    /// Ends the recording, if one is under way, and takes the shortcut back
+    /// through the app `cx`. Returns whether there was one.
+    pub(super) fn end(&mut self, cx: &mut App) -> bool {
+        let ended = self.recording.take().is_some();
+        if ended {
+            (self.suspend)(false, cx);
+        }
+        ended
     }
 }
 
@@ -212,7 +217,8 @@ impl Preferences {
                 cx.stop_propagation();
             }
         });
-        self.recorder.refusal = None;
+        cx.set_global(Asking::default());
+        (self.recorder.suspend)(true, cx);
         self.recorder.recording = Some(Recording {
             refused: false,
             _intercept: intercept,
@@ -238,7 +244,7 @@ impl Preferences {
                 true
             }
             Outcome::Take(hotkey) => {
-                self.recorder.recording = None;
+                self.recorder.stop(cx);
                 let bound = crate::system::bind_hotkey(hotkey.clone(), cx);
                 self.commit(hotkey, bound, cx);
                 true
@@ -256,13 +262,10 @@ impl Preferences {
         bound: Task<Result<(), String>>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.recorder.refusal = None;
-        self.recorder.waiting = true;
         let calculator = self.calculator.clone();
-        let wait = cx.spawn(async move |this, cx| {
+        let wait = cx.spawn(async move |_, cx| {
             let answer = bound.await;
             cx.update(|cx| {
-                cx.set_global(Asking::default());
                 let refusal = match answer {
                     Ok(()) => {
                         keep(hotkey, &calculator, cx);
@@ -270,36 +273,48 @@ impl Preferences {
                     }
                     Err(reason) => Some(format!("Couldn't use {}: {reason}", describe(&hotkey))),
                 };
-                let _closed = this.update(cx, |this, cx| {
-                    this.recorder.waiting = false;
-                    this.recorder.refusal = refusal;
-                    cx.notify();
+                cx.set_global(Asking {
+                    wait: None,
+                    refusal,
                 });
                 cx.refresh_windows();
             });
         });
-        cx.set_global(Asking(Some(wait)));
+        cx.set_global(Asking {
+            wait: Some(wait),
+            refusal: None,
+        });
         cx.notify();
     }
 
-    /// Why the desktop refused the last shortcut, if it did.
-    #[cfg(test)]
-    pub(super) fn refusal(&self) -> Option<&str> {
-        self.recorder.refusal.as_deref()
-    }
-
     /// What the shortcut does, or, while recording, what to press, and
-    /// afterwards what the desktop said.
-    pub(super) fn recorder_hint(&self, look: &Look) -> AnyElement {
+    /// afterwards what the desktop said, in the app `cx`.
+    pub(super) fn recorder_hint(&self, look: &Look, cx: &App) -> AnyElement {
         match &self.recorder.recording {
             Some(recording) if recording.refused => hint(REFUSED, look.danger),
             Some(_) => hint("Press the keys together. Esc cancels.", look.muted),
-            None if self.recorder.waiting => hint(WAITING, look.muted),
-            None => match &self.recorder.refusal {
-                Some(refusal) => hint(refusal.clone(), look.danger),
+            None if is_asking(cx) => hint(WAITING, look.muted),
+            None => match refusal(cx) {
+                Some(refusal) => hint(refusal.to_owned(), look.danger),
                 None => hint("Shows and hides Numero from any app", look.muted),
             },
         }
+    }
+
+    /// Whether the field offers the ✕, in the app `cx`: for a saved shortcut,
+    /// or one the desktop still has to answer for.
+    pub(super) fn clearable(&self, cx: &App) -> bool {
+        !self.recorder.is_recording() && (is_asking(cx) || self.settings(cx).hotkey.is_some())
+    }
+
+    /// Clears the shortcut and any wait for a new one. `unbind` gives the
+    /// keys back to the desktop, since a shortcut not yet saved leaves the
+    /// settings as they are. `cx` is these Preferences'.
+    pub(super) fn clear_shortcut(&mut self, unbind: fn(&mut App), cx: &mut Context<'_, Self>) {
+        self.recorder.stop(cx);
+        cx.set_global(Asking::default());
+        unbind(cx);
+        self.update(|settings| settings.hotkey = None, cx);
     }
 
     /// The field that records the shortcut, ringed in the accent while it
@@ -351,7 +366,7 @@ impl Preferences {
                     .text_color(ink)
                     .child(label),
             )
-            .when(hotkey.is_some() && !recording, |field| {
+            .when(self.clearable(cx), |field| {
                 field.child(
                     div()
                         .id("hotkey-clear")
@@ -365,11 +380,7 @@ impl Preferences {
                         .hover(move |style| style.bg(clear_hover))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.recorder.stop(cx);
-                            cx.set_global(Asking::default());
-                            this.recorder.waiting = false;
-                            this.recorder.refusal = None;
-                            this.update(|settings| settings.hotkey = None, cx);
+                            this.clear_shortcut(crate::system::unbind_hotkey, cx);
                         }))
                         .child(Icon::new(IconName::Close).xsmall()),
                 )
@@ -392,32 +403,8 @@ mod tests {
     use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::calculator::{Calculator, Sources};
     use crate::settings::SettingsFile;
-
-    /// A calculator whose settings are kept in `dir` and the Preferences for
-    /// it, both in the test app `cx`. Returns them and the window's context.
-    fn opened<'a>(
-        dir: &std::path::Path,
-        cx: &'a mut TestAppContext,
-    ) -> (
-        Entity<Calculator>,
-        Entity<Preferences>,
-        &'a mut VisualTestContext,
-    ) {
-        cx.update(gpui_component::init);
-        let sources = Sources {
-            library: None,
-            settings: Some(SettingsFile::in_dir(dir)),
-            extensions: None,
-        };
-        let (calculator, cx) =
-            cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
-        let weak = calculator.downgrade();
-        let preferences = cx.update(|window, cx| cx.new(|cx| Preferences::new(weak, window, cx)));
-        cx.run_until_parked();
-        (calculator, preferences, cx)
-    }
+    use crate::settings_panel::tests::preferences as opened;
 
     /// Commits `ctrl-alt-space` in `preferences` with a desktop that hasn't
     /// answered yet. Returns where to send its answer.
@@ -468,6 +455,141 @@ mod tests {
         });
 
         assert!(!preferences.read_with(cx, |preferences, _| preferences.recorder.is_recording()));
+    }
+
+    #[gpui::test]
+    fn a_wait_with_no_saved_shortcut_can_be_cleared(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_calculator, preferences, cx) = opened(dir.path(), cx);
+        cx.update(|_, cx| cx.set_global(Unbound::default()));
+        let answer = ask(&preferences, cx);
+
+        assert!(preferences.read_with(cx, |preferences, cx| preferences.clearable(cx)));
+        preferences.update(cx, |preferences, cx| {
+            preferences.clear_shortcut(note_unbound, cx);
+        });
+        let _late = answer.try_send(Ok(()));
+        cx.run_until_parked();
+
+        assert_eq!(cx.update(|_, cx| cx.global::<Unbound>().0), 1);
+        assert!(!cx.update(|_, cx| is_asking(cx)));
+        assert_eq!(SettingsFile::in_dir(dir.path()).load().hotkey, None);
+        cx.update(|window, cx| {
+            preferences.update(cx, |preferences, cx| {
+                preferences.start_recording(window, cx);
+            });
+        });
+        assert!(preferences.read_with(cx, |preferences, _| preferences.recorder.is_recording()));
+    }
+
+    #[gpui::test]
+    fn reopened_preferences_say_why_the_shortcut_was_refused(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (calculator, preferences, cx) = opened(dir.path(), cx);
+        let answer = ask(&preferences, cx);
+        drop(preferences);
+        let reopened =
+            cx.update(|window, cx| cx.new(|cx| Preferences::new(&calculator, window, cx)));
+
+        let _sent = answer.try_send(Err("no".to_owned()));
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            assert!(refusal(cx).is_some_and(|text| text.ends_with("no")));
+        });
+        assert!(!reopened.read_with(cx, |preferences, _| preferences.recorder.is_recording()));
+    }
+
+    /// The releases (`true`) and returns (`false`) of the shortcut.
+    #[derive(Default)]
+    struct Held(Vec<bool>);
+
+    impl Global for Held {}
+
+    /// Notes in the app `cx` that the shortcut was released or taken back,
+    /// as `released` says.
+    fn note_held(released: bool, cx: &mut App) {
+        cx.global_mut::<Held>().0.push(released);
+    }
+
+    /// How many times the shortcut was unbound.
+    #[derive(Default)]
+    struct Unbound(usize);
+
+    impl Global for Unbound {}
+
+    /// Counts an unbinding in the app `cx`.
+    fn note_unbound(cx: &mut App) {
+        cx.global_mut::<Unbound>().0 += 1;
+    }
+
+    /// The releases and returns noted since the last call, in the app of `cx`.
+    fn take_held(cx: &mut VisualTestContext) -> Vec<bool> {
+        cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Held>().0))
+    }
+
+    /// Starts a recording in `preferences`.
+    fn record(preferences: &Entity<Preferences>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            preferences.update(cx, |preferences, cx| {
+                preferences.start_recording(window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_shortcut_is_released_while_recording_and_taken_back(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_calculator, preferences, cx) = opened(dir.path(), cx);
+        cx.update(|_, cx| cx.set_global(Held::default()));
+        preferences.update(cx, |preferences, _| {
+            preferences.recorder.suspend = note_held;
+        });
+
+        for keys in ["escape", "ctrl-alt-space"] {
+            record(&preferences, cx);
+            preferences.update(cx, |preferences, cx| {
+                preferences.recorded(&Keystroke::parse(keys).unwrap(), cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(take_held(cx), [true, false], "{keys}");
+        }
+
+        record(&preferences, cx);
+        preferences.update(cx, |preferences, cx| {
+            preferences.select_tab(crate::settings_panel::Tab::Extensions, cx);
+        });
+        assert_eq!(take_held(cx), [true, false], "another tab");
+    }
+
+    #[gpui::test]
+    fn leaving_the_field_or_closing_takes_the_shortcut_back(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (calculator, _preferences, cx) = opened(dir.path(), cx);
+        cx.update(|_, cx| cx.set_global(Held::default()));
+        let (preferences, cx) =
+            cx.add_window_view(|window, cx| Preferences::new(&calculator, window, cx));
+        preferences.update(cx, |preferences, _| {
+            preferences.recorder.suspend = note_held
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        record(&preferences, cx);
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert_eq!(take_held(cx), [true, false], "blur");
+
+        record(&preferences, cx);
+        drop(preferences);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.cx.update(|cx| cx.global::<Held>().0.clone()),
+            [true, false],
+            "closed"
+        );
     }
 
     /// What pressing the chord `source` does to a recording.

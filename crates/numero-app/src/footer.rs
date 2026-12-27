@@ -4,6 +4,7 @@
 //! the Export menu. On Linux, which has no menu bar, that menu also lists
 //! the Help menu's commands.
 
+use gpui::assets::IconName as Glyph;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -12,13 +13,13 @@ use gpui::{
 use gpui_component::h_flex;
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 
-use crate::assets::Glyph;
 use crate::calculator::Calculator;
 use crate::menus::samples::SAMPLES;
 use crate::menus::{
     CopyToClipboard, ExportFile, ImportFile, OpenDocs, OpenExtensionsFolder, OpenPreferences,
     OpenSample,
 };
+use crate::results::{hovered_pill, pressed_pill};
 use crate::widgets::corner_button;
 
 const HEIGHT: f32 = 34.;
@@ -68,12 +69,8 @@ impl Calculator {
             .cursor_pointer()
             .text_sm()
             .text_color(palette.result)
-            .hover(move |style| {
-                style
-                    .bg(palette.result_hover)
-                    .text_color(palette.result_hover_text)
-            })
-            .active(move |style| style.bg(palette.result_pressed))
+            .hover(move |style| hovered_pill(style, palette))
+            .active(move |style| pressed_pill(style, palette))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_total(*hovered, cx)))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_total(cx)))
             .child(div().text_xs().opacity(0.7).child("Total"))

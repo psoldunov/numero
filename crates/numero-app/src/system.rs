@@ -41,11 +41,14 @@ use async_channel::{Receiver, Sender};
 use gpui::{App, Application, Global, Subscription, Task, WindowId};
 
 pub(crate) use self::hotkey::Hotkey;
+pub(crate) use self::login::{is_on as launch_at_login, set as set_launch_at_login};
 use self::opening::Link;
 pub(crate) use self::opening::Opening;
 pub(crate) use self::saved_frame::MIN_SIZE as MIN_WINDOW_SIZE;
 use self::saved_frame::{FrameFile, SavedFrame};
 use self::tray::{TrayEvent, TrayItem};
+#[cfg(target_os = "macos")]
+pub(crate) use self::window_level::native_window;
 use crate::calculator::{FILE_LIMIT, main_window, read_text_file};
 use crate::library::CalculationId;
 use crate::menus;
@@ -362,6 +365,39 @@ pub(crate) fn bind_hotkey(keystroke: String, cx: &mut App) -> Task<Result<(), St
     })
 }
 
+/// Gives the global shortcut back to the desktop, one it hasn't answered for
+/// yet included. `cx` is the app.
+pub(crate) fn unbind_hotkey(cx: &mut App) {
+    if !cx.has_global::<Desktop>() {
+        return;
+    }
+    set_hotkey(None, cx);
+    if let Some(applied) = &mut cx.global_mut::<Desktop>().applied {
+        applied.hotkey = None;
+    }
+}
+
+/// Lets the global shortcut go while a recording listens (`suspended`), so
+/// its own keys reach the recorder, and registers the one applied last again
+/// afterwards. `cx` is the app.
+///
+/// # Remarks
+///
+/// macOS only: elsewhere asking the desktop again may prompt the user.
+pub(crate) fn suspend_hotkey(suspended: bool, cx: &mut App) {
+    if !cfg!(target_os = "macos") || !cx.has_global::<Desktop>() {
+        return;
+    }
+    if suspended {
+        cx.global_mut::<Desktop>().hotkey = None;
+        return;
+    }
+    let applied = cx.global::<Desktop>().applied.as_ref();
+    if let Some(keys) = applied.and_then(|applied| applied.hotkey.clone()) {
+        set_hotkey(Some(&keys), cx);
+    }
+}
+
 /// Opens the calculator's window or brings it forward, where there is a
 /// desktop to do it.
 pub(crate) fn show_window(cx: &mut App) {
@@ -498,16 +534,6 @@ fn flush_frame(cx: &mut App) {
     let desktop = cx.global_mut::<Desktop>();
     desktop.frame_save = None;
     save_frame(desktop);
-}
-
-/// Whether Numero opens when the user logs in.
-pub(crate) fn launch_at_login() -> bool {
-    login::is_on()
-}
-
-/// Add Numero to, or remove it from, the programs that open at login.
-pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), String> {
-    login::set(enabled)
 }
 
 #[cfg(test)]
