@@ -2,11 +2,12 @@
 //! alone, or saved to a file the user picks; File → Import, which reads a
 //! text file into a new calculation; and the extensions folder.
 
+use std::fmt::Display;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use gpui::{ClipboardItem, Context, PathPromptOptions};
+use gpui::{App, ClipboardItem, Context, PathPromptOptions};
 
 use super::Calculator;
 use super::main_window::with_shown_calculator;
@@ -42,8 +43,8 @@ impl Calculator {
 
     /// Asks where to save, then writes the calculation there: as typed for
     /// a `.numi` file, with its results for anything else. The footer says
-    /// when the file couldn't be written, or was written without results
-    /// because they are paused.
+    /// when the dialog couldn't be shown or the file couldn't be written, or
+    /// was written without results because they are paused.
     pub(crate) fn save_as(&self, cx: &mut Context<'_, Self>) {
         let text = self.text(cx);
         let results = self.results.clone();
@@ -54,11 +55,11 @@ impl Calculator {
         let name = export::file_name(crate::library::title(&text).as_deref());
         let picked = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn(async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => {
-                    tracing::error!(%error, "couldn't ask where to save");
+            let path = match dialog_answer(picked.await) {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(failure) => {
+                    cx.update(|cx| report(failure, cx));
                     return;
                 }
             };
@@ -78,9 +79,7 @@ impl Calculator {
                 }
                 Err(error) => {
                     tracing::error!(%error, "couldn't save the calculation");
-                    let _ = this.update(cx, |this, cx| {
-                        this.show_notice(format!("Couldn't save the file: {error}"), cx);
-                    });
+                    cx.update(|cx| report(format!("Couldn't save the file: {error}"), cx));
                 }
             }
         })
@@ -88,8 +87,9 @@ impl Calculator {
     }
 
     /// Asks for a text file and opens it as a new calculation, opening the
-    /// calculator's window again if it was closed while the file was read.
-    /// Numi reads `.txt` and `.numi`; any UTF-8 text file is taken.
+    /// calculator's window again if it was closed while the file was read,
+    /// which it also does to say why there is none. Numi reads `.txt` and
+    /// `.numi`; any UTF-8 text file is taken.
     pub(crate) fn import_file(&mut self, cx: &mut Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -97,15 +97,14 @@ impl Calculator {
             multiple: false,
             prompt: Some("Import".into()),
         });
-        cx.spawn(async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+        cx.spawn(async move |_, cx| {
+            let path = match dialog_answer(picked.await) {
+                Ok(paths) => match paths.and_then(|paths| paths.into_iter().next()) {
                     Some(path) => path,
                     None => return,
                 },
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => {
-                    tracing::error!(%error, "couldn't ask which file to import");
+                Err(failure) => {
+                    cx.update(|cx| report(failure, cx));
                     return;
                 }
             };
@@ -119,7 +118,7 @@ impl Calculator {
                 }),
                 Err(error) => {
                     tracing::error!(%error, "couldn't import the file");
-                    let _ = this.update(cx, |this, cx| this.show_notice(error, cx));
+                    report(error, cx);
                 }
             });
         })
@@ -138,6 +137,32 @@ impl Calculator {
             return;
         }
         cx.open_with_system(&dir);
+    }
+}
+
+/// Says `failure` in the footer of the calculator, opening its window again
+/// if it was closed since the command: a hidden window on Linux has none.
+fn report(failure: String, cx: &mut App) {
+    with_shown_calculator(cx, move |calculator, _, cx| {
+        calculator.show_notice(failure, cx);
+    });
+}
+
+/// What a file dialog's `answer` means: the pick, or `None` for a cancel.
+///
+/// # Errors
+///
+/// What to say when the system couldn't show the dialog.
+pub(crate) fn dialog_answer<T, C, E: Display>(
+    answer: Result<Result<Option<T>, E>, C>,
+) -> Result<Option<T>, String> {
+    match answer {
+        Ok(Ok(picked)) => Ok(picked),
+        Err(_) => Ok(None),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "couldn't open the file dialog");
+            Err(format!("Couldn't open the file dialog: {error}"))
+        }
     }
 }
 

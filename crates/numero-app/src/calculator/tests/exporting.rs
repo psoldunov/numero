@@ -2,12 +2,12 @@
 
 use std::path::PathBuf;
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::saving::notice;
-use super::{open, type_document, with_view};
-use crate::calculator::exporting::{FILE_LIMIT, read_text_file};
-use crate::calculator::Sources;
+use super::{open, open_window, type_document, with_view};
+use crate::calculator::exporting::{FILE_LIMIT, dialog_answer, read_text_file};
+use crate::calculator::{Calculator, Sources};
 
 /// Runs "Save as…" for a calculator holding `text`, answering its dialog
 /// with `path`. Returns what the footer says afterwards.
@@ -68,6 +68,63 @@ fn a_numi_file_saved_while_results_are_paused_misses_nothing(cx: &mut TestAppCon
 
     assert_eq!(notice, "");
     assert_eq!(std::fs::read_to_string(target).unwrap(), long);
+}
+
+/// Opens another calculator, which becomes the one shown, and closes the
+/// window of `first`, dropping its calculator, as hiding and showing does on
+/// Linux. Returns the new view and its window's context.
+fn show_another(
+    first: Entity<Calculator>,
+    cx: &mut VisualTestContext,
+) -> (Entity<Calculator>, &mut VisualTestContext) {
+    let closed = cx.update(|window, _| window.window_handle());
+    drop(first);
+    let (shown, cx) = open_window(cx, Sources::default());
+    cx.update(|_, cx| closed.update(cx, |_, window, _| window.remove_window()))
+        .unwrap();
+    cx.run_until_parked();
+    (shown, cx)
+}
+
+#[gpui::test]
+fn a_failed_save_is_said_by_the_calculator_shown_since(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, window) = open(cx, Sources::default());
+    with_view(&first, window, |calculator, _, cx| calculator.save_as(cx));
+    let (shown, window) = show_another(first, window);
+
+    window.simulate_new_path_selection(|_| Some(dir.path().join("missing/trip.txt")));
+    window.run_until_parked();
+
+    let said = notice(&shown, window);
+    assert!(said.starts_with("Couldn't save the file"), "{said}");
+}
+
+#[gpui::test]
+fn a_failed_import_is_said_by_the_calculator_shown_since(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("picture.png");
+    std::fs::write(&file, [0xff]).unwrap();
+    let (first, window) = open(cx, Sources::default());
+    with_view(&first, window, |calculator, _, cx| calculator.import_file(cx));
+    let (shown, window) = show_another(first, window);
+
+    window.simulate_path_prompt_response(|_| Some(vec![file]));
+    window.run_until_parked();
+
+    assert_eq!(notice(&shown, window), "picture.png isn't a text file");
+}
+
+#[test]
+fn a_dialog_that_cant_be_shown_is_told_from_a_cancel() {
+    let failed: Result<Result<Option<()>, &str>, ()> = Ok(Err("no portal"));
+    assert_eq!(
+        dialog_answer(failed),
+        Err("Couldn't open the file dialog: no portal".to_owned())
+    );
+    assert_eq!(dialog_answer::<(), (), &str>(Ok(Ok(None))), Ok(None));
+    assert_eq!(dialog_answer::<(), (), &str>(Err(())), Ok(None));
+    assert_eq!(dialog_answer::<_, (), &str>(Ok(Ok(Some(1)))), Ok(Some(1)));
 }
 
 #[test]

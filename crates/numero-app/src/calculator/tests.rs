@@ -43,6 +43,15 @@ pub(super) fn open(
     sources: Sources,
 ) -> (Entity<Calculator>, &mut VisualTestContext) {
     cx.update(gpui_component::init);
+    open_window(cx, sources)
+}
+
+/// Does what [`open`] does in a test that has opened a calculator already,
+/// with its components set up.
+pub(super) fn open_window(
+    cx: &mut TestAppContext,
+    sources: Sources,
+) -> (Entity<Calculator>, &mut VisualTestContext) {
     let opened = cx.add_window_view(|window, cx| Calculator::new(sources, window, cx));
     let (_, window) = &opened;
     window.run_until_parked();
