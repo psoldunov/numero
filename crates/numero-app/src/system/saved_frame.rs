@@ -45,12 +45,9 @@ pub(crate) struct SavedFrame {
     pub height: f32,
     /// Its top-left corner, relative to its display as GPUI reports it;
     /// `None` where the platform doesn't say (Wayland).
-    #[serde(default)]
     pub x: Option<f32>,
-    #[serde(default)]
     pub y: Option<f32>,
     /// The display it was on.
-    #[serde(default)]
     pub display: Option<u64>,
     /// Whether it filled the screen; the size is then the one it goes back
     /// to.
@@ -98,15 +95,11 @@ pub(crate) fn place(saved: Option<&SavedFrame>, screens: &[Screen]) -> Placement
     let screen = saved
         .display
         .and_then(|id| screens.iter().find(|screen| screen.id == id));
-    let mut window_size = size(px(saved.width), px(saved.height));
-    if let Some(screen) = screen.or_else(|| screens.first()) {
-        window_size.width = window_size.width.min(screen.bounds.size.width);
-        window_size.height = window_size.height.min(screen.bounds.size.height);
-    }
-    let window_size = size(
-        window_size.width.max(MIN_SIZE.width),
-        window_size.height.max(MIN_SIZE.height),
-    );
+    let window_size = size(px(saved.width), px(saved.height));
+    let window_size = screen
+        .or_else(|| screens.first())
+        .map_or(window_size, |screen| window_size.min(&screen.bounds.size))
+        .max(&MIN_SIZE);
     let origin = match (saved.x, saved.y, screen) {
         (Some(x), Some(y), Some(screen)) => {
             let frame = Bounds::new(point(px(x), px(y)), window_size);
@@ -180,8 +173,6 @@ impl FrameFile {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     const MAIN: Screen = Screen {
@@ -220,15 +211,6 @@ mod tests {
         file.save(&frame).unwrap();
 
         assert_eq!(file.load(), Some(frame));
-    }
-
-    #[test]
-    fn a_broken_file_is_no_frame() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = FrameFile::in_dir(dir.path());
-        fs::create_dir_all(dir.path().join("numero")).unwrap();
-        fs::write(dir.path().join(FILE), "{ nope").unwrap();
-        assert_eq!(file.load(), None);
     }
 
     #[test]

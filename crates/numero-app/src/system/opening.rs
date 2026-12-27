@@ -152,21 +152,19 @@ pub(crate) fn path_from_file_url(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(path)))
 }
 
-/// What the platform handed over, a URL or a path, as an opening. Logs and
-/// drops what it can't open.
+/// The URL the platform or the command line handed over, `url`, as an
+/// opening. Returns `None`, and logs why, for one that is neither a file nor a
+/// `numero://` link.
 pub(crate) fn from_platform(url: &str) -> Option<Opening> {
-    let opening = if let Some(path) = path_from_file_url(url) {
-        Some(Opening::File(path))
-    } else {
-        parse_link(url).map(Opening::Link).ok()
-    };
-    if opening.is_none() {
-        tracing::warn!(
-            url,
-            "asked to open something that isn't a file or a numero:// link"
-        );
+    if let Some(path) = path_from_file_url(url) {
+        return Some(Opening::File(path));
     }
-    opening
+    parse_link(url)
+        .inspect_err(|error| {
+            tracing::warn!(url, %error, "asked to open something that isn't a file or a numero:// link");
+        })
+        .ok()
+        .map(Opening::Link)
 }
 
 /// What the command line asks to open: links, file URLs and paths, the
@@ -179,25 +177,12 @@ pub(crate) fn from_args(args: impl IntoIterator<Item = OsString>, cwd: &Path) ->
                 return None;
             }
             if let Some(text) = arg.to_str()
-                && text.contains("://")
+                && (text.contains("://")
+                    || text
+                        .get(..SCHEME.len() + 1)
+                        .is_some_and(|start| start.eq_ignore_ascii_case("numero:")))
             {
-                return match parse_link(text) {
-                    Ok(link) => Some(Opening::Link(link)),
-                    Err(_) => path_from_file_url(text).map(Opening::File).or_else(|| {
-                        tracing::warn!(text, "can't open this link");
-                        None
-                    }),
-                };
-            }
-            if let Some(text) = arg.to_str()
-                && text
-                    .get(..SCHEME.len() + 1)
-                    .is_some_and(|start| start.eq_ignore_ascii_case("numero:"))
-            {
-                return parse_link(text)
-                    .inspect_err(|error| tracing::warn!(%error, "can't open this link"))
-                    .ok()
-                    .map(Opening::Link);
+                return from_platform(text);
             }
             Some(Opening::File(cwd.join(OsStr::new(&arg))))
         })

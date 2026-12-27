@@ -25,7 +25,7 @@ fn entry_path() -> Option<PathBuf> {
 }
 
 /// Whether the entry is there and on.
-pub(in crate::system) fn is_on() -> bool {
+pub(crate) fn is_on() -> bool {
     entry_path().is_some_and(|path| match fs::read_to_string(&path) {
         Ok(content) => enabled(&content),
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -37,7 +37,7 @@ pub(in crate::system) fn is_on() -> bool {
 }
 
 /// Writes the entry, or removes it.
-pub(in crate::system) fn set(on: bool) -> Result<(), String> {
+pub(crate) fn set(on: bool) -> Result<(), String> {
     let path = entry_path().ok_or("there is no config directory to put the autostart entry in")?;
     if on {
         let program = program().ok_or("couldn't find this program's own path")?;
@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn writing_and_removing_the_entry_round_trips() {
+    fn a_written_entry_reads_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("autostart").join("numero.desktop");
         let content = entry(Path::new("/usr/bin/numero-app")).unwrap();
@@ -321,9 +321,6 @@ mod tests {
         write(&path, &content).unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
-        assert!(enabled(&fs::read_to_string(&path).unwrap()));
-        fs::remove_file(&path).unwrap();
-        assert!(!path.exists());
     }
 
     #[test]

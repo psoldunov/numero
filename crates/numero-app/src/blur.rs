@@ -18,51 +18,13 @@ pub(crate) use linux::{Blur, available, connect, refresh};
 #[cfg(target_os = "macos")]
 pub(crate) use window_server::{Blur, available, connect, refresh};
 
-/// Neither Linux nor macOS: no blur, and an opaque window.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) use none::{Blur, available, connect, refresh};
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-mod none {
-    use gpui::{App, Bounds, Corners, Pixels, Window};
-
-    /// Does nothing with the window or app: there is no blur to join.
-    pub(crate) const fn connect(_: &Window, _: &mut App) {}
-
-    /// Always `false`, whatever the app: nothing blurs here.
-    pub(crate) const fn available(_: &App) -> bool {
-        false
-    }
-
-    /// Always `false`: [`available`] never changes here, whatever the app.
-    pub(crate) const fn refresh(_: &mut App) -> bool {
-        false
-    }
-
-    #[derive(Debug)]
-    pub(crate) struct Blur;
-
-    impl Blur {
-        /// Always `None`: no window, in any app, can have a blur here.
-        pub(crate) const fn attach(_: &Window, _: &mut App) -> Option<Self> {
-            None
-        }
-
-        /// Does nothing with the bounds, corners or app: [`Blur::attach`] never
-        /// makes a blur to set.
-        pub(crate) const fn set(&mut self, _: Bounds<Pixels>, _: Corners<Pixels>, _: &App) {}
-    }
-}
-
 /// The blur's API where the window server blurs behind a whole window.
 #[cfg(target_os = "macos")]
 mod window_server {
-    use std::ptr::NonNull;
-
     use gpui::{App, Bounds, Corners, Global, Pixels, Window};
-    use objc2::rc::Retained;
-    use objc2_app_kit::{NSView, NSWindow, NSWorkspace};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use objc2_app_kit::NSWorkspace;
+
+    use crate::system::native_window;
 
     /// How far the window server spreads what is behind the window, in
     /// points: enough that text behind it can't be read through it.
@@ -119,26 +81,6 @@ mod window_server {
             reason = "the same call as Linux's, whose blur keeps a region"
         )]
         pub(crate) const fn set(&mut self, _: Bounds<Pixels>, _: Corners<Pixels>, _: &App) {}
-    }
-
-    /// The `NSWindow` behind `window`. `None` when it isn't an AppKit one.
-    fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
-        let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return None;
-        };
-        view(handle.ns_view).window()
-    }
-
-    /// The `NSView` GPUI draws the window into.
-    #[expect(
-        unsafe_code,
-        reason = "raw-window-handle hands the NSView over as a raw pointer"
-    )]
-    fn view<'a>(pointer: NonNull<std::ffi::c_void>) -> &'a NSView {
-        // SAFETY: an AppKit window handle's `ns_view` points to the live
-        // NSView of the window it came from, which outlives this call.
-        unsafe { pointer.cast::<NSView>().as_ref() }
     }
 
     /// Sets the blur behind the window numbered `window`, and answers the

@@ -44,11 +44,7 @@ pub(crate) fn separators() -> Separators {
     })
 }
 
-/// Returns the user's language tag, such as `de-DE` or `pt_BR.UTF-8`, if
-/// the system names one.
-pub(crate) fn language() -> Option<String> {
-    platform::language()
-}
+pub(crate) use platform::language;
 
 /// Returns the separators the settings keep that stand for the system's own
 /// `decimal` and `grouping` strings: a grouping the engine reads is passed
@@ -96,7 +92,7 @@ mod platform {
     use super::Separators;
 
     /// Returns the first of the user's preferred languages.
-    pub(super) fn language() -> Option<String> {
+    pub(crate) fn language() -> Option<String> {
         NSLocale::preferredLanguages()
             .firstObject()
             .map(|tag| tag.to_string())
@@ -131,7 +127,7 @@ mod platform {
     use super::Separators;
 
     /// Returns the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set.
-    pub(super) fn language() -> Option<String> {
+    pub(crate) fn language() -> Option<String> {
         super::first_set(&["LC_ALL", "LC_MESSAGES", "LANG"], |name| {
             std::env::var(name).ok()
         })

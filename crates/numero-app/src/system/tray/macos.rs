@@ -35,14 +35,6 @@ pub(in crate::system) struct Tray {
     _item: Option<TrayIcon>,
 }
 
-impl std::fmt::Debug for Tray {
-    /// Writes only the type's name: the item has nothing to show. Takes the
-    /// formatter and returns what writing to it gave.
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Tray")
-    }
-}
-
 impl Tray {
     /// Puts the item in the menu bar with [`MENU`] and reports to `events`
     /// whether it shows and what the user does with it. Returns the item,
