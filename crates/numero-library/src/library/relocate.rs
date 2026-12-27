@@ -27,6 +27,7 @@ impl Library {
         if state::key(target) == self.key {
             return Ok(self);
         }
+        files::calculations(&self.folder)?;
         self.rescan();
         let mut destination = Library::open(target, &self.state_dir);
         let (moved, failure) = self.move_files(target, &destination);

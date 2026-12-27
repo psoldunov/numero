@@ -107,3 +107,22 @@ fn move_into_stops_at_an_error_and_keeps_the_rest() {
     assert!(listing(&target).is_empty());
     assert_eq!(ids(&setup.open()), ["Food.txt", "Rent.txt"]);
 }
+
+#[test]
+fn moving_from_an_unavailable_folder_fails() {
+    let setup = Setup::new();
+    let mut library = setup.open();
+    library.create("Rent").unwrap();
+    let target = setup.folder().with_file_name("Target");
+    let offline = setup.folder().with_file_name("Offline");
+    fs::rename(setup.folder(), &offline).unwrap();
+    assert_eq!(
+        library.move_into(&target).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(listing(&target).is_empty());
+    assert_eq!(
+        fs::read_to_string(offline.join("Rent.txt")).unwrap(),
+        "Rent"
+    );
+}
