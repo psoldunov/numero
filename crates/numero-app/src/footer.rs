@@ -12,7 +12,6 @@ use gpui::{
 use gpui_component::h_flex;
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 
-use crate::assets::Glyph;
 use crate::calculator::Calculator;
 use crate::menus::samples::SAMPLES;
 use crate::menus::{
@@ -20,6 +19,7 @@ use crate::menus::{
     OpenSample,
 };
 use crate::widgets::corner_button;
+use gpui::assets::IconName as Glyph;
 
 const HEIGHT: f32 = 34.;
 

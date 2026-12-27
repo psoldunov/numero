@@ -2,7 +2,7 @@
 //! dispatch is over: a menu item or a tray click runs while GPUI holds the
 //! window it came through (concierge's `docs/gpui.md`, "Menus").
 
-use gpui::{Action, App, Window};
+use gpui::{Action, App, Context, Window};
 
 use super::samples::{SAMPLES, SYNTAX_GUIDE};
 use super::{
@@ -10,6 +10,7 @@ use super::{
     ImportFile, Minimize, NewCalculation, OpenDocs, OpenExtensionsFolder, OpenPreferences,
     OpenSample, ShowAll, ShowList, SurroundWithParentheses, ZoomWindow,
 };
+use crate::calculator::Calculator;
 use crate::calculator::main_window::{self, with_calculator, with_shown_calculator};
 use crate::settings_panel;
 
@@ -74,11 +75,7 @@ pub(super) fn register(cx: &mut App) {
 /// is dispatched.
 fn on_calculator<A: Action>(
     cx: &mut App,
-    act: fn(
-        &mut crate::calculator::Calculator,
-        &mut Window,
-        &mut gpui::Context<'_, crate::calculator::Calculator>,
-    ),
+    act: fn(&mut Calculator, &mut Window, &mut Context<'_, Calculator>),
 ) {
     cx.on_action(move |_: &A, cx| with_calculator(cx, act));
 }
@@ -88,11 +85,7 @@ fn on_calculator<A: Action>(
 /// that open or create a calculation.
 fn on_shown_calculator<A: Action>(
     cx: &mut App,
-    act: fn(
-        &mut crate::calculator::Calculator,
-        &mut Window,
-        &mut gpui::Context<'_, crate::calculator::Calculator>,
-    ),
+    act: fn(&mut Calculator, &mut Window, &mut Context<'_, Calculator>),
 ) {
     cx.on_action(move |_: &A, cx| with_shown_calculator(cx, act));
 }
