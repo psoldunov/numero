@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use gpui::{TestAppContext, VisualTestContext};
 
+use super::saving::notice;
 use super::{open, type_document, with_view};
 use crate::calculator::exporting::{FILE_LIMIT, read_text_file};
 use crate::calculator::Sources;
@@ -16,13 +17,7 @@ fn save_as(text: &str, path: PathBuf, cx: &mut TestAppContext) -> String {
     with_view(&view, cx, |calculator, _, cx| calculator.save_as(cx));
     cx.simulate_new_path_selection(|_| Some(path));
     cx.run_until_parked();
-    view.read_with(cx, |calculator, _| {
-        calculator
-            .notice
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_default()
-    })
+    notice(&view, cx)
 }
 
 #[gpui::test]
