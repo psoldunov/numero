@@ -98,10 +98,26 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<ScriptFile>, errors: &mut Vec<S
             return;
         }
     };
-    for entry in entries.flatten() {
+    walk_entries(root, dir, entries, found, errors);
+}
+
+/// Discovers scripts from directory `entries`, relative to `root`, collecting paths and errors.
+fn walk_entries(root: &Path, dir: &Path, entries: impl IntoIterator<Item = io::Result<std::fs::DirEntry>>, found: &mut Vec<ScriptFile>, errors: &mut Vec<String>) {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                errors.push(format!("Error reading {}: {error}", dir.display()));
+                continue;
+            }
+        };
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) => {
+                errors.push(format!("Error reading {}: {error}", path.display()));
+                continue;
+            }
         };
         if kind.is_dir() {
             walk(root, &path, found, errors);
@@ -127,4 +143,23 @@ fn relative_name(root: &Path, path: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_entry_errors_do_not_hide_readable_scripts() {
+        let dir = tempfile::tempdir().expect("directory");
+        std::fs::write(dir.path().join("readable.js"), "").expect("script");
+        let entries = [Err(io::Error::other("entry unavailable")), std::fs::read_dir(dir.path()).expect("entries").next().expect("entry")];
+        let mut found = Vec::new();
+        let mut errors = Vec::new();
+        walk_entries(dir.path(), dir.path(), entries, &mut found, &mut errors);
+        assert_eq!(found.len(), 1);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains(&dir.path().display().to_string()));
+        assert!(errors[0].contains("entry unavailable"));
+    }
 }
