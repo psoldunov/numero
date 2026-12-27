@@ -698,3 +698,34 @@ fn throwing_call_jobs_preserve_the_normal_return_value() {
     )]);
     assert_eq!(result(&engine, "valuebeforejob(1)").as_deref(), Some("19"));
 }
+
+#[test]
+fn synchronous_startup_timeout_keeps_later_promise_jobs_enabled() {
+    let (engine, log, _) = loaded(&[
+        ("a.js", "while (true) {}"),
+        (
+            "b.js",
+            "Promise.resolve().then(() => numi.setVariable('after', 7));",
+        ),
+    ]);
+    assert_eq!(log.errors().count(), 1, "{log:?}");
+    assert_eq!(result(&engine, "after").as_deref(), Some("7"));
+}
+
+#[test]
+fn synchronous_call_timeout_keeps_later_promise_jobs_enabled() {
+    let (engine, log, _) = loaded(&[
+        (
+            "a.js",
+            "numi.addFunction({id:'overrun'}, () => { while (true) {} });",
+        ),
+        (
+            "b.js",
+            "let count = 0; numi.addFunction({id:'laterjobs'}, () => { Promise.resolve().then(() => count++); return count; });",
+        ),
+    ]);
+    assert_eq!(log.errors().count(), 0, "{log:?}");
+    assert_eq!(result(&engine, "overrun(1)"), None);
+    assert_eq!(result(&engine, "laterjobs(1)").as_deref(), Some("0"));
+    assert_eq!(result(&engine, "laterjobs(1)").as_deref(), Some("1"));
+}

@@ -131,8 +131,25 @@ fn a_new_name_never_replaces_a_file_the_list_missed() {
 fn new_names_keep_combining_marks() {
     let setup = Setup::new();
     let mut library = setup.open();
-    for title in ["Cafe\u{301}", "ค่าน้ำ", "हिन्दी"] {
+    for title in ["Cafe\u{301}", "a\u{301}\u{308}", "ค่าน้ำ", "हिन्दी"] {
         let created = library.create(title).unwrap();
         assert_eq!(created.as_str(), format!("{title}.txt"));
+    }
+}
+
+#[test]
+fn new_names_drop_marks_after_discarded_characters() {
+    for (title, expected) in [
+        ("🛍️ Groceries", "Groceries.txt"),
+        ("# ✈️ Trip", "Trip.txt"),
+        ("❤️", "Untitled.txt"),
+        ("1️⃣ Rent", "1️⃣ Rent.txt"),
+        ("\u{301} Alone", "Alone.txt"),
+        ("🛍 \u{fe0f} Groceries", "Groceries.txt"),
+        (".\u{301}", "Untitled.txt"),
+    ] {
+        let setup = Setup::new();
+        let mut library = setup.open();
+        assert_eq!(library.create(title).unwrap().as_str(), expected);
     }
 }

@@ -25,14 +25,14 @@ pub(super) fn drain_jobs<T>(
     let thrown = result.is_err().then(|| ctx.catch());
     let mut first_error = None;
     while !execution.jobs_disabled.get() {
-        if execution.end.get().is_some_and(|end| Instant::now() >= end) {
-            execution.jobs_disabled.set(true);
-            break;
-        }
         match ctx.drain_jobs() {
             Ok(()) => break,
             Err(error) => {
                 first_error.get_or_insert_with(|| error.into_value(ctx));
+                if execution.end.get().is_some_and(|end| Instant::now() >= end) {
+                    execution.jobs_disabled.set(true);
+                    break;
+                }
             }
         }
     }

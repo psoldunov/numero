@@ -20,27 +20,29 @@ const MAX_ATTEMPTS: u32 = 10_000;
 /// The name, without `.txt`, a new calculation holding `text` gets: its
 /// first line, less a Markdown heading's `#`s and anything a file name on
 /// some system can't hold, or `Untitled`. Leading dots hide files and
-/// Windows drops trailing dots, so both are trimmed.
+/// Windows drops trailing dots, so both are trimmed. Marks survive only after
+/// retained characters; leading marks are trimmed with leading dots and spaces.
 pub(crate) fn stem_for(text: &str) -> String {
     let line = title(text).unwrap_or_default();
     let line = line.trim_start_matches(|c: char| c == '#' || c.is_whitespace());
     let kept: String = line
         .chars()
-        .filter_map(|c| {
-            if c.is_whitespace() {
-                Some(' ')
-            } else if c.is_alphanumeric()
-                || c.general_category_group() == GeneralCategoryGroup::Mark
-                || KEPT_PUNCTUATION.contains(c)
-            {
-                Some(c)
+        .scan(false, |previous_kept, c| {
+            let keep = if c.general_category_group() == GeneralCategoryGroup::Mark {
+                *previous_kept
             } else {
-                None
-            }
+                c.is_alphanumeric() || c.is_whitespace() || KEPT_PUNCTUATION.contains(c)
+            };
+            *previous_kept = keep;
+            Some(keep.then_some(if c.is_whitespace() { ' ' } else { c }))
         })
+        .flatten()
         .collect();
     let collapsed = kept.split_whitespace().collect::<Vec<_>>().join(" ");
     let capped: String = collapsed.chars().take(MAX_STEM_CHARS).collect();
+    let capped = capped.trim_start_matches(|c: char| {
+        c == '.' || c.is_whitespace() || c.general_category_group() == GeneralCategoryGroup::Mark
+    });
     let tidy = capped.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if tidy.is_empty() {
         UNTITLED.to_owned()
