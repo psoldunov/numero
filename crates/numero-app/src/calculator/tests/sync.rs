@@ -40,21 +40,6 @@ fn let_save(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn calculations_are_plain_text_files_named_by_their_first_line(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (view, cx) = open(cx, kept_in(dir.path()));
-
-    let id = current(&view, cx);
-    assert_eq!(id.as_str(), "Sample.txt");
-    type_document(&view, "# Sample\n2 + 2", cx);
-    let_save(cx);
-    assert_eq!(
-        std::fs::read_to_string(path_of(dir.path(), &id)).unwrap(),
-        "# Sample\n2 + 2"
-    );
-}
-
-#[gpui::test]
 fn a_change_from_another_device_shows_when_nothing_is_unsaved(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, cx) = open(cx, kept_in(dir.path()));

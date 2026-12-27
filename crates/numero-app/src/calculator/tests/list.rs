@@ -4,7 +4,7 @@
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 
-use super::{draw, kept_in, library_in};
+use super::{draw, kept_in, library_in, with_view};
 use crate::calculator::{Calculator, Sources};
 
 /// A calculator in a `Root` window, with the menus' shortcuts bound.
@@ -53,12 +53,9 @@ fn only_the_rows_in_view_are_built(cx: &mut TestAppContext) {
     }
     let (view, cx) = open_in_root(cx, kept_in(dir.path()));
 
-    cx.update(|window, cx| {
-        view.update(cx, |calculator, cx| {
-            calculator.set_list_open(true, window, cx);
-        });
+    with_view(&view, cx, |calculator, window, cx| {
+        calculator.set_list_open(true, window, cx);
     });
-    cx.run_until_parked();
     draw(cx);
     draw(cx);
 

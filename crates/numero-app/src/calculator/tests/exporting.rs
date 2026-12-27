@@ -106,7 +106,9 @@ fn a_failed_import_is_said_by_the_calculator_shown_since(cx: &mut TestAppContext
     let file = dir.path().join("picture.png");
     std::fs::write(&file, [0xff]).unwrap();
     let (first, window) = open(cx, Sources::default());
-    with_view(&first, window, |calculator, _, cx| calculator.import_file(cx));
+    with_view(&first, window, |calculator, _, cx| {
+        calculator.import_file(cx)
+    });
     let (shown, window) = show_another(first, window);
 
     window.simulate_path_prompt_response(|_| Some(vec![file]));

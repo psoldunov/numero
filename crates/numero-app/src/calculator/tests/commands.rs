@@ -2,17 +2,12 @@
 
 use gpui::{Entity, TestAppContext, VisualTestContext, px};
 
-use super::{draw, kept_in, library_in, open, text, type_document, with_view};
+use super::{clipboard, draw, kept_in, library_in, open, text, type_document, with_view};
 use crate::calculator::exporting::{FILE_LIMIT, read_text_file};
 use crate::calculator::{Calculator, LIVE_BYTES, Sources};
 use crate::menus::samples::SAMPLES;
 use crate::menus::{CopyAll, DeleteAll, NewCalculation, OpenSample, SurroundWithParentheses};
 use crate::settings::SettingsFile;
-
-/// Returns the clipboard's text, read through `cx`, if it holds any.
-fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
-    cx.read_from_clipboard().and_then(|item| item.text())
-}
 
 /// Puts the caret at the start of `line`.
 fn caret_to_line(view: &Entity<Calculator>, line: u32, cx: &mut VisualTestContext) {
