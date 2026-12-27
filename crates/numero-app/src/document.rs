@@ -1,5 +1,5 @@
-//! What the window shows for a document, as plain data: where each line
-//! starts, which ranges to colour, and which lines have a result.
+//! What the window shows for a document, as plain data: which ranges to
+//! colour, and which lines have a result.
 //!
 //! The engine answers per line, with spans relative to the line. The editor
 //! wants byte ranges into the whole text, and the results column wants one
@@ -8,14 +8,6 @@
 use std::ops::Range;
 
 use numero_engine::{LineKind, LineResult, TokenClass};
-
-/// The byte offset at which each `\n`-separated line of `text` starts. As
-/// many entries as the engine returns results: an empty text has one line.
-pub(crate) fn line_starts(text: &str) -> Vec<usize> {
-    std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
-        .collect()
-}
 
 /// The spans of every line, moved to byte ranges into the whole `text`.
 ///
@@ -30,28 +22,22 @@ pub(crate) fn highlight_ranges(
     if results.is_empty() {
         return Vec::new();
     }
-    let starts = line_starts(text);
-    starts
-        .iter()
+    text.split('\n')
+        .scan(0, |next, line| {
+            let start = *next;
+            *next += line.len() + 1;
+            Some((start, line))
+        })
         .zip(results)
-        .flat_map(|(&start, result)| {
-            let line = line_at(text, start);
+        .flat_map(|((start, line), result)| {
             result.spans.iter().filter_map(move |span| {
                 let range = &span.range;
-                let valid = range.start < range.end
-                    && range.end <= line.len()
-                    && line.is_char_boundary(range.start)
-                    && line.is_char_boundary(range.end);
-                valid.then(|| (start + range.start..start + range.end, span.class))
+                line.get(range.clone())
+                    .is_some_and(|token| !token.is_empty())
+                    .then(|| (start + range.start..start + range.end, span.class))
             })
         })
         .collect()
-}
-
-/// The line of `text` that starts at byte `start`, without its `\n`.
-fn line_at(text: &str, start: usize) -> &str {
-    let rest = text.get(start..).unwrap_or_default();
-    rest.split('\n').next().unwrap_or_default()
 }
 
 /// A line's entry in the results column.
@@ -82,7 +68,7 @@ pub(crate) fn result_rows(results: &[LineResult]) -> Vec<ResultRow> {
 
 #[cfg(test)]
 mod tests {
-    use numero_engine::{Config, Engine, Span};
+    use numero_engine::Span;
 
     use super::*;
 
@@ -107,26 +93,6 @@ mod tests {
     /// Returns a span of `class` over the bytes `range` of a line.
     fn span(range: Range<usize>, class: TokenClass) -> Span {
         Span { range, class }
-    }
-
-    #[test]
-    fn every_line_has_a_start_including_a_trailing_empty_one() {
-        assert_eq!(line_starts(""), [0]);
-        assert_eq!(line_starts("1"), [0]);
-        assert_eq!(line_starts("1\n22\n"), [0, 2, 5]);
-        assert_eq!(line_starts("\n\n"), [0, 1, 2]);
-    }
-
-    #[test]
-    fn as_many_line_starts_as_the_engine_has_results() {
-        let engine = Engine::new(Config::default());
-        for text in ["", "1", "# a\n2\n\nx", "1\n", "\n\n3"] {
-            assert_eq!(
-                line_starts(text).len(),
-                engine.evaluate(text).len(),
-                "{text:?}"
-            );
-        }
     }
 
     #[test]
@@ -160,9 +126,6 @@ mod tests {
                 (11..12, TokenClass::Number),
             ]
         );
-        for (range, _) in &ranges {
-            assert!(text.get(range.clone()).is_some());
-        }
     }
 
     /// The first span falls inside the three bytes of `€`; the third runs

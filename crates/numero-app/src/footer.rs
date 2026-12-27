@@ -4,6 +4,7 @@
 //! the Export menu. On Linux, which has no menu bar, that menu also lists
 //! the Help menu's commands.
 
+use gpui::assets::IconName as Glyph;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -19,7 +20,6 @@ use crate::menus::{
     OpenSample,
 };
 use crate::widgets::corner_button;
-use gpui::assets::IconName as Glyph;
 
 const HEIGHT: f32 = 34.;
 

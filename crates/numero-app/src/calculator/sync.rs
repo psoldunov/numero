@@ -43,11 +43,7 @@ impl Calculator {
         if cfg!(test) {
             return;
         }
-        let Some(folder) = self
-            .library
-            .as_ref()
-            .map(|library| library.folder().to_owned())
-        else {
+        let Some(folder) = self.calculations_folder() else {
             return;
         };
         let (sender, receiver) = async_channel::bounded::<()>(1);

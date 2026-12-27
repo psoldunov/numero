@@ -70,13 +70,13 @@ fn copy_result_copies_the_caret_lines_result(cx: &mut TestAppContext) {
 fn surround_wraps_the_caret_lines_expression(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, Sources::default());
     with_menus(cx);
-    type_document(&view, "x = 4 + 5\nx * 2", cx);
-    caret_to_line(&view, 0, cx);
+    type_document(&view, "// 🧾\nx = 4 + 5\nx * 2", cx);
+    caret_to_line(&view, 1, cx);
 
     cx.dispatch_action(SurroundWithParentheses);
     cx.run_until_parked();
 
-    assert_eq!(text(&view, cx), "x = (4 + 5)\nx * 2");
+    assert_eq!(text(&view, cx), "// 🧾\nx = (4 + 5)\nx * 2");
 }
 
 #[gpui::test]

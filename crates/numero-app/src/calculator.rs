@@ -338,9 +338,7 @@ impl Calculator {
             numero_extensions::reset_evaluation_budget();
             let evaluation = self.engine.evaluate_document(&text, &EvalContext::system());
             self.results = evaluation.lines;
-            self.grand_total = evaluation
-                .grand_total
-                .filter(|total| !total.trim().is_empty());
+            self.grand_total = evaluation.grand_total;
         } else {
             self.results = Vec::new();
             self.grand_total = None;
