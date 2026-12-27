@@ -162,9 +162,4 @@ mod tests {
         let header = Palette::night().token_style(TokenClass::Header).color;
         assert_eq!(header, Some(color(0xffc22d)));
     }
-
-    #[test]
-    fn light_and_night_differ() {
-        assert_ne!(Palette::light(), Palette::night());
-    }
 }

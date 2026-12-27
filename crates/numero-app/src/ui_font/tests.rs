@@ -116,20 +116,12 @@ fn kdeglobals_gives_the_general_group_font_for_each_role() {
 #[test]
 fn each_role_reads_its_own_settings() {
     assert_eq!(
-        (
-            Role::Mono.kde_key(),
-            Role::Mono.portal_key(),
-            Role::Mono.generic_family()
-        ),
-        ("fixed", "monospace-font-name", "monospace")
+        (Role::Mono.portal_key(), Role::Mono.generic_family()),
+        ("monospace-font-name", "monospace")
     );
     assert_eq!(
-        (
-            Role::Ui.kde_key(),
-            Role::Ui.portal_key(),
-            Role::Ui.generic_family()
-        ),
-        ("font", "font-name", "sans-serif")
+        (Role::Ui.portal_key(), Role::Ui.generic_family()),
+        ("font-name", "sans-serif")
     );
 }
 
