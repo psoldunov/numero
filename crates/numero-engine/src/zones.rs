@@ -118,20 +118,12 @@ pub fn add_zone_phrases(trie: &mut Trie) {
         if !CITY_REGIONS.iter().any(|region| name.starts_with(region)) {
             continue;
         }
-        let Some(city) = name.rsplit('/').next() else {
-            continue;
-        };
+        let city = name.rsplit('/').next().unwrap_or(name);
         if city.chars().all(|c| c.is_uppercase() || c == '_') || NOT_CITIES.contains(&city) {
             continue;
         }
         trie.insert(&city.replace('_', " "), false, Meaning::Zone(tz));
     }
-}
-
-/// Whether chrono-tz knows an IANA zone name.
-#[cfg(test)]
-fn is_known(name: &str) -> bool {
-    name.parse::<Tz>().is_ok()
 }
 
 #[cfg(test)]
@@ -142,7 +134,7 @@ mod tests {
     #[test]
     fn every_abbreviation_resolves() {
         for (abbreviation, name) in ABBREVIATIONS {
-            assert!(is_known(name), "{abbreviation} → {name}");
+            assert!(name.parse::<Tz>().is_ok(), "{abbreviation} → {name}");
         }
     }
 
@@ -155,7 +147,7 @@ mod tests {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
         {
             let (city, zone) = line.split_once('\t').expect("tab-separated");
-            assert!(is_known(zone.trim()), "{city} → {zone}");
+            assert!(zone.trim().parse::<Tz>().is_ok(), "{city} → {zone}");
         }
     }
 }

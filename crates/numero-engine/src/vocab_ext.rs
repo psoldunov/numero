@@ -16,24 +16,14 @@ impl Vocab {
         } else {
             def.id.clone()
         };
-        let prefixed = match unit.prefix() {
+        let prefixed = match unit.prefix {
             Some(prefix) => {
                 let english = english();
-                let symbol = english
-                    .prefix_symbols
-                    .get(usize::from(unit.prefix.unwrap_or(0)))
-                    .cloned()
-                    .unwrap_or_default();
-                let unit_symbol = english
-                    .unit_symbols
-                    .get(usize::from(unit.def))
-                    .cloned()
-                    .unwrap_or_default();
-                if symbol.is_empty() {
-                    format!("{}{base}", prefix.id)
-                } else {
-                    format!("{symbol}{unit_symbol}")
-                }
+                format!(
+                    "{}{}",
+                    english.prefix_symbols[usize::from(prefix)],
+                    english.unit_symbols[usize::from(unit.def)]
+                )
             }
             None => base,
         };
@@ -83,8 +73,7 @@ impl Vocab {
                 .filter(|(_, p)| Self::prefix_allowed(def, p))
                 .find_map(|(p, prefix)| {
                     let symbol = &english.prefix_symbols[p];
-                    let by_symbol = !symbol.is_empty()
-                        && id.strip_prefix(symbol.as_str()) == Some(format.as_str());
+                    let by_symbol = id.strip_prefix(symbol.as_str()) == Some(format.as_str());
                     let by_name = id.strip_prefix(prefix.id) == Some(def.id.as_str());
                     (by_symbol || by_name).then(|| UnitRef {
                         prefix: u8::try_from(p).ok(),
