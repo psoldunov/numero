@@ -11,26 +11,73 @@ fn font(family: &str, size_px: Option<f32>) -> Option<DesktopFont> {
 
 #[test]
 fn a_pango_description_gives_its_family_and_size() {
-    assert_eq!(parse_pango("Cantarell 12"), font("Cantarell", Some(16.)));
     assert_eq!(
-        parse_pango("SF Pro Display  10"),
+        parse_pango("Cantarell 12", &[]),
+        font("Cantarell", Some(16.))
+    );
+    assert_eq!(
+        parse_pango("SF Pro Display  10", &[]),
         font("SF Pro Display", Some(10. * PX_PER_PT))
     );
     assert_eq!(
-        parse_pango("Noto Sans Bold Italic 9"),
+        parse_pango("Noto Sans Bold Italic 9", &[]),
         font("Noto Sans", Some(12.))
     );
     assert_eq!(
-        parse_pango("Inter, Noto Sans 14px"),
+        parse_pango("Inter, Noto Sans 14px", &[]),
         font("Inter", Some(14.))
     );
-    assert_eq!(parse_pango("Adwaita Sans"), font("Adwaita Sans", None));
+    assert_eq!(parse_pango("Adwaita Sans", &[]), font("Adwaita Sans", None));
     assert_eq!(
-        parse_pango("JetBrainsMonoNL Nerd Font  10"),
+        parse_pango("JetBrainsMonoNL Nerd Font  10", &[]),
         font("JetBrainsMonoNL Nerd Font", Some(10. * PX_PER_PT))
     );
-    assert_eq!(parse_pango("  12 "), None);
-    assert_eq!(parse_pango(""), None);
+    assert_eq!(parse_pango("  12 ", &[]), None);
+    assert_eq!(parse_pango("", &[]), None);
+}
+
+#[test]
+fn variations_and_features_after_the_size_are_left_out() {
+    let expected = font("Adwaita Sans", Some(11. * PX_PER_PT));
+    assert_eq!(parse_pango("Adwaita Sans 11 @wght=400", &[]), expected);
+    assert_eq!(parse_pango("Adwaita Sans 11 #liga=0", &[]), expected);
+    assert_eq!(
+        parse_pango("Adwaita Sans 11 @wght=400 #liga=0", &[]),
+        expected
+    );
+}
+
+#[test]
+fn every_pango_style_word_is_left_out_of_the_family() {
+    let words = "Normal Roman Oblique Italic Small-Caps All-Small-Caps Petite-Caps \
+                 All-Petite-Caps Unicase Title-Caps Thin Ultra-Light Extra-Light Light \
+                 Semi-Light Demi-Light Book Regular Medium Semi-Bold Demi-Bold Bold \
+                 Ultra-Bold Extra-Bold Heavy Black Ultra-Heavy Extra-Heavy Ultra-Black \
+                 Extra-Black Ultra-Condensed Extra-Condensed Condensed Semi-Condensed \
+                 Semi-Expanded Expanded Extra-Expanded Ultra-Expanded SemiBold semicondensed";
+    for word in words.split_whitespace() {
+        assert_eq!(
+            parse_pango(&format!("Noto Sans {word} 10"), &[]),
+            font("Noto Sans", Some(10. * PX_PER_PT)),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn an_installed_family_keeps_the_style_word_its_name_ends_in() {
+    let names = vec![
+        "Noto Sans SemiCondensed".to_owned(),
+        "Arial Black".to_owned(),
+    ];
+    assert_eq!(
+        parse_pango("noto sans semicondensed 10", &names),
+        font("noto sans semicondensed", Some(10. * PX_PER_PT))
+    );
+    assert_eq!(
+        parse_pango("Arial Black Italic 12", &names),
+        font("Arial Black", Some(16.))
+    );
 }
 
 #[test]

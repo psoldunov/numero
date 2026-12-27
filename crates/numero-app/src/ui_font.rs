@@ -110,39 +110,39 @@ impl DesktopFont {
     }
 }
 
+/// The style, variant, weight and stretch words of a Pango font description,
+/// without their hyphens, which Pango 1.56 reads with or without.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const STYLE_WORDS: &str = "normal roman oblique italic \
+    smallcaps allsmallcaps petitecaps allpetitecaps unicase titlecaps \
+    thin ultralight extralight light semilight demilight book regular medium \
+    semibold demibold bold ultrabold extrabold heavy black ultraheavy \
+    extraheavy ultrablack extrablack ultracondensed extracondensed condensed \
+    semicondensed semiexpanded expanded extraexpanded ultraexpanded";
+
+/// Whether `word`, of a Pango font description, is one of [`STYLE_WORDS`].
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_style_word(word: &str) -> bool {
+    let word = word.to_ascii_lowercase().replace('-', "");
+    STYLE_WORDS.split_whitespace().any(|style| style == word)
+}
+
 /// A Pango font description, as GNOME writes `font-name`: `"Cantarell 11"`,
 /// `"SF Pro Display  10"`, `"Noto Sans Bold Italic 10"`, `"Inter, Noto Sans
-/// 11px"`. The size is points unless it ends in `px`; the style words before
-/// it go; of a family list, the first family stays.
+/// 11px @wght=400"`. The size is points unless it ends in `px`; the
+/// variations (`@…`) and features (`#…`) after it and the style words before
+/// it go; of a family list, the first family stays. A family among
+/// `installed_names` keeps a style word its name ends in. Returns `None` when
+/// no family is left.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn parse_pango(description: &str) -> Option<DesktopFont> {
-    const STYLE_WORDS: [&str; 24] = [
-        "normal",
-        "roman",
-        "regular",
-        "oblique",
-        "italic",
-        "small-caps",
-        "thin",
-        "ultra-light",
-        "extra-light",
-        "light",
-        "semi-light",
-        "demi-light",
-        "book",
-        "medium",
-        "semi-bold",
-        "demi-bold",
-        "bold",
-        "ultra-bold",
-        "extra-bold",
-        "heavy",
-        "black",
-        "condensed",
-        "expanded",
-        "ultra-heavy",
-    ];
+fn parse_pango(description: &str, installed_names: &[String]) -> Option<DesktopFont> {
     let mut words: Vec<&str> = description.split_whitespace().collect();
+    while words
+        .last()
+        .is_some_and(|last| last.starts_with(['@', '#']))
+    {
+        words.pop();
+    }
     let size_px = words.last().and_then(|last| match last.strip_suffix("px") {
         Some(pixels) => pixels.parse::<f32>().ok(),
         None => last.parse::<f32>().ok().map(|points| points * PX_PER_PT),
@@ -150,9 +150,8 @@ fn parse_pango(description: &str) -> Option<DesktopFont> {
     if size_px.is_some() {
         words.pop();
     }
-    while words
-        .last()
-        .is_some_and(|last| STYLE_WORDS.contains(&last.to_ascii_lowercase().as_str()))
+    while words.last().is_some_and(|last| is_style_word(last))
+        && installed(&words.join(" "), installed_names).is_none()
     {
         words.pop();
     }
@@ -258,7 +257,7 @@ mod linux {
                 set(role, &desktop, cx);
             }
         }
-        let read = cx.background_spawn(portal_fonts());
+        let read = cx.background_spawn(portal_fonts(cx.text_system().all_font_names()));
         cx.spawn(async move |cx| {
             let fonts = read.await;
             cx.update(|cx| {
@@ -312,8 +311,9 @@ mod linux {
         installed(&resolved, &text_system.all_font_names()).map(str::to_owned)
     }
 
-    /// The fonts the settings portal names, for the roles it answers.
-    async fn portal_fonts() -> Vec<(Role, DesktopFont)> {
+    /// The fonts the settings portal names, for the roles it answers, read
+    /// with `installed_names` as the system's families.
+    async fn portal_fonts(installed_names: Vec<String>) -> Vec<(Role, DesktopFont)> {
         let Ok(settings) = ashpd::desktop::settings::Settings::new().await else {
             return Vec::new();
         };
@@ -322,7 +322,7 @@ mod linux {
             if let Ok(description) = settings
                 .read::<String>(PORTAL_NAMESPACE, role.portal_key())
                 .await
-                && let Some(desktop) = parse_pango(&description)
+                && let Some(desktop) = parse_pango(&description, &installed_names)
             {
                 fonts.push((role, desktop));
             }
