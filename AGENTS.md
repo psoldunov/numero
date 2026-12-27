@@ -25,6 +25,7 @@ Each command checks and changes no file. Rows with `local` run on this machine, 
 - `just`, `cargo-nextest` and the pinned toolchain live in the dev shell: prefix every command with `nix develop -c`.
 - One test: `nix develop -c cargo nextest run -p <crate> <name>`.
 - Start the app with `NUMERO_NO_SINGLE_INSTANCE=1` to run your build beside a Numero that is already open. Without it, the launch hands over to the open one and exits.
+- There is no capture script, and the pinned `gpui-kit` has no `driver` feature. For a UI change, start the app and capture its window with the system's tool: `screencapture` on macOS, the desktop's own on Linux.
 - `gpui-kit` and `gpui-component` are pinned to one version. Bump both together, as a change of its own.
 
 ## Conventions

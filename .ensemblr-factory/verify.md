@@ -29,6 +29,6 @@ Answer every line that applies as `PASS`, `FAIL: <reason>` or `UNVERIFIABLE: <re
 A change that touches one of these paths is a UI change: every width, state and theme it can reach gets a screenshot and a verdict.
 
 - Paths: `crates/numero-app/src/**/*.rs`, `crates/numero-app/assets/icons/**`
-- Widths: 300, 370, 800
+- Widths: 300, 370, 800 for the main window; 420, 480, 800 for Preferences
 - States: default, hover, focus, open, loading, empty, error
 - Themes: light, dark
