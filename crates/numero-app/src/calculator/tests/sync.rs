@@ -171,6 +171,46 @@ fn the_offer_to_move_stays_while_another_empty_folder_is_chosen(cx: &mut TestApp
     assert_eq!(choose(&view, &dir.path().join("calculations"), cx), None);
 }
 
+#[gpui::test]
+fn a_calculation_gone_before_it_could_move_is_not_counted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (_, second) = two_calculations(&view, "gone", cx);
+    choose(&view, &dir.path().join("synced"), cx);
+    let gone = path_of(dir.path(), &second);
+
+    let moved = view.update(cx, |calculator, cx| {
+        calculator.move_calculations_with(
+            |source, target| {
+                std::fs::remove_file(&gone).unwrap();
+                source.move_into(target)
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    assert_eq!(moved, Ok(1));
+}
+
+#[gpui::test]
+fn a_move_out_of_a_folder_gone_missing_fails_and_stays_offered(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("calculations");
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    choose(&view, &dir.path().join("synced"), cx);
+    std::fs::rename(&kept, dir.path().join("away")).unwrap();
+
+    let moved = view.update(cx, |calculator, cx| calculator.move_calculations_here(cx));
+    cx.run_until_parked();
+
+    assert!(moved.is_err(), "{moved:?}");
+    assert_eq!(
+        view.read_with(cx, |calculator, _| calculator.move_offer.clone()),
+        Some(kept)
+    );
+}
+
 /// Starts a second calculation holding `text` and saves it, so it is the
 /// open one. Returns the first calculation's id and the second's.
 fn two_calculations(

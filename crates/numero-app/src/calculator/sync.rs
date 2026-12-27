@@ -269,7 +269,7 @@ impl Calculator {
 
     /// Moves the calculations from the folder used before into the one in
     /// use now, as Preferences offers when the new one is empty. Returns
-    /// how many moved.
+    /// how many moved: those the folder in use has gained.
     ///
     /// # Errors
     ///
@@ -277,6 +277,21 @@ impl Calculator {
     /// every calculation moved; the offer then stays, to try again.
     pub(crate) fn move_calculations_here(
         &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<usize, String> {
+        self.move_calculations_with(Library::move_into, cx)
+    }
+
+    /// Does what [`Calculator::move_calculations_here`] does, moving with
+    /// `move_into`: a test stands in for it to change the old folder under
+    /// the move.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Calculator::move_calculations_here`].
+    pub(super) fn move_calculations_with(
+        &mut self,
+        move_into: impl FnOnce(Library, &Path) -> io::Result<Library>,
         cx: &mut Context<'_, Self>,
     ) -> Result<usize, String> {
         let (Some(old), Some(paths)) = (self.move_offer.clone(), self.library_paths.clone()) else {
@@ -288,14 +303,14 @@ impl Calculator {
         let Some(target) = self.calculations_folder() else {
             return Ok(0);
         };
-        let source = Library::open(&old, &paths.state_dir);
-        let count = source.ids().len();
+        let held = Library::open(&target, &paths.state_dir).ids().len();
         self._watcher = None;
-        match source.move_into(&target) {
+        match move_into(Library::open(&old, &paths.state_dir), &target) {
             Ok(library) => {
+                let moved = library.ids().len().saturating_sub(held);
                 self.move_offer = None;
                 self.switch_library(library, cx);
-                Ok(count)
+                Ok(moved)
             }
             Err(error) => {
                 tracing::error!(%error, from = %old.display(), to = %target.display(), "couldn't move the calculations");
