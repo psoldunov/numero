@@ -334,6 +334,8 @@ fn link_then_remove(
 }
 
 /// Removes `from` when its staged metadata passes `check`.
+///
+/// # Errors
 /// Returns an error if staging fails, removal fails, or a mismatch is restored.
 fn remove_source(from: &Path, check: impl FnOnce(&Metadata) -> bool) -> io::Result<()> {
     if remove_matching(from, check)? {
@@ -458,7 +460,10 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Copies `from` to `to`, calls `installed_hook` after installation, and removes
-/// the source. Returns an error when copying, installation or removal fails.
+/// the source.
+///
+/// # Errors
+/// Returns an error when copying, installation or removal fails.
 fn copy_then_remove_with(from: &Path, to: &Path, installed_hook: impl FnOnce()) -> io::Result<()> {
     let folder = to
         .parent()
