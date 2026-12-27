@@ -123,7 +123,7 @@ impl LogBudget {
     fn append(&self, events: &Events, line: Option<String>, is_error: bool) -> bool {
         if let Some(line) = line {
             let bytes = line.len() + std::mem::size_of::<Event>();
-            if let Some(left) = self.remaining.get().checked_sub(bytes).or_else(|| is_error.then_some(self.remaining.get())) {
+            if let Some(left) = self.remaining.get().checked_sub(bytes) {
                 self.remaining.set(left);
                 push(
                     events,
@@ -272,7 +272,7 @@ fn serve(
     calls: &Receiver<Call>,
 ) {
     let deadline = Rc::new(Cell::new(None::<Instant>));
-    let (runtime, context) = match runtime(&deadline) {
+    let (_runtime, context) = match runtime(&deadline) {
         Ok(pair) => pair,
         Err(error) => {
             let _ = events_tx.send(Err(format!("could not start JavaScript: {error}")));
@@ -316,19 +316,26 @@ fn serve(
             let _ = request.reply.send(result);
         }
     });
-    drop(context);
-    drop(runtime);
 }
 
-/// Drains queued jobs in `ctx` under its active interrupt deadline.
+/// Drains queued jobs after `result` in `ctx` under its active interrupt deadline.
 ///
 /// # Errors
-/// Rethrows a failed job's retained exception into the calling context.
-fn drain_jobs(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
-    ctx.drain_jobs().map_err(|error| match error.into_value(ctx) {
-        Ok(value) => ctx.throw(value),
-        Err(error) => error,
-    })
+/// Preserves a synchronous failure, otherwise rethrows a failed job's exception.
+fn drain_jobs<T>(ctx: &Ctx<'_>, result: rquickjs::Result<T>) -> rquickjs::Result<T> {
+    let thrown = result.is_err().then(|| ctx.catch());
+    let jobs = ctx
+        .drain_jobs()
+        .map_err(|error| match error.into_value(ctx) {
+            Ok(value) => ctx.throw(value),
+            Err(error) => error,
+        });
+    if let Some(thrown) = thrown {
+        ctx.throw(thrown);
+        return result;
+    }
+    jobs?;
+    result
 }
 
 /// Creates a memory- and stack-limited runtime and context with the given interrupt deadline.
@@ -420,8 +427,7 @@ fn run_file<'js>(
     options.filename = Some(name.to_string());
     let end = Instant::now() + FILE_TIMEOUT;
     deadline.set(Some(end));
-    let result = ctx.eval_with_options::<(), _>(source, options)
-        .and_then(|()| drain_jobs(ctx));
+    let result = drain_jobs(ctx, ctx.eval_with_options::<(), _>(source, options));
     if result.is_err() || Instant::now() >= end {
         let mut text = TextBudget::new(&budget.startup, length, LOG_BYTES);
         let thrown = ctx.catch();
@@ -429,8 +435,12 @@ fn run_file<'js>(
             .charge(std::mem::size_of::<Event>())
             .ok()
             .and_then(|()| describe_error(thrown, end, &mut text));
-        if budget.append(events, line, true) {
+        if let Some(line) = line {
+            push(events, Event::Error(line));
             text.commit();
+        } else {
+            drop(text);
+            append_host_event(events, budget, DIAGNOSTIC_TRUNCATED.into(), true);
         }
     }
     deadline.set(None);
@@ -460,7 +470,7 @@ fn describe_error<'js>(
         (Some((coerce_text(thrown, text), "unknown error")), None)
     };
     if Instant::now() >= end {
-        let timeout = file_timeout_message();
+        let timeout = format!("Error: ran longer than {} ms", FILE_TIMEOUT.as_millis());
         text.charge(timeout.len()).ok()?;
         return Some(timeout);
     }
@@ -473,11 +483,6 @@ fn describe_error<'js>(
     };
     text.charge(prefix.len()).ok()?;
     Some(prefix + message)
-}
-
-/// Returns the startup timeout diagnostic shown in the log.
-fn file_timeout_message() -> String {
-    format!("Error: ran longer than {} ms", FILE_TIMEOUT.as_millis())
 }
 
 /// The line of the innermost script frame (`at f (file:LINE:COL)` or
@@ -495,11 +500,6 @@ fn line_in(stack: &str) -> Option<u32> {
         let line = parts.next()?.parse().ok()?;
         parts.next().map(|_| line)
     })
-}
-
-/// Throws a JavaScript type error with `message` in `ctx` and returns its Rust error.
-fn throw(ctx: &Ctx<'_>, message: &str) -> rquickjs::Error {
-    Exception::throw_type(ctx, message)
 }
 
 /// Installs the JavaScript bindings in `ctx`, collecting startup `events`
@@ -588,13 +588,13 @@ fn register<'js>(
     }
     let length = length
         .upgrade()
-        .ok_or_else(|| throw(ctx, "extensions are shutting down"))?;
+        .ok_or_else(|| Exception::throw_type(ctx, "extensions are shutting down"))?;
     let mut text = TextBudget::new(available, &length, STARTUP_BYTES);
     let event = text
         .charge(std::mem::size_of::<Event>())
         .map_err(String::from)
         .and_then(|()| convert(&mut text))
-        .map_err(|error| throw(ctx, &format!("{binding}: {error}")))?;
+        .map_err(|error| Exception::throw_type(ctx, &format!("{binding}: {error}")))?;
     push(events, event);
     text.commit();
     Ok(())
@@ -671,10 +671,7 @@ fn invoke<'js>(
     let values = prepared.map_err(|e| e.to_string())?;
     let available = Cell::new(LOG_BYTES);
     let mut text = TextBudget::new(&available, length, LOG_BYTES);
-    match function.call::<_, Value<'_>>((values,)).and_then(|value| {
-        drain_jobs(ctx)?;
-        Ok(value)
-    }) {
+    match drain_jobs(ctx, function.call::<_, Value<'_>>((values,))) {
         Ok(result) => {
             convert::script_value(&result, &mut text).map_err(|e| format!("extension result: {e}"))
         }
@@ -728,7 +725,6 @@ mod tests {
         .expect("start host")
     }
 
-    /// Checks that native frames are skipped and the first script line is returned.
     #[test]
     fn finds_the_innermost_script_line() {
         let stack = "    at addUnit (native)\n    at <eval> (sub/a.js:7:3)\n";

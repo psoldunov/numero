@@ -70,7 +70,6 @@ rustPlatform.buildRustPackage {
 
     mkdir -p $out/share/icons
     cp -r ${assets}/icons/hicolor $out/share/icons/hicolor
-    chmod -R u+w $out/share/icons
   '';
 
   # After fixup, which shrinks the rpath to the libraries the binary links.

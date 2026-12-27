@@ -102,7 +102,13 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<ScriptFile>, errors: &mut Vec<S
 }
 
 /// Discovers scripts from directory `entries`, relative to `root`, collecting paths and errors.
-fn walk_entries(root: &Path, dir: &Path, entries: impl IntoIterator<Item = io::Result<std::fs::DirEntry>>, found: &mut Vec<ScriptFile>, errors: &mut Vec<String>) {
+fn walk_entries(
+    root: &Path,
+    dir: &Path,
+    entries: impl IntoIterator<Item = io::Result<std::fs::DirEntry>>,
+    found: &mut Vec<ScriptFile>,
+    errors: &mut Vec<String>,
+) {
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
@@ -137,12 +143,10 @@ fn is_script(path: &Path) -> bool {
 
 /// Returns the slash-separated display name of `path` relative to `root`, when possible.
 fn relative_name(root: &Path, path: &Path) -> String {
-    let relative = path.strip_prefix(root).unwrap_or(path);
-    relative
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -153,7 +157,13 @@ mod tests {
     fn directory_entry_errors_do_not_hide_readable_scripts() {
         let dir = tempfile::tempdir().expect("directory");
         std::fs::write(dir.path().join("readable.js"), "").expect("script");
-        let entries = [Err(io::Error::other("entry unavailable")), std::fs::read_dir(dir.path()).expect("entries").next().expect("entry")];
+        let entries = [
+            Err(io::Error::other("entry unavailable")),
+            std::fs::read_dir(dir.path())
+                .expect("entries")
+                .next()
+                .expect("entry"),
+        ];
         let mut found = Vec::new();
         let mut errors = Vec::new();
         walk_entries(dir.path(), dir.path(), entries, &mut found, &mut errors);
