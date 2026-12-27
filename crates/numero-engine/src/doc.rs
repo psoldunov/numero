@@ -120,10 +120,20 @@ pub fn evaluate(document: &str, inputs: &Inputs<'_>) -> Outcome {
     };
     let lines = document
         .split('\n')
-        .map(|line| {
+        .enumerate()
+        .map(|(index, line)| {
+            let start = if index == 0 && line.starts_with('\u{feff}') {
+                '\u{feff}'.len_utf8()
+            } else {
+                0
+            };
             let env_before_line = state.env;
-            let (result, effect) =
-                evaluate_line(line.strip_suffix('\r').unwrap_or(line), inputs, &mut state);
+            let (result, effect) = evaluate_line(
+                line.strip_suffix('\r').unwrap_or(line),
+                start,
+                inputs,
+                &mut state,
+            );
             state.prev = None;
             if !matches!(effect, Effect::Value(_)) {
                 state.block.clear();
@@ -198,14 +208,13 @@ fn add_to_block_sum(sum: Option<Eval<Value>>, value: Value, scope: &Scope<'_>) -
 /// and runtime inputs, preserving the original order of addition.
 fn rebuild_block_sum(state: &mut State, inputs: &Inputs<'_>) {
     let scope = scope(inputs, state);
-    let mut sum = None;
-    for &value in &state.block {
-        sum = Some(add_to_block_sum(sum, value, &scope));
-        if matches!(sum, Some(Err(_))) {
-            break;
-        }
-    }
-    state.block_sum = sum;
+    state.block_sum = state
+        .block
+        .iter()
+        .try_fold(None, |sum: Option<Value>, &value| {
+            add_to_block_sum(sum.map(Ok), value, &scope).map(Some)
+        })
+        .transpose();
 }
 
 /// Add this line's value to the document grand total under the current inputs.
@@ -232,15 +241,20 @@ fn result(kind: LineKind, spans: Vec<Span>, effect: Effect) -> (LineResult, Effe
 }
 
 /// Evaluate the line using the inputs and document state, applying any
-/// assignment and returning the line result and its document effect.
+/// assignment from byte `start` and returning the line result and its document effect.
 /// A bare `prev` with nothing above leaves the grand total alone (§5 [oracle]).
 /// An out-of-range literal alone among free text is a note.
-fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineResult, Effect) {
-    let trimmed = line.trim();
+fn evaluate_line(
+    line: &str,
+    start: usize,
+    inputs: &Inputs<'_>,
+    state: &mut State,
+) -> (LineResult, Effect) {
+    let trimmed = line[start..].trim();
     if trimmed.is_empty() {
         return result(LineKind::Empty, Vec::new(), Effect::Skip);
     }
-    let lead = line.len() - line.trim_start().len();
+    let lead = line.len() - line[start..].trim_start().len();
     if trimmed.starts_with('#') {
         let span = Span {
             range: lead..line.trim_end().len(),
@@ -253,7 +267,7 @@ fn evaluate_line(line: &str, inputs: &Inputs<'_>, state: &mut State) -> (LineRes
         decimal: inputs.config.decimal_separator,
         grouping: inputs.config.grouping_separator,
     };
-    let mut tokens = lex(line, 0, inputs.vocab, style, &state.names);
+    let mut tokens = lex(line, start, inputs.vocab, style, &state.names);
     if let Some(end) = label_end(line, &tokens) {
         spans.push(Span {
             range: lead..end,
@@ -342,7 +356,7 @@ fn label_end(line: &str, tokens: &[Token]) -> Option<usize> {
     let mut ignored = tokens
         .iter()
         .filter_map(|token| match &token.tok {
-            Tok::Time { .. } | Tok::Comment => Some(token.span.clone()),
+            Tok::Time(_) | Tok::Comment => Some(token.span.clone()),
             Tok::Phrase(meanings) if meanings.contains(&Meaning::GmtOffset) => {
                 let start = token.span.start;
                 let end = start + line[token.span.clone()].trim_end_matches(':').len();

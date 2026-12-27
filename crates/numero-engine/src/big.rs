@@ -187,9 +187,7 @@ impl Big {
         let mut mantissa = i128::try_from(self.mantissa).ok()?;
         let mut scale = 0u32;
         if self.exponent >= 0 {
-            for _ in 0..self.exponent {
-                mantissa = mantissa.checked_mul(10)?;
-            }
+            mantissa = mantissa.checked_mul(10i128.checked_pow(self.exponent.unsigned_abs())?)?;
         } else {
             scale = self.exponent.unsigned_abs();
         }
@@ -238,6 +236,25 @@ impl Big {
         let mantissa = Wide::from(mantissa).checked_add(Wide::from(u128::from(round_up)))?;
         let exponent = i32::try_from(exponent + dropped).ok()?;
         Self::from_wide(negative, mantissa, exponent, false)
+    }
+
+    /// Convert this decimal to a double as Foundation's `Decimal.doubleValue` does.
+    /// Assemble the unsigned mantissa from 16-bit words, high to low, then multiply
+    /// or divide by ten once per exponent step, rounding in binary each time.
+    /// Apply the decimal's sign to the resulting double.
+    pub fn to_foundation_f64(self) -> f64 {
+        let magnitude = (0..u128::BITS / u16::BITS).rev().fold(0.0, |value, index| {
+            let word = ((self.mantissa >> (index * u16::BITS)) & u128::from(u16::MAX)) as u16;
+            value * 65536.0 + f64::from(word)
+        });
+        let magnitude = (0..self.exponent.unsigned_abs()).fold(magnitude, |value, _| {
+            if self.exponent < 0 {
+                value / 10.0
+            } else {
+                value * 10.0
+            }
+        });
+        if self.negative { -magnitude } else { magnitude }
     }
 
     /// Round this decimal to its nearest binary floating-point value.
@@ -423,9 +440,7 @@ impl Big {
             return None;
         }
         let mut value = i128::try_from(self.mantissa).ok()?;
-        for _ in 0..self.exponent {
-            value = value.checked_mul(10)?;
-        }
+        value = value.checked_mul(10i128.checked_pow(self.exponent.unsigned_abs())?)?;
         Some(if self.negative { -value } else { value })
     }
 

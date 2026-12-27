@@ -3,8 +3,6 @@
 # beyond Bitcoin, and a few common aliases. Same `key = a,b,c` format.
 
 [functions]
-fn.sqrt.variants = sqrt,square root
-fn.cbrt.variants = cbrt,cubic root,cube root,cubed root
 fn.root.variants = root
 fn.abs.variants = abs
 fn.log.variants = log

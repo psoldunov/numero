@@ -23,7 +23,6 @@ fn run(args: &[&str], env: &[(&str, &str)], input: &str) -> Output {
     child.wait_with_output().expect("wait for numero")
 }
 
-/// Prints help to stdout and succeeds for both help flags.
 #[test]
 fn help_succeeds_on_stdout() {
     for flag in ["-h", "--help"] {
@@ -34,7 +33,6 @@ fn help_succeeds_on_stdout() {
     }
 }
 
-/// Evaluates CRLF input and prints the lines without carriage returns.
 #[test]
 fn carriage_returns_do_not_affect_output() {
     let output = run(&["--no-extensions"], &[], "1+1\r\n2\r\n");
@@ -45,7 +43,6 @@ fn carriage_returns_do_not_affect_output() {
     );
 }
 
-/// Skips an empty LC_ALL and uses the phrase table selected by LC_MESSAGES.
 #[test]
 fn the_first_nonempty_locale_is_used() {
     let output = run(
@@ -62,7 +59,6 @@ fn the_first_nonempty_locale_is_used() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("│ 8.05 km"));
 }
 
-/// Uses LC_ALL for numeric separators ahead of LC_NUMERIC and LANG.
 #[test]
 fn lc_all_overrides_the_numeric_locale() {
     let output = run(
@@ -78,7 +74,6 @@ fn lc_all_overrides_the_numeric_locale() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("│ 3,5"));
 }
 
-/// Uses the numeric region even when its vocabulary falls back to the base language.
 #[test]
 fn mexican_spanish_uses_a_decimal_point() {
     let output = run(
@@ -90,7 +85,6 @@ fn mexican_spanish_uses_a_decimal_point() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("│ 3.5"));
 }
 
-/// Uses LC_NUMERIC for parsing and grouping while LC_MESSAGES sets phrases.
 #[test]
 fn numeric_and_message_locales_are_independent() {
     let output = run(
@@ -109,11 +103,11 @@ fn numeric_and_message_locales_are_independent() {
     assert!(stdout.contains("│ 8,05 km"));
 }
 
-/// Accepts Swiss and French grouping marks when the platform locale is unavailable.
 #[test]
 fn localized_grouped_input_round_trips() {
     for (locale, amount, expected) in [
         ("de_CH.UTF-8", "1’234.5 + 2\n", "│ 1’236.5"),
+        ("it_CH.UTF-8", "1’234.5 + 2\n", "│ 1’236.5"),
         ("fr_FR.UTF-8", "1\u{202f}234,5 + 2\n", "│ 1\u{202f}236,5"),
     ] {
         let output = run(
@@ -126,7 +120,6 @@ fn localized_grouped_input_round_trips() {
     }
 }
 
-/// Aligns result separators for fullwidth and combining characters.
 #[test]
 fn result_columns_align_by_terminal_width() {
     let output = run(
@@ -141,7 +134,6 @@ fn result_columns_align_by_terminal_width() {
     );
 }
 
-/// Uses the zone named by TZ even when it begins with a colon.
 #[test]
 fn colon_prefixed_tz_overrides_the_system_zone() {
     let output = run(
@@ -153,7 +145,6 @@ fn colon_prefixed_tz_overrides_the_system_zone() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("│ 1/1/70, 9:00 AM"));
 }
 
-/// Exits successfully without an error message when the stdout reader closes.
 #[test]
 fn closed_stdout_is_successful() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_numero"))
@@ -223,7 +214,6 @@ fn an_invalid_literal_displays_an_error_and_breaks_the_total() {
     );
 }
 
-/// Checks the same size limit for streamed and named input.
 #[test]
 fn oversized_documents_are_rejected_from_a_file_or_stdin() {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("oversized.txt");
@@ -249,7 +239,6 @@ fn oversized_documents_are_rejected_from_a_file_or_stdin() {
     }
 }
 
-/// Checks loader diagnostics and the first unit’s conversion after a conflict.
 #[test]
 fn extension_loading_reports_conflicting_unit_phrases() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("unit-conflict");
@@ -275,4 +264,17 @@ fn extension_loading_reports_conflicting_unit_phrases() {
     );
     let lines = engine.evaluate("1 cratesize in m");
     assert_eq!(lines[0].display.as_deref(), Some("2 m"));
+}
+
+#[test]
+fn byte_order_mark_keeps_first_header_out_of_total() {
+    let output = run(
+        &["--no-extensions"],
+        &[("LC_ALL", "C")],
+        "\u{feff}# 2026 budget\n5\n",
+    );
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("2,026"));
+    assert!(text.lines().last().unwrap().ends_with("│ 5"));
 }

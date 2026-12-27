@@ -110,12 +110,12 @@ pub fn now(zone: Option<Tz>, ctx: &EvalContext) -> Value {
 /// (`2:30`, but not `2:30 pm`, `14:30` or `09:30`).
 fn clock_parts(expr: &Expr) -> Option<(u32, u32, u32, bool)> {
     match expr {
-        Expr::Clock {
-            hour,
-            minute,
-            second,
-            padded,
-        } => Some((*hour, *minute, *second, !padded && (1..12).contains(hour))),
+        Expr::Clock(clock) => Some((
+            clock.hour,
+            clock.minute,
+            clock.second,
+            !clock.padded && (1..12).contains(&clock.hour),
+        )),
         Expr::Meridiem(inner, pm) => {
             let (hour, minute, second) = match inner.as_ref() {
                 Expr::Num(n, _) => (u32::try_from(n.to_i64()?).ok()?, 0, 0),
@@ -209,10 +209,7 @@ pub fn shift(m: Moment, q: Quantity, subtract: bool, scope: &Scope<'_>) -> Eval<
     let seconds = match q.unit {
         Unit::None => n,
         Unit::Phys(unit) if scope.vocab.dim(unit) == Dim::Time => {
-            let Some(second) = unit_ref(scope.vocab, "second") else {
-                return fail();
-            };
-            scope.vocab.convert(n, unit, second, scope.env).unwrap_or(n)
+            n.mul(scope.vocab.ratio(unit, scope.env))
         }
         _ => return fail(),
     };

@@ -18,13 +18,12 @@ use crate::vocab::NumFmt;
 pub fn number(n: Num, config: &Config, currency: bool) -> String {
     let precision = u32::try_from(config.precision).unwrap_or(10);
     let text = match (n, n.to_decimal()) {
-        (Num::Big(b), _) => b.round_dp(precision).abs().digits(),
+        (Num::Big(b), _) => b.round_dp(precision).digits(),
         (_, Some(d)) => d
             .round_dp_with_strategy(precision, RoundingStrategy::MidpointAwayFromZero)
             .normalize()
-            .abs()
             .to_string(),
-        (_, None) => float_text(n.to_f64().abs(), config.precision),
+        (_, None) => float_text(n.to_f64(), config.precision),
     };
     let (int, frac) = text.split_once('.').unwrap_or((&text, ""));
     let mut frac = frac.to_string();
@@ -104,23 +103,19 @@ pub fn scientific(n: Num, config: &Config) -> String {
 
 /// A number in the representation a line asked for (`in hex`, `in sci`).
 pub fn with_format(n: Num, fmt: NumFmt, config: &Config, currency: bool) -> String {
-    let radix = match fmt {
+    match fmt {
         NumFmt::Decimal => return number(n, config, currency),
         NumFmt::Scientific => return scientific(n, config),
-        NumFmt::Hex => 16,
-        NumFmt::Binary => 2,
-        NumFmt::Octal => 8,
-    };
-    let truncated = n.map_integer(|d| d.trunc(), f64::trunc);
-    let Some(int) = truncated.to_i128() else {
-        return number(n, config, currency);
-    };
-    let sign = if int < 0 { "-" } else { "" };
-    let magnitude = int.unsigned_abs();
-    match radix {
-        16 => format!("{sign}0x{magnitude:x}"),
-        2 => format!("{sign}0b{magnitude:b}"),
-        _ => format!("{sign}0o{magnitude:o}"),
+        _ => {}
+    }
+    let integer = n
+        .map_integer(|d| d.trunc(), f64::trunc, Big::trunc)
+        .to_i128();
+    match (fmt, integer) {
+        (NumFmt::Hex, Some(value)) => format!("0x{value:x}"),
+        (NumFmt::Binary, Some(value)) => format!("0b{value:b}"),
+        (NumFmt::Octal, Some(value)) => format!("0o{value:o}"),
+        _ => number(n, config, currency),
     }
 }
 

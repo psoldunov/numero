@@ -8,6 +8,14 @@ use std::sync::Arc;
 use common::{check_with, ctx, engine, shown};
 use numero_engine::{Engine, ExtensionError, FunctionSpec, ScriptValue, UnitSpec};
 
+/// Builds a function registration from the supplied ID and phrases.
+fn function_spec(id: &str, phrases: &str) -> FunctionSpec {
+    FunctionSpec {
+        id: id.into(),
+        phrases: phrases.into(),
+    }
+}
+
 /// Returns a test unit worth 2.4 metres.
 fn horse() -> UnitSpec {
     UnitSpec {
@@ -20,7 +28,6 @@ fn horse() -> UnitSpec {
     }
 }
 
-/// Checks that documents start with extension globals and may override them.
 #[test]
 fn global_variables() {
     let mut engine = engine();
@@ -44,7 +51,6 @@ fn global_variables() {
     );
 }
 
-/// Checks rejection of invalid names, quantities and unit IDs.
 #[test]
 fn global_variables_validate() {
     let mut engine = engine();
@@ -56,7 +62,6 @@ fn global_variables_validate() {
     assert!(engine.set_global_variable("x", f64::NAN.into()).is_err());
 }
 
-/// Checks conversion, arithmetic and display of extension units.
 #[test]
 fn custom_units() {
     let mut engine = engine();
@@ -73,7 +78,6 @@ fn custom_units() {
     );
 }
 
-/// Checks permitted extension bases and rejects invalid ratios.
 #[test]
 fn custom_units_validate() {
     let mut engine = engine();
@@ -99,16 +103,12 @@ fn custom_units_validate() {
     check_with(&engine, &[("1 horse in m", "2,000 m")]);
 }
 
-/// Checks extension function arguments, return values, aliases and errors.
 #[test]
 fn custom_functions() {
     let mut engine = engine();
     engine
         .add_function(
-            FunctionSpec {
-                id: "zum".into(),
-                phrases: "zum".into(),
-            },
+            function_spec("zum", "zum"),
             Arc::new(|values: &[ScriptValue]| {
                 Ok(ScriptValue::from(
                     values.iter().map(|v| v.number).sum::<f64>(),
@@ -118,10 +118,7 @@ fn custom_functions() {
         .expect("valid function");
     engine
         .add_function(
-            FunctionSpec {
-                id: "echo".into(),
-                phrases: "echo, same".into(),
-            },
+            function_spec("echo", "echo, same"),
             Arc::new(|values: &[ScriptValue]| {
                 values
                     .first()
@@ -132,10 +129,7 @@ fn custom_functions() {
         .expect("valid function");
     engine
         .add_function(
-            FunctionSpec {
-                id: "boom".into(),
-                phrases: "boom".into(),
-            },
+            function_spec("boom", "boom"),
             Arc::new(|_: &[ScriptValue]| Err("always fails".to_string())),
         )
         .expect("valid function");
@@ -152,7 +146,6 @@ fn custom_functions() {
     );
 }
 
-/// Checks that registered units and functions survive locale changes.
 #[test]
 fn extensions_survive_a_locale_change() {
     let mut engine = engine();
@@ -164,10 +157,7 @@ fn extensions_survive_a_locale_change() {
         .expect("valid unit");
     engine
         .add_function(
-            FunctionSpec {
-                id: "zum".into(),
-                phrases: "zum".into(),
-            },
+            function_spec("zum", "zum"),
             Arc::new(|values: &[ScriptValue]| {
                 Ok(ScriptValue::from(
                     values.iter().map(|v| v.number).sum::<f64>(),
@@ -179,7 +169,6 @@ fn extensions_survive_a_locale_change() {
     check_with(&engine, &[("2 horses in m", "4.8 m"), ("zum(1;1)", "2")]);
 }
 
-/// Checks that a locale change cannot hide an existing extension alias behind a new built-in unit.
 #[test]
 fn a_new_locale_cannot_take_over_an_extension_unit_alias() {
     let mut engine = engine();
@@ -191,16 +180,12 @@ fn a_new_locale_cannot_take_over_an_extension_unit_alias() {
     check_with(&engine, &[("2 hrs in m", "4.8 m")]);
 }
 
-/// Checks that an extension receives and returns dates as Unix seconds.
 #[test]
 fn dates_cross_as_unix_seconds() {
     let mut engine = engine();
     engine
         .add_function(
-            FunctionSpec {
-                id: "later".into(),
-                phrases: "later".into(),
-            },
+            function_spec("later", "later"),
             Arc::new(|values: &[ScriptValue]| {
                 let date = values.first().ok_or("no date")?;
                 Ok(ScriptValue::new(
@@ -214,7 +199,6 @@ fn dates_cross_as_unix_seconds() {
     assert_eq!(shown(&results[0]), "3:00 PM");
 }
 
-/// Checks that English prefixed units keep their canonical IDs after a locale switch.
 #[test]
 fn english_prefixed_units_keep_their_ids_in_russian() {
     let mut engine = engine();
@@ -226,10 +210,7 @@ fn english_prefixed_units_keep_their_ids_in_russian() {
         .expect("valid unit");
     engine
         .add_function(
-            FunctionSpec {
-                id: "checkid".into(),
-                phrases: "checkid".into(),
-            },
+            function_spec("checkid", "checkid"),
             Arc::new(|values| {
                 let value = values.first().ok_or("no argument")?;
                 if value.unit_id.as_deref() != Some("km") {
@@ -251,7 +232,6 @@ fn english_prefixed_units_keep_their_ids_in_russian() {
     );
 }
 
-/// Checks that a registered unit ID can end with a digit without becoming a powered unit.
 #[test]
 fn exact_extension_ids_win_over_power_suffixes() {
     let mut engine = engine();
@@ -271,7 +251,6 @@ fn exact_extension_ids_win_over_power_suffixes() {
     );
 }
 
-/// Checks that duplicate unit registrations preserve the first definition.
 #[test]
 fn duplicate_extension_unit_ids_leave_the_original_unit_intact() {
     let mut engine = engine();
@@ -288,7 +267,6 @@ fn duplicate_extension_unit_ids_leave_the_original_unit_intact() {
     check_with(&engine, &[("1 horse in m", "2.4 m")]);
 }
 
-/// Rejects a unit whose ratio overflows when multiplied by the base-unit factor.
 #[test]
 fn extension_unit_with_overflowing_combined_ratio_is_rejected() {
     let mut engine = engine();
@@ -325,13 +303,7 @@ fn global_ppi_sets_both_the_variable_and_css_conversion() {
 fn duplicate_extension_function_ids_are_reported() {
     let mut engine = engine();
     let register = |engine: &mut Engine, id: &str, phrases: &str| {
-        engine.add_function(
-            FunctionSpec {
-                id: id.into(),
-                phrases: phrases.into(),
-            },
-            Arc::new(|_| Ok(10.0.into())),
-        )
+        engine.add_function(function_spec(id, phrases), Arc::new(|_| Ok(10.0.into())))
     };
     for id in ["round", "TOTAL", "e", "m", "("] {
         assert_eq!(
@@ -379,7 +351,6 @@ fn global_em_sets_the_css_conversion_without_shadowing_the_unit() {
     }
 }
 
-/// Checks that extension IDs and aliases cannot occupy built-in document names.
 #[test]
 fn extension_functions_cannot_shadow_document_context() {
     for name in ["ppi", "PPI", "r", "em", "prev"] {
@@ -387,13 +358,7 @@ fn extension_functions_cannot_shadow_document_context() {
             let mut engine = engine();
             assert!(
                 engine
-                    .add_function(
-                        FunctionSpec {
-                            id: id.into(),
-                            phrases: phrases.into()
-                        },
-                        Arc::new(|_| Ok(0.0.into())),
-                    )
+                    .add_function(function_spec(id, phrases), Arc::new(|_| Ok(0.0.into())),)
                     .is_err(),
                 "{id:?} {phrases:?}"
             );
@@ -401,7 +366,6 @@ fn extension_functions_cannot_shadow_document_context() {
     }
 }
 
-/// Checks that numeric lexemes cannot be registered as extension IDs or aliases.
 #[test]
 fn extension_functions_cannot_register_unreachable_numeric_spellings() {
     for name in ["42", "1e2", "0x20", "12:30", ".5", ",5", "2example", "٫5"] {
@@ -412,13 +376,7 @@ fn extension_functions_cannot_register_unreachable_numeric_spellings() {
             });
             assert!(
                 engine
-                    .add_function(
-                        FunctionSpec {
-                            id: id.into(),
-                            phrases: phrases.into()
-                        },
-                        Arc::new(|_| Ok(0.0.into())),
-                    )
+                    .add_function(function_spec(id, phrases), Arc::new(|_| Ok(0.0.into())),)
                     .is_err(),
                 "{id:?} {phrases:?}"
             );
@@ -426,7 +384,6 @@ fn extension_functions_cannot_register_unreachable_numeric_spellings() {
     }
 }
 
-/// Checks that a conflicting unit ID or alias leaves the existing unit intact.
 #[test]
 fn conflicting_extension_units_preserve_the_existing_meaning() {
     let mut engine = engine();

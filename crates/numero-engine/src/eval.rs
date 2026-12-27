@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use crate::big::Big;
 use crate::dates;
 use crate::ext::ExtFunction;
 use crate::functions;
@@ -67,7 +68,7 @@ pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Eval<Value> {
         Expr::Avg => average(scope),
         Expr::Date(word) => dates::date_word(*word, scope.ctx),
         Expr::Now(zone) => Ok(dates::now(*zone, scope.ctx)),
-        Expr::Clock { .. } | Expr::Meridiem(..) => dates::clock(expr, None, scope.ctx),
+        Expr::Clock(_) | Expr::Meridiem(..) => dates::clock(expr, None, scope.ctx),
         Expr::InZone(inner, tz) => dates::in_zone(inner, *tz, scope),
         Expr::Day(day, month) => dates::day_of_month(eval(day, scope)?, *month, scope.ctx),
         Expr::Neg(inner) => negate(eval(inner, scope)?),
@@ -174,17 +175,12 @@ fn with_unit(value: Value, unit: Unit) -> Eval<Value> {
 /// Returns a line error for non-currency units, dates or missing rates.
 fn with_currency(value: Value, code: u16, scope: &Scope<'_>) -> Eval<Value> {
     let q = quantity(value)?;
-    match q.unit {
-        Unit::None => Ok(Value::Q(Quantity {
-            unit: Unit::Currency(code),
-            ..q
-        })),
-        Unit::Currency(from) => Ok(Value::Q(Quantity::with(
-            currency(q.n, from, code, scope)?,
-            Unit::Currency(code),
-        ))),
-        _ => fail(),
-    }
+    let q = if matches!(q.unit, Unit::Currency(_)) {
+        Quantity::with(q.n, q.unit)
+    } else {
+        q
+    };
+    convert_to(q, Unit::Currency(code), scope)
 }
 
 /// Return the scope's cached block sum, using the bottom line's unit (§5).
@@ -317,7 +313,10 @@ fn modulo(a: Quantity, b: Quantity) -> Eval<Quantity> {
 /// # Errors
 /// Returns a line error if either operand's integer part is out of range.
 fn bitwise(op: BinOp, a: Quantity, b: Quantity) -> Eval<Quantity> {
-    let integer = |n: Num| n.map_integer(|d| d.trunc(), f64::trunc).to_i64();
+    let integer = |n: Num| {
+        n.map_integer(|d| d.trunc(), f64::trunc, Big::trunc)
+            .to_i64()
+    };
     let (Some(x), Some(y)) = (integer(a.n), integer(b.n)) else {
         return fail();
     };

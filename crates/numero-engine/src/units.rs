@@ -78,24 +78,16 @@ const fn u(id: &'static str, dim: Dim, ratio: &'static str) -> Builtin {
 /// Build a unit from its id, dimension, base ratio text, and supported prefixes.
 const fn si(id: &'static str, dim: Dim, ratio: &'static str, prefixes: Prefixes) -> Builtin {
     Builtin {
-        id,
-        dim,
-        ratio,
-        offset: "0",
         prefixes,
-        powers: false,
+        ..u(id, dim, ratio)
     }
 }
 
 /// Build a length unit from its id and ratio text, enabling square and cubic forms.
 const fn sq(id: &'static str, ratio: &'static str) -> Builtin {
     Builtin {
-        id,
-        dim: Dim::Length,
-        ratio,
-        offset: "0",
-        prefixes: Prefixes::None,
         powers: true,
+        ..u(id, Dim::Length, ratio)
     }
 }
 
@@ -104,12 +96,8 @@ const fn sq(id: &'static str, ratio: &'static str) -> Builtin {
 /// [`Factor::Pixel`]/[`Factor::Em`].
 const BUILTINS: &[Builtin] = &[
     Builtin {
-        id: "meter",
-        dim: Dim::Length,
-        ratio: "1",
-        offset: "0",
         prefixes: Prefixes::Si,
-        powers: true,
+        ..sq("meter", "1")
     },
     sq("inch", "0.0254"),
     sq("foot", "0.3048"),
@@ -151,20 +139,12 @@ const BUILTINS: &[Builtin] = &[
     u("radian", Dim::Angle, "1"),
     u("degree", Dim::Angle, "0.017453292519943295"),
     Builtin {
-        id: "celsius",
-        dim: Dim::Temperature,
-        ratio: "1",
         offset: "273.15",
-        prefixes: Prefixes::None,
-        powers: false,
+        ..u("celsius", Dim::Temperature, "1")
     },
     Builtin {
-        id: "fahrenheit",
-        dim: Dim::Temperature,
-        ratio: "5/9",
         offset: "459.67",
-        prefixes: Prefixes::None,
-        powers: false,
+        ..u("fahrenheit", Dim::Temperature, "5/9")
     },
     u("kelvin", Dim::Temperature, "1"),
     si("bit", Dim::Data, "1", Prefixes::Data),
@@ -220,10 +200,8 @@ const fn p(id: &'static str, factor: &'static str, negative: bool) -> Prefix {
 /// Build a binary prefix from its id and scale text.
 const fn b(id: &'static str, factor: &'static str) -> Prefix {
     Prefix {
-        id,
-        factor,
         binary: true,
-        negative: false,
+        ..p(id, factor, false)
     }
 }
 
@@ -412,10 +390,7 @@ pub fn unit_index(units: &[UnitDef], id: &str) -> Option<usize> {
 mod tests {
     use super::*;
 
-    const ENV: UnitEnv = UnitEnv {
-        ppi: Num::Float(96.0),
-        em: EmLength::Pixels(Num::Float(16.0)),
-    };
+    use crate::doc::DEFAULT_ENV as ENV;
 
     /// Return the plain test unit for an id in the supplied definitions.
     ///
