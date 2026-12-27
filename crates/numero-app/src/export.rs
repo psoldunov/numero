@@ -54,7 +54,8 @@ pub(crate) fn with_results(text: &str, results: &[LineResult]) -> String {
 /// What Edit → Copy All copies: the lines of `text` that `selection`
 /// touches (every line when it is empty), each followed by ` = ` and its
 /// value in `results` where it has one, a line apart. A selection ending at a
-/// line's start doesn't take that line.
+/// line's start doesn't take that line. Without any `results`, as while they
+/// are paused, the lines are copied as typed.
 pub(crate) fn copy_all(text: &str, results: &[LineResult], selection: Range<usize>) -> String {
     let (first, last) = if selection.start < selection.end {
         let end = selection.end.min(text.len());
@@ -69,6 +70,7 @@ pub(crate) fn copy_all(text: &str, results: &[LineResult], selection: Range<usiz
         .filter(|(index, _)| (first..=last).contains(index))
         .map(|(index, line)| match shown.get(&index) {
             Some(display) => format!("{} = {display}", line.trim_end()),
+            None if results.is_empty() => line.to_owned(),
             None => line.trim_end().to_owned(),
         })
         .collect::<Vec<_>>()
@@ -110,15 +112,18 @@ pub(crate) fn for_path(path: &Path, text: &str, results: &[LineResult]) -> Strin
 const NAME_LENGTH: usize = 40;
 
 /// The file name "Save as…" suggests for a calculation titled `title`:
-/// its letters, digits, spaces and dashes, or "Calculation".
+/// its letters, digits, spaces, dashes and dots, runs of white space made
+/// one space, or "Calculation". Dots at either end are dropped: a leading
+/// one hides the file and Windows drops a trailing one.
 pub(crate) fn file_name(title: Option<&str>) -> String {
-    let name: String = title
+    let kept: String = title
         .unwrap_or_default()
         .chars()
-        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-        .take(NAME_LENGTH)
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || matches!(c, '-' | '_' | '.'))
         .collect();
-    let name = name.trim();
+    let words = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let capped: String = words.chars().take(NAME_LENGTH).collect();
+    let name = capped.trim_matches(['.', ' ']);
     if name.is_empty() {
         "Calculation.txt".to_owned()
     } else {
@@ -235,10 +240,23 @@ mod tests {
     }
 
     #[test]
+    fn copy_all_keeps_the_lines_as_typed_without_results() {
+        assert_eq!(copy_all("1  \n2", &[], 0..0), "1  \n2");
+    }
+
+    #[test]
+    fn the_suggested_name_keeps_dots_and_single_spaces() {
+        assert_eq!(file_name(Some("$9.99 in EUR")), "9.99 in EUR.txt");
+        assert_eq!(file_name(Some("3.5 * 2")), "3.5 2.txt");
+        assert_eq!(file_name(Some("A\tB")), "A B.txt");
+        assert_eq!(file_name(Some(".hidden.")), "hidden.txt");
+    }
+
+    #[test]
     fn the_suggested_name_comes_from_the_title() {
         assert_eq!(file_name(Some("# Trip to Rome")), "Trip to Rome.txt");
         assert_eq!(file_name(Some("../../x")), "x.txt");
-        assert_eq!(file_name(Some("8 / 2")), "8  2.txt");
+        assert_eq!(file_name(Some("8 / 2")), "8 2.txt");
         assert_eq!(file_name(None), "Calculation.txt");
         assert_eq!(file_name(Some("/// *")), "Calculation.txt");
     }
