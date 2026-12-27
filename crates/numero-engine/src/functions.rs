@@ -210,7 +210,6 @@ fn round(args: &[Value]) -> Eval<Value> {
 
 /// Evaluate the given trigonometric function on the argument in radians,
 /// using the scope to convert units and treating unitless input as degrees.
-/// Preserve exact zero at quadrant boundaries while retaining small input angles.
 ///
 /// # Errors
 /// Returns a line error for invalid inputs or an unrepresentable result.
@@ -231,11 +230,6 @@ fn trig(value: Value, f: fn(f64) -> f64, scope: &Scope<'_>) -> Eval<Value> {
         .convert(q.n, from, radian, scope.env)
         .unwrap_or(q.n);
     let result = f(radians.to_f64());
-    let result = if radians.to_f64().abs() >= std::f64::consts::FRAC_PI_2 && result.abs() < 1e-15 {
-        0.0
-    } else {
-        result
-    };
     Ok(Value::plain(clean(result)?))
 }
 

@@ -59,9 +59,7 @@ pub fn eval(expr: &Expr, scope: &Scope<'_>) -> Eval<Value> {
             fmt: *fmt,
         })),
         Expr::Var(name) => scope.vars.get(name).copied().map_or_else(fail, Ok),
-        Expr::Pi => Ok(Value::plain(
-            Num::from_double(std::f64::consts::PI).unwrap_or(Num::ZERO),
-        )),
+        Expr::Pi => Ok(Value::plain(Num::exact(&std::f64::consts::PI.to_string()))),
         Expr::E => Ok(Value::plain(Num::exact(E))),
         Expr::Prev => scope.prev.copied().map_or_else(fail, Ok),
         Expr::Sum => total(scope),

@@ -1074,6 +1074,10 @@ fn byte_order_mark_preserves_headers_and_spans() {
     let values = engine().evaluate_with("\u{feff}5 + 2", &ctx());
     assert_eq!(shown(&values[0]), "7");
     assert_eq!(values[0].spans[0].range.start, 3);
+    check(&[
+        ("\u{feff}rent = 2\nrent + 1", "3"),
+        ("\u{feff}Rent: 2", "2"),
+    ]);
 }
 
 #[test]
@@ -1091,7 +1095,11 @@ fn overflowing_round_precision_keeps_fraction() {
 
 #[test]
 fn tiny_radian_sine_survives_scaling() {
-    check(&[("sin(0.0000000000000001 rad) * 10^16", "1")]);
+    check(&[
+        ("sin(0.0000000000000001 rad) * 10^16", "1"),
+        ("sin(pi rad)", "0"),
+        ("1 / cos(90)", "16,331,239,353,195,368.21"),
+    ]);
 }
 
 #[test]
