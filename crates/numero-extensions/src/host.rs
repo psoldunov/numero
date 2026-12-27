@@ -21,6 +21,9 @@ use rquickjs::{
     String as JsString, Value,
 };
 
+mod jobs;
+
+use self::jobs::{Execution, drain_jobs};
 use crate::convert::{self, TextBudget, coerce_text, exception_text};
 use crate::files::{ScriptFile, read_source};
 
@@ -271,7 +274,7 @@ fn serve(
     events_tx: &SyncSender<Result<Vec<Event>, String>>,
     calls: &Receiver<Call>,
 ) {
-    let deadline = Rc::new(Cell::new(None::<Instant>));
+    let deadline = Rc::new(Execution::default());
     let (_runtime, context) = match runtime(&deadline) {
         Ok(pair) => pair,
         Err(error) => {
@@ -305,37 +308,17 @@ fn serve(
             if Instant::now() >= request.deadline {
                 continue;
             }
-            deadline.set(Some(request.deadline));
-            let result = invoke(&ctx, &functions, &length, &request);
+            deadline.end.set(Some(request.deadline));
+            let result = invoke(&ctx, &deadline, &functions, &length, &request);
             let result = if Instant::now() >= request.deadline {
                 Err(TIMED_OUT.into())
             } else {
                 result
             };
-            deadline.set(None);
+            deadline.end.set(None);
             let _ = request.reply.send(result);
         }
     });
-}
-
-/// Drains queued jobs after `result` in `ctx` under its active interrupt deadline.
-///
-/// # Errors
-/// Preserves a synchronous failure, otherwise rethrows a failed job's exception.
-fn drain_jobs<T>(ctx: &Ctx<'_>, result: rquickjs::Result<T>) -> rquickjs::Result<T> {
-    let thrown = result.is_err().then(|| ctx.catch());
-    let jobs = ctx
-        .drain_jobs()
-        .map_err(|error| match error.into_value(ctx) {
-            Ok(value) => ctx.throw(value),
-            Err(error) => error,
-        });
-    if let Some(thrown) = thrown {
-        ctx.throw(thrown);
-        return result;
-    }
-    jobs?;
-    result
 }
 
 /// Creates a memory- and stack-limited runtime and context with the given interrupt deadline.
@@ -343,13 +326,13 @@ fn drain_jobs<T>(ctx: &Ctx<'_>, result: rquickjs::Result<T>) -> rquickjs::Result
 /// # Errors
 ///
 /// Propagates failure to create the runtime or context.
-fn runtime(deadline: &Rc<Cell<Option<Instant>>>) -> rquickjs::Result<(Runtime, Context)> {
+fn runtime(deadline: &Rc<Execution>) -> rquickjs::Result<(Runtime, Context)> {
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(MEMORY_LIMIT);
     runtime.set_max_stack_size(STACK_LIMIT);
     let deadline = Rc::clone(deadline);
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        deadline.get().is_some_and(|t| Instant::now() >= t)
+        deadline.end.get().is_some_and(|t| Instant::now() >= t)
     })));
     let context = Context::full(&runtime)?;
     Ok((runtime, context))
@@ -366,7 +349,7 @@ fn push(events: &Events, event: Event) {
 /// with per-file evaluation deadlines and appends startup events to `events`.
 fn load_scripts<'js>(
     ctx: &Ctx<'js>,
-    deadline: &Cell<Option<Instant>>,
+    deadline: &Execution,
     events: &Events,
     functions: Weak<Functions>,
     length: &Rc<Function<'js>>,
@@ -415,7 +398,7 @@ fn append_host_event(events: &Events, budget: &LogBudget, line: String, is_error
 /// `events` within `budget`, checking string lengths with `length`.
 fn run_file<'js>(
     ctx: &Ctx<'js>,
-    deadline: &Cell<Option<Instant>>,
+    deadline: &Execution,
     events: &Events,
     budget: &LogBudget,
     length: &Function<'js>,
@@ -426,8 +409,13 @@ fn run_file<'js>(
     options.strict = false;
     options.filename = Some(name.to_string());
     let end = Instant::now() + FILE_TIMEOUT;
-    deadline.set(Some(end));
-    let result = drain_jobs(ctx, ctx.eval_with_options::<(), _>(source, options));
+    deadline.end.set(Some(end));
+    let result = drain_jobs(
+        ctx,
+        deadline,
+        ctx.eval_with_options::<(), _>(source, options),
+        true,
+    );
     if result.is_err() || Instant::now() >= end {
         let mut text = TextBudget::new(&budget.startup, length, LOG_BYTES);
         let thrown = ctx.catch();
@@ -443,7 +431,7 @@ fn run_file<'js>(
             append_host_event(events, budget, DIAGNOSTIC_TRUNCATED.into(), true);
         }
     }
-    deadline.set(None);
+    deadline.end.set(None);
 }
 
 /// Formats the exception `thrown` within the `text` allowance, substituting
@@ -642,7 +630,7 @@ fn append_log<'js>(
     Ok(())
 }
 
-/// Invokes the function selected by `request` in `ctx` using the worker's `functions`.
+/// Invokes `request` in `ctx` using `functions` and `length`, draining jobs within `deadline`.
 ///
 /// # Errors
 ///
@@ -650,6 +638,7 @@ fn append_log<'js>(
 /// or returns an invalid value.
 fn invoke<'js>(
     ctx: &Ctx<'js>,
+    deadline: &Execution,
     functions: &Functions,
     length: &Function<'js>,
     request: &Call,
@@ -671,7 +660,12 @@ fn invoke<'js>(
     let values = prepared.map_err(|e| e.to_string())?;
     let available = Cell::new(LOG_BYTES);
     let mut text = TextBudget::new(&available, length, LOG_BYTES);
-    match drain_jobs(ctx, function.call::<_, Value<'_>>((values,))) {
+    match drain_jobs(
+        ctx,
+        deadline,
+        function.call::<_, Value<'_>>((values,)),
+        false,
+    ) {
         Ok(result) => {
             convert::script_value(&result, &mut text).map_err(|e| format!("extension result: {e}"))
         }

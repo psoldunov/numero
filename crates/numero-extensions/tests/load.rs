@@ -644,3 +644,57 @@ fn calls_drain_jobs_before_the_next_call() {
     assert_eq!(result(&engine, "jobcount(1)").as_deref(), Some("0"));
     assert_eq!(result(&engine, "jobcount(1)").as_deref(), Some("1"));
 }
+
+#[test]
+fn timed_out_jobs_do_not_delay_later_files_or_calls() {
+    let (engine, log, _) = loaded(&[
+        (
+            "a.js",
+            "function again() { Promise.resolve().then(again); } again(); again();",
+        ),
+        ("b.js", "numi.addFunction({id:'fastafterjobs'}, () => 17);"),
+        ("c.js", "numi.setVariable('lastfile', 23);"),
+    ]);
+    assert_eq!(log.errors().count(), 1, "{log:?}");
+    assert!(
+        log.errors()
+            .next()
+            .expect("timeout")
+            .contains("ran longer than")
+    );
+    assert_eq!(result(&engine, "lastfile").as_deref(), Some("23"));
+    let started = Instant::now();
+    assert_eq!(result(&engine, "fastafterjobs(1)").as_deref(), Some("17"));
+    assert!(started.elapsed() < Duration::from_millis(200));
+}
+
+#[test]
+fn throwing_startup_jobs_do_not_delay_their_siblings() {
+    let (engine, log, _) = loaded(&[
+        (
+            "a.js",
+            "queueMicrotask(() => { throw new Error('first job'); }); queueMicrotask(() => { throw new Error('second job'); }); queueMicrotask(() => { globalThis.finished = 31; });",
+        ),
+        (
+            "b.js",
+            "numi.setVariable('siblingsfinished', globalThis.finished || 0);",
+        ),
+    ]);
+    assert_eq!(log.errors().count(), 1, "{log:?}");
+    assert!(
+        log.errors()
+            .next()
+            .expect("job error")
+            .contains("first job")
+    );
+    assert_eq!(result(&engine, "siblingsfinished").as_deref(), Some("31"));
+}
+
+#[test]
+fn throwing_call_jobs_preserve_the_normal_return_value() {
+    let (engine, _, _) = loaded(&[(
+        "calls.js",
+        "numi.addFunction({id:'valuebeforejob'}, () => { queueMicrotask(() => { throw new Error('later job'); }); return 19; });",
+    )]);
+    assert_eq!(result(&engine, "valuebeforejob(1)").as_deref(), Some("19"));
+}
