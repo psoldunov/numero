@@ -8,7 +8,6 @@ mod common;
 use common::{check, ctx, engine, shown};
 use numero_engine::{Config, Engine, LineKind, TokenClass};
 
-/// Checks arithmetic operators, decimal precision and mathematical domain errors.
 #[test]
 fn arithmetic() {
     check(&[
@@ -60,7 +59,6 @@ fn precedence() {
     ]);
 }
 
-/// Checks calculator operations written as English phrases.
 #[test]
 fn word_operators() {
     check(&[
@@ -82,7 +80,6 @@ fn word_operators() {
     ]);
 }
 
-/// Checks bitwise operations and shifts.
 #[test]
 fn bitwise() {
     check(&[
@@ -292,7 +289,6 @@ fn length_area_volume() {
     ]);
 }
 
-/// Checks conversions among mass, time, angle and temperature units.
 #[test]
 fn mass_time_angle_temperature() {
     check(&[
@@ -413,7 +409,6 @@ fn currencies() {
     ]);
 }
 
-/// Checks that currency conversion fails when no rate is available.
 #[test]
 fn currencies_without_rates_have_no_result() {
     let engine = Engine::new(Config::default());
@@ -514,7 +509,6 @@ fn dates_and_times() {
     ]);
 }
 
-/// Checks that the results preserve the original document line boundaries.
 #[test]
 fn every_line_gets_a_result() {
     let doc = "1\n\n# h\n// c\nfoo\n2 +\n$1 in XYZ";
@@ -533,7 +527,6 @@ fn every_line_gets_a_result() {
     );
 }
 
-/// Checks that highlighting uses ordered, non-overlapping byte ranges.
 #[test]
 fn spans_are_ordered_disjoint_and_in_bounds() {
     let doc = "Label: $9 for coffee + 20% of 5 km in miles // note\nv = sqrt(16) + 0xFF\n# Head\n\"q\" 2:30 pm HKT in Berlin\nκόσμε 5 €\n1 000 + GMT+3";
@@ -554,7 +547,6 @@ fn spans_are_ordered_disjoint_and_in_bounds() {
     }
 }
 
-/// Checks highlighting for arithmetic, units and document syntax.
 #[test]
 fn highlight_classes() {
     let line = "Label: v = $9 in EUR + sqrt(4) // hi";
@@ -582,7 +574,6 @@ fn highlight_classes() {
     assert_eq!(classes, expect);
 }
 
-/// Checks highlighting of headings and recognized units.
 #[test]
 fn header_and_unit_spans() {
     let results = engine().evaluate_with("# Sample\n5 inches in cm", &ctx());
@@ -599,7 +590,6 @@ fn header_and_unit_spans() {
     );
 }
 
-/// Checks the displayed results from a document combining several calculator features.
 #[test]
 fn sample_document() {
     let results = engine().evaluate_with(
@@ -664,7 +654,6 @@ fn locales() {
     common::check_with(&engine, &[("heute", "10/14/26")]);
 }
 
-/// Checks throughput for 1,000 mixed lines, with a larger budget for debug builds.
 #[test]
 fn thousand_lines_evaluate_quickly() {
     let lines = [
@@ -692,13 +681,11 @@ fn thousand_lines_evaluate_quickly() {
     assert!(elapsed.as_millis() < budget, "1,000 lines took {elapsed:?}");
 }
 
-/// Checks that a duration beyond Chrono's range produces a line error.
 #[test]
 fn audit_duration_beyond_chrono_limit_is_a_line_error() {
     check(&[("today + 1e16", "ERR")]);
 }
 
-/// Checks that a converted Unix time with an out-of-range wall date produces a line error.
 #[test]
 fn audit_local_date_beyond_chrono_limit_is_a_line_error() {
     let tokyo = numero_engine::EvalContext {
@@ -709,7 +696,6 @@ fn audit_local_date_beyond_chrono_limit_is_a_line_error() {
     assert_eq!(shown(&results[0]), "ERR");
 }
 
-/// Checks that clocks in Berlin's skipped hour move forward by one hour.
 #[test]
 fn audit_clock_moves_forward_through_dst_gap() {
     let berlin = numero_engine::EvalContext {
@@ -721,7 +707,6 @@ fn audit_clock_moves_forward_through_dst_gap() {
     assert_eq!(shown(&results[1]), "3:30 AM");
 }
 
-/// Checks that a skipped clock time advances by Lord Howe's half-hour offset change.
 #[test]
 fn audit_clock_uses_actual_dst_gap_length() {
     let lord_howe = numero_engine::EvalContext {
@@ -732,13 +717,11 @@ fn audit_clock_uses_actual_dst_gap_length() {
     assert_eq!(shown(&results[0]), "2:45 AM");
 }
 
-/// Checks that the minimum signed 64-bit exponent can be evaluated.
 #[test]
 fn audit_minimum_i64_exponent_is_evaluated() {
     check(&[("2 ^ (-9223372036854775808)", "0")]);
 }
 
-/// Checks the precision and range of products, quotients, powers, and unit conversions.
 #[test]
 fn audit_wide_decimal_arithmetic() {
     check(&[
@@ -761,7 +744,6 @@ fn audit_wide_decimal_arithmetic() {
     ]);
 }
 
-/// Checks that non-finite arithmetic or conversions cannot produce a displayed result.
 #[test]
 fn audit_nonfinite_results_are_line_errors() {
     check(&[("1e200 * 1e200", "ERR"), ("1e308 km in mm", "ERR")]);
@@ -769,13 +751,11 @@ fn audit_nonfinite_results_are_line_errors() {
     assert_eq!(result.grand_total, None);
 }
 
-/// Checks that factorial rejects a negative integer and evaluates a negative fraction.
 #[test]
 fn audit_factorial_rejects_negative_integer_poles() {
     check(&[("fact(-2)", "ERR"), ("fact(-0.5)", "1.77")]);
 }
 
-/// Checks midpoint rounding, scientific exponent carry, and negative zero display.
 #[test]
 fn audit_scientific_rounding_is_half_up() {
     check(&[
@@ -786,7 +766,6 @@ fn audit_scientific_rounding_is_half_up() {
     ]);
 }
 
-/// Checks that overflowing radix literals invalidate the line without dropping the token.
 #[test]
 fn overflowing_radix_literals_have_no_result() {
     let binary = format!("0b1{} in decimal", "0".repeat(127));
@@ -803,7 +782,6 @@ fn overflowing_radix_literals_have_no_result() {
     ]);
 }
 
-/// Keeps an out-of-range decimal in the calculation as an invalid number.
 #[test]
 fn overflowing_decimal_literals_have_no_result() {
     let result = engine().evaluate_document("100\n1e309 + 2\n3 + 4", &ctx());
@@ -820,14 +798,12 @@ fn overflowing_decimal_literals_have_no_result() {
     check(&[("x = 1e309", "ERR"), ("1e309", "ERR"), ("1 // 1e309", "1")]);
 }
 
-/// Restarts the grand total after a call missing the radicand.
 #[test]
 fn root_with_one_argument_restarts_the_grand_total() {
     let result = engine().evaluate_document("5\nroot(3)\n2", &ctx());
     assert_eq!(result.grand_total.as_deref(), Some("2"));
 }
 
-/// Rejects relative dates and clocks when UTC now has no representable local date.
 #[test]
 fn context_now_outside_the_local_date_range_is_a_line_error() {
     let context = numero_engine::EvalContext {
@@ -906,7 +882,6 @@ fn short_date_and_time_formats_preserve_the_value_selection() {
     );
 }
 
-/// Checks AM/PM in each of the supported 12-hour regions and in the default locale.
 #[test]
 fn short_clocks_follow_the_region() {
     for tag in [
@@ -931,7 +906,6 @@ fn short_clocks_follow_the_region() {
     }
 }
 
-/// Checks numeric dates and short clocks across the available regional formats.
 #[test]
 fn configured_short_dates_and_times_are_numeric() {
     for tag in [
@@ -1011,7 +985,6 @@ fn rounding_a_float_beyond_its_precision_keeps_it_finite() {
     ]);
 }
 
-/// Checks case-sensitive unit symbols inside folded area and volume phrases.
 #[test]
 fn powered_unit_templates_preserve_symbol_case() {
     check(&[
@@ -1022,7 +995,6 @@ fn powered_unit_templates_preserve_symbol_case() {
     ]);
 }
 
-/// Checks that Russian and English prefix names work in the Russian vocabulary.
 #[test]
 fn localized_prefix_names_apply_to_plain_and_powered_units() {
     let mut engine = engine();
@@ -1037,7 +1009,6 @@ fn localized_prefix_names_apply_to_plain_and_powered_units() {
     );
 }
 
-/// Checks that an overflowing amount with a currency or unit breaks the total.
 #[test]
 fn overflowing_quantities_with_units_break_the_total() {
     let engine = engine();
@@ -1053,14 +1024,12 @@ fn overflowing_quantities_with_units_break_the_total() {
     }
 }
 
-/// Checks that empty function results cannot recover a failed grand total.
 #[test]
 fn a_wrong_arity_call_cannot_reset_a_broken_total() {
     let result = engine().evaluate_document("1 / 0\nlog 100\n3", &ctx());
     assert_eq!(result.grand_total, None);
 }
 
-/// Checks that clocks keep their colons and numeric labels still parse.
 #[test]
 fn only_valid_clock_colons_escape_label_parsing() {
     check(&[
@@ -1073,13 +1042,11 @@ fn only_valid_clock_colons_escape_label_parsing() {
     ]);
 }
 
-/// Checks that conversion succeeds when only the intermediate base value overflows.
 #[test]
 fn conversion_can_cancel_unit_scales_before_overflow() {
     check(&[("1e308 GB in TB", "1E305 TB")]);
 }
 
-/// Checks that equivalent fractions round to the same wide decimal.
 #[test]
 fn wide_division_rounds_a_quotient_that_already_fits() {
     check(&[(
@@ -1088,7 +1055,6 @@ fn wide_division_rounds_a_quotient_that_already_fits() {
     )]);
 }
 
-/// Checks scientific display of decimals at the exponent limit.
 #[test]
 fn scientific_output_strips_zeros_stored_at_the_exponent_limit() {
     check(&[
@@ -1108,4 +1074,58 @@ fn byte_order_mark_preserves_headers_and_spans() {
     let values = engine().evaluate_with("\u{feff}5 + 2", &ctx());
     assert_eq!(shown(&values[0]), "7");
     assert_eq!(values[0].spans[0].range.start, 3);
+}
+
+#[test]
+fn discarded_values_do_not_consume_nesting() {
+    check(&[("1 quux 2(3)", "1"), ("1 quux 2% quux 3", "1")]);
+    let result = engine().evaluate_document(&"1 quux ".repeat(200), &ctx());
+    assert_eq!(shown(&result.lines[0]), "1");
+    assert_eq!(result.grand_total.as_deref(), Some("1"));
+}
+
+#[test]
+fn overflowing_round_precision_keeps_fraction() {
+    check(&[("round(1.5; 4294967296)", "1.5")]);
+}
+
+#[test]
+fn tiny_radian_sine_survives_scaling() {
+    check(&[("sin(0.0000000000000001 rad) * 10^16", "1")]);
+}
+
+#[test]
+fn hebrew_language_uses_israeli_dates() {
+    assert_eq!(
+        numero_engine::date_time_locale("he"),
+        Some(chrono::Locale::he_IL)
+    );
+}
+
+#[test]
+fn short_localized_words_take_prefix_names() {
+    for (locale, cases) in [
+        (
+            "zh-Hant",
+            vec![
+                ("5 千米 in m", "5,000 m"),
+                ("5 平方千米 in m²", "5,000,000 m²"),
+                ("5 毫公克 in g", "0.01 g"),
+            ],
+        ),
+        (
+            "ko",
+            vec![
+                ("5000 밀리초 in s", "5 s"),
+                ("5 킬로미터 in m", "5,000 m"),
+                ("5 킬로그램 in g", "5,000 g"),
+            ],
+        ),
+        ("zh-Hans", vec![("5 兆字节 in B", "5,000,000 B")]),
+    ] {
+        let mut engine = engine();
+        engine.set_locale(locale).unwrap();
+        common::check_with(&engine, &cases);
+    }
+    check(&[("5 kilos", "5")]);
 }
