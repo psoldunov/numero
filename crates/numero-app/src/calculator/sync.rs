@@ -189,8 +189,8 @@ impl Calculator {
                 self.schedule_save(cx);
             } else {
                 self.current = None;
-                self.open_last(window, cx);
                 self.show_notice("Deleted in the calculations folder", cx);
+                self.open_last(window, cx);
             }
         }
     }
@@ -309,24 +309,37 @@ impl Calculator {
         self.in_window(cx, Self::open_last);
     }
 
-    /// Opens in `window` the calculation open last in the library. An empty
-    /// library shows an empty calculation, written once the user types, so a
-    /// new synced folder gets no file it didn't ask for. The footer says
-    /// when none can be opened.
+    /// Opens in `window` what [`last_calculation`] finds in the library, and
+    /// says in the footer when it could read none.
     pub(super) fn open_last(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(library) = self.library.as_mut() else {
             return;
         };
-        if library.is_empty() {
-            self.show(None, "", window, cx);
-            return;
+        let (id, text, failure) = last_calculation(library, "");
+        self.show(id, &text, window, cx);
+        if let Some(failure) = failure {
+            self.show_notice(failure, cx);
         }
-        match library.open_last() {
-            Ok((id, text)) => self.show(Some(id), &text, window, cx),
-            Err(error) => {
-                tracing::error!(%error, "couldn't open a calculation");
-                self.show_notice("Couldn't open a calculation", cx);
-            }
+    }
+}
+
+/// Returns the calculation open last in `library`, its text, and what the
+/// footer should say. An empty library gives `blank` with no file, written
+/// once the user types, so a new synced folder gets no file it didn't ask
+/// for. One whose calculations can't be read gives no file either, and an
+/// empty text, so that typing brings back nothing shown before.
+pub(super) fn last_calculation(
+    library: &mut Library,
+    blank: &str,
+) -> (Option<CalculationId>, String, Option<&'static str>) {
+    if library.is_empty() {
+        return (None, blank.to_owned(), None);
+    }
+    match library.open_last() {
+        Ok((id, text)) => (Some(id), text, None),
+        Err(error) => {
+            tracing::error!(%error, "couldn't open a calculation");
+            (None, String::new(), Some("Couldn't open a calculation"))
         }
     }
 }

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 
-use super::saving::set_writable;
-use super::{kept_in, library_in, open, text, type_document, with_view};
+use super::saving::{notice, set_writable};
+use super::{first_run_in, kept_in, library_in, open, text, type_document, with_view};
 use crate::calculator::sync::follow_scan;
 use crate::calculator::{Calculator, Sources};
 use crate::library::{CalculationId, Entry, scan};
@@ -657,5 +657,82 @@ fn a_delete_armed_over_unsaved_edits_survives_their_save(cx: &mut TestAppContext
         calculator.delete_pressed(&second, window, cx);
     });
 
+    assert!(!path_of(dir.path(), &second).exists());
+}
+
+/// Bytes that aren't UTF-8 text, which no calculation can be read from.
+const UNREADABLE: [u8; 2] = [0xff, 0xfe];
+
+/// Returns what every file in `folder` holds, sorted.
+fn contents(folder: &Path) -> Vec<Vec<u8>> {
+    let mut held: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    held.sort();
+    held
+}
+
+/// Checks that `view` shows an empty calculation with no file and says none
+/// could be opened, then that typing saves only the new text, adding it to
+/// what `folder` held.
+fn shows_nothing_and_saves_only_what_is_typed(
+    view: &Entity<Calculator>,
+    folder: &Path,
+    cx: &mut VisualTestContext,
+) {
+    assert_eq!(text(view, cx), "");
+    assert_eq!(notice(view, cx), "Couldn't open a calculation");
+    view.read_with(cx, |calculator, _| assert_eq!(calculator.current, None));
+    let mut expected = contents(folder);
+    expected.push(b"1".to_vec());
+    expected.sort();
+
+    type_document(view, "1", cx);
+    let_save(cx);
+
+    assert_eq!(contents(folder), expected);
+}
+
+#[gpui::test]
+fn a_start_with_nothing_readable_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("calculations");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("Bad.txt"), UNREADABLE).unwrap();
+
+    let (view, cx) = open(cx, first_run_in(dir.path()));
+
+    shows_nothing_and_saves_only_what_is_typed(&view, &folder, cx);
+}
+
+#[gpui::test]
+fn a_folder_with_nothing_readable_gets_none_of_the_old_text(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let synced = dir.path().join("synced");
+    std::fs::create_dir(&synced).unwrap();
+    std::fs::write(synced.join("Bad.txt"), UNREADABLE).unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+
+    with_view(&view, cx, |calculator, _, cx| {
+        calculator
+            .set_calculations_dir(Some(synced.clone()), cx)
+            .unwrap();
+    });
+
+    shows_nothing_and_saves_only_what_is_typed(&view, &synced, cx);
+}
+
+#[gpui::test]
+fn a_deletion_leaving_nothing_readable_stays_deleted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, kept_in(dir.path()));
+    let (first, second) = two_calculations(&view, "gone", cx);
+
+    std::fs::write(path_of(dir.path(), &first), UNREADABLE).unwrap();
+    std::fs::remove_file(path_of(dir.path(), &second)).unwrap();
+    rescan(&view, cx);
+
+    shows_nothing_and_saves_only_what_is_typed(&view, &dir.path().join("calculations"), cx);
     assert!(!path_of(dir.path(), &second).exists());
 }

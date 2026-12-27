@@ -189,7 +189,10 @@ impl Calculator {
             tracing::info!(folder = %library.folder().display(), "opening the calculations");
         }
         let welcome = kept::welcome(cx);
-        let (current, text) = open_last(library.as_mut(), welcome);
+        let (current, text, failure) = library.as_mut().map_or_else(
+            || (None, welcome.to_owned(), None),
+            |library| sync::last_calculation(library, welcome),
+        );
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(false)
@@ -273,6 +276,9 @@ impl Calculator {
         calculator.apply_appearance(window, cx);
         calculator.evaluate(cx);
         calculator.watch_library(cx);
+        if let Some(failure) = failure {
+            calculator.show_notice(failure, cx);
+        }
         calculator
     }
 
@@ -398,24 +404,6 @@ impl Calculator {
             .read(cx)
             .line_height()
             .unwrap_or(self.text_size() * 1.5)
-    }
-}
-
-/// Returns the calculation open last in `library` and its text, or
-/// `welcome` with no file when nothing is kept: an empty folder gets a file
-/// only once the user types.
-fn open_last(library: Option<&mut Library>, welcome: &str) -> (Option<CalculationId>, String) {
-    let kept = library.filter(|library| !library.is_empty());
-    let opened = kept.and_then(|library| match library.open_last() {
-        Ok(opened) => Some(opened),
-        Err(error) => {
-            tracing::error!(%error, "couldn't open a calculation; edits won't be saved");
-            None
-        }
-    });
-    match opened {
-        Some((id, text)) => (Some(id), text),
-        None => (None, welcome.to_owned()),
     }
 }
 
