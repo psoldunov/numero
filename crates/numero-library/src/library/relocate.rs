@@ -92,6 +92,9 @@ impl Library {
             }) {
                 Ok((new, ())) => moved.push((id.clone(), new)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if let Err(error) = files::calculations(&self.folder) {
+                        return (moved, Some(error));
+                    }
                     tracing::warn!(%id, "a calculation vanished before it could move");
                 }
                 Err(error) => {

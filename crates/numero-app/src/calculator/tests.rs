@@ -15,7 +15,10 @@ use crate::settings::{MAX_ZOOM, MIN_ZOOM, SettingsFile};
 /// Sources kept under `dir`, as the app keeps them under the user's, whose
 /// library holds the welcome sample in a file when it held nothing.
 pub(super) fn kept_in(dir: &Path) -> Sources {
-    library_in(dir).create(SAMPLE).unwrap();
+    let mut library = library_in(dir);
+    if library.is_empty() {
+        library.create(SAMPLE).unwrap();
+    }
     first_run_in(dir)
 }
 
