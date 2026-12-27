@@ -11,5 +11,10 @@
 .idea/
 .vscode/
 
+# Local env files
+.env*
+!.env.example
+!.envrc
+
 # Ensemblr compute-queue logs
 /.context/
