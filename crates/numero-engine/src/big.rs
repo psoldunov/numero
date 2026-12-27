@@ -242,7 +242,7 @@ impl Big {
     /// Assemble the unsigned mantissa from 16-bit words, high to low, then multiply
     /// or divide by ten once per exponent step, rounding in binary each time.
     /// Apply the decimal's sign to the resulting double.
-    pub fn to_f64(self) -> f64 {
+    pub fn to_foundation_f64(self) -> f64 {
         let magnitude = (0..u128::BITS / u16::BITS).rev().fold(0.0, |value, index| {
             let word = ((self.mantissa >> (index * u16::BITS)) & u128::from(u16::MAX)) as u16;
             value * 65536.0 + f64::from(word)
@@ -258,7 +258,7 @@ impl Big {
     }
 
     /// Round this decimal to its nearest binary floating-point value.
-    pub fn to_nearest_f64(self) -> f64 {
+    pub fn to_f64(self) -> f64 {
         let sign = if self.negative { "-" } else { "" };
         format!("{sign}{}e{}", self.mantissa, self.exponent)
             .parse()
