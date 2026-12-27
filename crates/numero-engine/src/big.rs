@@ -187,9 +187,7 @@ impl Big {
         let mut mantissa = i128::try_from(self.mantissa).ok()?;
         let mut scale = 0u32;
         if self.exponent >= 0 {
-            for _ in 0..self.exponent {
-                mantissa = mantissa.checked_mul(10)?;
-            }
+            mantissa = mantissa.checked_mul(10i128.checked_pow(self.exponent.unsigned_abs())?)?;
         } else {
             scale = self.exponent.unsigned_abs();
         }
@@ -423,9 +421,7 @@ impl Big {
             return None;
         }
         let mut value = i128::try_from(self.mantissa).ok()?;
-        for _ in 0..self.exponent {
-            value = value.checked_mul(10)?;
-        }
+        value = value.checked_mul(10i128.checked_pow(self.exponent.unsigned_abs())?)?;
         Some(if self.negative { -value } else { value })
     }
 

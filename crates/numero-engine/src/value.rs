@@ -5,6 +5,7 @@ use std::fmt::Write;
 use chrono::{DateTime, Locale, NaiveDateTime, Offset, Timelike};
 use chrono_tz::Tz;
 
+use crate::big::Big;
 use crate::format;
 use crate::num::Num;
 use crate::units::{Dim, UnitRef, UnitTable, unit_index};
@@ -81,11 +82,7 @@ impl Moment {
 impl Quantity {
     /// Create a unitless decimal-format quantity from the given number.
     pub fn plain(n: Num) -> Self {
-        Self {
-            n,
-            unit: Unit::None,
-            fmt: NumFmt::Decimal,
-        }
+        Self::with(n, Unit::None)
     }
 
     /// Create a decimal-format quantity from the given number and unit.
@@ -182,7 +179,9 @@ fn compound_duration(q: &Quantity, vocab: &Vocab, config: &Config) -> Option<Str
     let mut parts = Vec::new();
     for (i, id) in DURATION_CHAIN.iter().enumerate().skip(start) {
         let size = ratio(id)?;
-        let count = remaining.div(size)?.map_integer(|d| d.trunc(), f64::trunc);
+        let count = remaining
+            .div(size)?
+            .map_integer(|d| d.trunc(), f64::trunc, Big::trunc);
         remaining = remaining.sub(count.mul(size));
         if i == start || !count.is_zero() {
             let unit = UnitRef::plain(unit_index(&vocab.units, id)?);

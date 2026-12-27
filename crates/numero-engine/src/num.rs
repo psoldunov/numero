@@ -270,21 +270,17 @@ impl Num {
         }
     }
 
-    /// Apply an integer rounding (`trunc`, `floor`, `ceil`). A `Big` takes
-    /// the same rounding, recognised by what `op` does to ±0.5.
-    pub fn map_integer(self, op: fn(Decimal) -> Decimal, float_op: fn(f64) -> f64) -> Self {
+    /// Apply the supplied decimal, float and wide-decimal integer rounding operations,
+    /// returning the rounded value in its original representation where possible.
+    pub fn map_integer(
+        self,
+        op: fn(Decimal) -> Decimal,
+        float_op: fn(f64) -> f64,
+        big_op: fn(Big) -> Big,
+    ) -> Self {
         match self {
             Num::Dec(d) => Num::Dec(op(d)),
-            Num::Big(b) => {
-                let half = Decimal::new(5, 1);
-                let rounded = match (op(-half) < Decimal::ZERO, op(half) > Decimal::ZERO) {
-                    (false, false) => b.trunc(),
-                    (true, false) => b.floor(),
-                    (false, true) => b.ceil(),
-                    (true, true) => b.round_dp(0),
-                };
-                Num::from_big(rounded)
-            }
+            Num::Big(b) => Num::from_big(big_op(b)),
             Num::Float(f) => Num::Float(float_op(f)),
         }
     }
