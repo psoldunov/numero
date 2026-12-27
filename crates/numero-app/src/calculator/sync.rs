@@ -321,7 +321,7 @@ impl Calculator {
             self.show(None, "", window, cx);
             return;
         }
-        match library.open_last("") {
+        match library.open_last() {
             Ok((id, text)) => self.show(Some(id), &text, window, cx),
             Err(error) => {
                 tracing::error!(%error, "couldn't open a calculation");

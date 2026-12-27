@@ -79,7 +79,7 @@ fn saving_after_an_external_change_writes_a_conflict_copy() {
         ids(&library),
         vec!["Newer.txt", "Rent (conflict).txt", "Rent.txt", "Older.txt"]
     );
-    assert_eq!(setup.open().open_last("").unwrap().0, copy);
+    assert_eq!(setup.open().open_last().unwrap().0, copy);
     assert_eq!(library.rescan().modified, vec![rent.clone()]);
 
     let again = library.save(&rent, "Rent\nmine again").unwrap();
@@ -250,7 +250,7 @@ fn failed_listing_does_not_remove_known_calculations() {
 
     fs::rename(elsewhere, setup.folder()).unwrap();
     assert!(library.rescan().is_empty());
-    assert_eq!(setup.open().open_last("").unwrap().0, rent);
+    assert_eq!(setup.open().open_last().unwrap().0, rent);
 }
 
 /// Checks that a file becoming readable is reported once.

@@ -403,7 +403,7 @@ impl Calculator {
 /// only once the user types.
 fn open_last(library: Option<&mut Library>, welcome: &str) -> (Option<CalculationId>, String) {
     let kept = library.filter(|library| !library.is_empty());
-    let opened = kept.and_then(|library| match library.open_last("") {
+    let opened = kept.and_then(|library| match library.open_last() {
         Ok(opened) => Some(opened),
         Err(error) => {
             tracing::error!(%error, "couldn't open a calculation; edits won't be saved");

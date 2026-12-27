@@ -22,7 +22,7 @@ fn move_into_carries_files_order_and_last_open_over() {
     assert_eq!(setup.listing(), Vec::<String>::new());
     assert_eq!(listing(&target), vec!["Food.txt", "Rent.txt"]);
     assert_eq!(ids(&moved), vec!["Food.txt", "Rent.txt"]);
-    assert_eq!(moved.open_last("").unwrap().0, rent);
+    assert_eq!(moved.open_last().unwrap().0, rent);
     let reopened = Library::open(&target, &setup.state());
     assert_eq!(ids(&reopened), vec!["Food.txt", "Rent.txt"]);
     assert_eq!(moved.save(&rent, "Rent\n2").unwrap(), Saved::Written);

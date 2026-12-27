@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use crate::Entry;
 use crate::files;
 use crate::id::CalculationId;
-use crate::migrate;
 use crate::state;
 
 /// The calculations in one folder.
@@ -58,7 +57,7 @@ impl fmt::Debug for Library {
 
 impl Library {
     /// Opens the library in `folder` with its metadata in `state_dir`.
-    /// Creates a new library's folder, converts any legacy files, and
+    /// Creates a new library's folder and
     /// reconciles the saved order with the files when the folder can be listed.
     pub fn open(folder: &Path, state_dir: &Path) -> Self {
         let key = state::key(folder);
@@ -80,14 +79,10 @@ impl Library {
             reported: HashMap::new(),
             stamps: HashMap::new(),
         };
-        let migrated = migrate::run(folder, state_dir);
-        if let Some(migrated) = &migrated {
-            library.adopt(migrated);
-        }
         match files::calculations(folder) {
             Ok(on_disk) => {
                 let (added, removed) = library.reconcile(on_disk);
-                if is_new || migrated.is_some() || !added.is_empty() || !removed.is_empty() {
+                if is_new || !added.is_empty() || !removed.is_empty() {
                     library.persist();
                 }
                 library.remember_all();
@@ -106,12 +101,11 @@ impl Library {
 
     /// Returns the calculation to open at start and its text. Tries the last
     /// open calculation if it is still listed, then the newest readable one.
-    /// An empty library gets a calculation holding `welcome`.
     ///
     /// # Errors
-    /// Returns the last read error if all listed files are unreadable, or the
-    /// write error if a welcome calculation cannot be created.
-    pub fn open_last(&mut self, welcome: &str) -> io::Result<(CalculationId, String)> {
+    /// Returns the last read error if all listed files are unreadable, or
+    /// `NotFound` when the library is empty.
+    pub fn open_last(&mut self) -> io::Result<(CalculationId, String)> {
         let candidates: Vec<CalculationId> = self
             .last_open
             .iter()
@@ -132,11 +126,7 @@ impl Library {
                 }
             }
         }
-        if let Some(error) = last_error {
-            return Err(error);
-        }
-        let id = self.create(welcome)?;
-        Ok((id, welcome.to_owned()))
+        Err(last_error.unwrap_or_else(|| io::ErrorKind::NotFound.into()))
     }
 
     /// Remembers `id` as the open calculation, for the next start.

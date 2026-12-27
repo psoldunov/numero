@@ -1,6 +1,5 @@
 //! Telling the app when the folder changes, so it can rescan.
 
-use std::fmt;
 use std::path::Path;
 
 use notify::event::{AccessKind, AccessMode};
@@ -9,17 +8,9 @@ use notify::{Config, Event, EventKind, EventKindMask, RecommendedWatcher, Recurs
 use crate::id::CalculationId;
 
 /// Watches a folder until dropped.
+#[derive(Debug)]
 pub struct FolderWatcher {
     _watcher: RecommendedWatcher,
-}
-
-impl fmt::Debug for FolderWatcher {
-    /// Writes the watcher type to the formatter.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FolderWatcher")
-            .finish_non_exhaustive()
-    }
 }
 
 /// Calls `on_change`, on a thread of the watcher's, whenever something

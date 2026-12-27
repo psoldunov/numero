@@ -52,10 +52,7 @@ impl Library {
         destination.persist();
         self.leave(&moved);
 
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(destination),
-        }
+        failure.map_or(Ok(destination), Err)
     }
 
     /// Transfers the save baseline and last report for `old` in `source` to
@@ -111,13 +108,10 @@ impl Library {
     fn leave(&mut self, moved: &[(CalculationId, CalculationId)]) {
         let moved: HashSet<_> = moved.iter().map(|(old, _)| old).collect();
         self.order.retain(|id| !moved.contains(id));
-        if self
+        self.last_open = self
             .last_open
-            .as_ref()
-            .is_some_and(|last| !self.order.contains(last))
-        {
-            self.last_open = None;
-        }
+            .take()
+            .filter(|last| self.order.contains(last));
         if self.order.is_empty() && self.state_readable {
             state::forget(&self.state_dir, &self.key);
         } else {

@@ -12,7 +12,7 @@ use tempfile::{NamedTempFile, TempDir};
 use crate::id::CalculationId;
 use crate::naming::{self, Taken};
 
-/// Maximum size of a calculation or legacy index.
+/// Maximum size of a calculation.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The file identity and attributes used to skip rereading a calculation.
@@ -370,8 +370,7 @@ fn remove_source(from: &Path, expected: &Metadata) -> io::Result<()> {
 ///
 /// # Errors
 /// Returns an error if the target is occupied or installation fails.
-fn install_new(temporary: NamedTempFile, target: &Path) -> io::Result<File> {
-    let mut temporary = temporary;
+fn install_new(mut temporary: NamedTempFile, target: &Path) -> io::Result<File> {
     if let Err(error) = rename_exclusive(temporary.path(), target) {
         close(temporary);
         return Err(error);
@@ -489,7 +488,7 @@ fn copy_then_remove_with(from: &Path, to: &Path, installed_hook: impl FnOnce()) 
 /// Rolls back an installation at the target when its stamp matches the
 /// installed file. If the file changes during rollback, restores or preserves
 /// the intervening version and logs the recovery path on failure.
-pub(crate) fn rollback_install(target: &Path, installed: Option<Stamp>) {
+fn rollback_install(target: &Path, installed: Option<Stamp>) {
     let Some(installed) = installed else {
         return;
     };
